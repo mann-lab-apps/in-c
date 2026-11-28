@@ -12,8 +12,12 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair]
         default: all
+      trace_reload:
+        description: Record CDP reload events and isolated app process samples
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,10 +69,27 @@ jobs:
       - name: Start signed app and capture offline screen
         env:
           STUDIO_STARTUP_SCENARIO: ${{ matrix.scenario }}
+          STUDIO_QA_TRACE_RELOAD: ${{ inputs.trace_reload && '1' || '0' }}
         shell: bash
-        run: >-
-          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-startup-proof"
-          v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO"
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/studio-startup-proof"
+          driver=qa/desktop-install/verify-mac-published.py
+          if [[ "$STUDIO_STARTUP_SCENARIO" != rosetta-pair ]]; then
+            python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO"
+            exit
+          fi
+          result=0
+          for trial in 1 2; do
+            trial_proof="$proof/trial-$trial"
+            mkdir "$trial_proof"
+            cp "$proof/"{release.json,tag.txt} "$trial_proof/"
+            status=0
+            python3 "$driver" "$trial_proof" v0.1.0-alpha.47 --startup-only rosetta || status=$?
+            printf '%s\t%s\n' "$trial" "$status" >> "$proof/trial-exits.tsv"
+            if [[ "$status" != 0 ]]; then result="$status"; fi
+          done
+          exit "$result"
       - name: Upload startup timing and capture evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

@@ -5,6 +5,7 @@ const net = require('node:net')
 const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
+const { createReloadTrace } = require('./startup-reload.cjs')
 
 const [mode, executableArg, workArg, expectedAsar] = process.argv.slice(2)
 assert(['fresh', 'prepare', 'recover', 'distribution', 'portable-default', 'previous-read', 'startup'].includes(mode))
@@ -108,6 +109,9 @@ async function connect(label, profile, action, sharedDefault = false) {
   const launch = forceRosetta ? '/usr/bin/arch' : executable
   const args = forceRosetta ? ['-x86_64', executable, ...flags] : flags
   const child = spawn(launch, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
+  const reloadTrace = startupOnly && process.platform === 'darwin' && process.env.STUDIO_QA_TRACE_RELOAD === '1'
+    ? createReloadTrace(path.join(results, label + '-reload.jsonl'), child.pid, elapsed)
+    : undefined
   const log = fs.createWriteStream(path.join(results, label + '-process.log'))
   child.stdout.pipe(log, { end: false })
   child.stderr.pipe(log, { end: false })
@@ -131,14 +135,17 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
     const timeout = setTimeout(() => {
       pending.delete(token)
+      reloadTrace?.wire('timeout', token, method)
       if (trackCapture) mark('capture-timeout', { requestId: token, timeoutMs })
       reject(Error('CDP timed out: ' + method))
     }, timeoutMs)
     pending.set(token, message => {
       clearTimeout(timeout)
+      reloadTrace?.wire('reply', token, method, !message.error)
       if (message.error) reject(Error(JSON.stringify(message.error)))
       else resolve(message.result)
     })
+    reloadTrace?.wire('send', token, method)
     socket.send(JSON.stringify({ id: token, method, params }))
   })
   const evaluate = async (fn, value, timeoutMs) => {
@@ -207,9 +214,11 @@ async function connect(label, profile, action, sharedDefault = false) {
       socket.addEventListener('open', resolve, { once: true })
       socket.addEventListener('error', reject, { once: true })
     })
+    socket.addEventListener('close', ({ code }) => reloadTrace?.closed(code))
     mark('devtools-connected')
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data)
+      reloadTrace?.event(message.method, message.params)
       if (message.method === 'Page.javascriptDialogOpening') {
         call('Page.handleJavaScriptDialog', { accept: true }).catch(error => log.write(String(error) + '\n'))
       }
@@ -245,6 +254,15 @@ async function connect(label, profile, action, sharedDefault = false) {
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
     let offlineStartScreen
     if (startupOnly) {
+      if (reloadTrace) {
+        reloadTrace.start(targetId)
+        await Promise.allSettled([
+          call('Page.setLifecycleEventsEnabled', { enabled: true }),
+          call('Runtime.enable'),
+          call('Inspector.enable'),
+        ])
+        await reloadTrace.watch()
+      }
       // Reload after enabling offline mode so the screenshot covers a full offline document load.
       await call('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.__studioQaOfflineReload = true' })
       mark('offline-reload-request')
@@ -389,6 +407,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       } catch (captureError) { log.write(String(captureError) + '\n') }
     }
   } finally {
+    await reloadTrace?.finish(failure ? 'failure' : 'success')
     const simulateInterruptedSession = mode === 'prepare' && process.platform === 'win32' && !failure
     if (simulateInterruptedSession) {
       // The auto-saved bytes have already been read and copied. Stop our old
