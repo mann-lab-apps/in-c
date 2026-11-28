@@ -7,7 +7,7 @@ on:
         description: Run the isolated Windows timing preflight
         required: true
         type: choice
-        options: [preflight, cancel-probe]
+        options: [preflight, cancel-probe, cancel-phases]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        probe: ${{ fromJSON(inputs.tag == 'preflight' && '["shard","intentional-failure","compare"]' || '["cancel"]') }}
+        probe: ${{ fromJSON(inputs.tag == 'preflight' && '["shard","intentional-failure","compare"]' || (inputs.tag == 'cancel-probe' && '["cancel"]' || '["phases"]')) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,7 +35,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: npm ci
       - name: Checkout public sources for paired measurements
-        if: matrix.probe == 'compare' || matrix.probe == 'cancel'
+        if: matrix.probe == 'compare' || matrix.probe == 'cancel' || matrix.probe == 'phases'
         shell: bash
         run: |
           git fetch --no-tags origin 2a14068892434d0c76d619c16f831a6dfaed1c1a 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
@@ -60,6 +60,12 @@ jobs:
         shell: bash
         run: >-
           bash qa/windows-release-timing/run-probes.sh cancel "$RUNNER_TEMP/studio windows cancel"
+          "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
+      - name: Measure phases of the XML export cancellation test
+        if: matrix.probe == 'phases'
+        shell: bash
+        run: >-
+          bash qa/windows-release-timing/run-probes.sh phases "$RUNNER_TEMP/studio windows phases"
           "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
       - name: Upload Windows 3/4 timing diagnostics
         if: always() && matrix.probe == 'shard'
@@ -88,4 +94,11 @@ jobs:
         with:
           name: studio-release-timing-windows-cancel
           path: ${{ runner.temp }}/studio windows cancel/
+          if-no-files-found: error
+      - name: Upload XML export cancellation phases
+        if: always() && matrix.probe == 'phases'
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-release-timing-windows-phases
+          path: ${{ runner.temp }}/studio windows phases/
           if-no-files-found: error

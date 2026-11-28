@@ -53,7 +53,7 @@ JS
     git rev-parse HEAD > "$output/fixture-sha.txt"
     bash "$repo/qa/macos-release-timing/run-release-timing.sh" windows-3of4 "$output/failed tests"
     ;;
-  compare|cancel)
+  compare|cancel|phases)
     old="$3"
     new="$4"
     test "$(git -C "$old" rev-parse HEAD)" = "$baseline"
@@ -73,6 +73,9 @@ JS
     for source in "$old" "$new"; do
       (cd "$source" && npm ci)
     done
+    if [[ "$probe" == phases ]]; then
+      node "$(native_path "$repo/qa/windows-release-timing/trace-cancel.mjs")"         "$(native_path "$old")" "$(native_path "$new")" > "$output/test-instrumentation.json"
+    fi
     reporter="$(native_path "$reporter")"
     names='playback\.global-tempo opens measure and playback controls while switching workspaces|import\.picker-boundary layout-cancel|part XML export preserves edits while pending|studio\.part-structural-layout preserves two independent layouts|numeric edits commit once across Enter'
     files=(src/renderer/src/App.test.tsx packages/ddirori_web/src/adoption.test.tsx)
@@ -94,6 +97,9 @@ JS
           export STUDIO_CI_CASE_FILE="$(native_path "$output/$label.jsonl")"
         else
           unset STUDIO_CI_CASE_FILE
+        fi
+        if [[ "$probe" == phases ]]; then
+          export STUDIO_QA_CANCEL_PHASES="$(native_path "$output/$label-phases.jsonl")"
         fi
         npm test -- --maxWorkers=1 --silent=passed-only "${reporters[@]}" "${files[@]}" -t "$names"
       ) > "$output/$label.log" 2>&1 || status=$?
