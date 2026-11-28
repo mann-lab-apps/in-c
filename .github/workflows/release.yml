@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -75,10 +75,11 @@ jobs:
           set -euo pipefail
           proof="$RUNNER_TEMP/studio-startup-proof"
           driver=qa/desktop-install/verify-mac-published.py
-          if [[ "$STUDIO_STARTUP_SCENARIO" != rosetta-pair ]]; then
-            python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO"
-            exit
-          fi
+          case "$STUDIO_STARTUP_SCENARIO" in
+            rosetta-pair-early) export STUDIO_QA_TRACE_EARLY=1 ;;
+            rosetta-pair) ;;
+            *) exec python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO" ;;
+          esac
           result=0
           for trial in 1 2; do
             trial_proof="$proof/trial-$trial"

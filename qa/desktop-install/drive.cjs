@@ -90,6 +90,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const startupOnly = mode === 'startup'
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
+  const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   if (forceRosetta) assert.equal(process.platform, 'darwin')
   if (!startupOnly) flags.push('--disable-gpu')
   flags.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port)
@@ -155,6 +156,15 @@ async function connect(label, profile, action, sharedDefault = false) {
     }, timeoutMs)
     if (response.exceptionDetails) throw Error(JSON.stringify(response.exceptionDetails))
     return response.result.value
+  }
+  const beginReloadTrace = async () => {
+    reloadTrace.start(targetId)
+    await Promise.allSettled([
+      call('Page.setLifecycleEventsEnabled', { enabled: true }),
+      call('Runtime.enable'),
+      call('Inspector.enable'),
+    ])
+    await reloadTrace.watch()
   }
   const state = timeoutMs => evaluate(() => ({
     startup: Boolean(document.querySelector('.start-screen')),
@@ -244,6 +254,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       offline: true,
       matchedNetworkConditions: [{ urlPattern: '', latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
     })
+    if (reloadTrace && traceEarly) await beginReloadTrace()
     startup.stage = 'initial start screen'
     await wait(remaining => evaluate(requireVisible => {
       const actions = document.querySelector('.start-actions')
@@ -254,15 +265,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
     let offlineStartScreen
     if (startupOnly) {
-      if (reloadTrace) {
-        reloadTrace.start(targetId)
-        await Promise.allSettled([
-          call('Page.setLifecycleEventsEnabled', { enabled: true }),
-          call('Runtime.enable'),
-          call('Inspector.enable'),
-        ])
-        await reloadTrace.watch()
-      }
+      if (reloadTrace && !traceEarly) await beginReloadTrace()
       // Reload after enabling offline mode so the screenshot covers a full offline document load.
       await call('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.__studioQaOfflineReload = true' })
       mark('offline-reload-request')
