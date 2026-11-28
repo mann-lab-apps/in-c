@@ -119,8 +119,9 @@ async function connect(label, profile, action, sharedDefault = false) {
   const pending = new Map()
   const startup = { stage: 'renderer target' }
   const location = 'http://127.0.0.1:' + port
+  const cdpTimeoutMs = 15000
   let captureId
-  const call = (method, params = {}, timeoutMs = 15000) => new Promise((resolve, reject) => {
+  const call = (method, params = {}, timeoutMs = cdpTimeoutMs) => new Promise((resolve, reject) => {
     const token = ++id
     const trackCapture = startupOnly && method === 'Page.captureScreenshot'
     if (trackCapture) {
@@ -156,14 +157,15 @@ async function connect(label, profile, action, sharedDefault = false) {
     recent: document.querySelector('.recent-files__list')?.textContent ?? '',
     selected: [...document.querySelectorAll('.notation-event.is-selected')].map(event => event.dataset.eventId)
   }), undefined, timeoutMs)
-  const probe = async (phase, request) => {
+  const probe = async (phase, timeoutMs, request) => {
     const started = performance.now()
     let result
     try {
-      result = { ok: true, value: await request() }
+      result = { ok: true, value: await request(timeoutMs) }
     } catch (error) {
       result = { ok: false, error: String(error) }
     }
+    result.timeoutMs = timeoutMs
     result.durationMs = performance.now() - started
     mark(phase, result)
     return result
@@ -210,6 +212,9 @@ async function connect(label, profile, action, sharedDefault = false) {
         call('Page.handleJavaScriptDialog', { accept: true }).catch(error => log.write(String(error) + '\n'))
       }
       const handle = pending.get(message.id)
+      if (!handle && startupOnly && captureId !== undefined && message.id === captureId) {
+        mark('capture-late-reply', { requestId: captureId, ok: !message.error })
+      }
       if (handle) {
         if (startupOnly && message.id === captureId) {
           mark('capture-reply', { requestId: captureId, ok: !message.error })
@@ -244,16 +249,35 @@ async function connect(label, profile, action, sharedDefault = false) {
       await call('Page.reload', { ignoreCache: true })
       mark('offline-reload-acknowledged')
       startup.stage = 'offline image decode and visibility'
+      const recordedStates = new Set()
       offlineStartScreen = await wait(async remaining => {
         try {
-          return await evaluate(async () => {
-            if (!globalThis.__studioQaOfflineReload) return null
+          const observed = await evaluate(() => {
+            if (!globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
             const image = document.querySelector('.start-screen img.dd-bach')
-            if (!image?.complete) return null
-            await image.decode()
-            if (!image.checkVisibility() || !image.naturalWidth || !image.naturalHeight) return null
-            return { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight }
+            if (!image?.complete) return { state: 'image-loading' }
+            if (globalThis.__studioQaImageDecode?.image !== image) {
+              const decode = { image, state: 'decoding' }
+              globalThis.__studioQaImageDecode = decode
+              image.decode().then(() => { decode.state = 'decoded' }, error => {
+                decode.state = 'decode-error'
+                decode.error = String(error)
+              })
+            }
+            const { state, error } = globalThis.__studioQaImageDecode
+            if (state !== 'decoded') return { state, error }
+            if (!image.checkVisibility() || !image.naturalWidth || !image.naturalHeight) {
+              return { state: 'decoded-hidden' }
+            }
+            return { state: 'ready', image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
           }, undefined, remaining)
+          // Keep actual renderer replies independently of a still-pending image decode.
+          if (!recordedStates.has(observed.state)) {
+            recordedStates.add(observed.state)
+            mark('offline-image-' + observed.state)
+          }
+          if (observed.error) throw Error('Offline start-screen image decode failed: ' + observed.error)
+          return observed.image
         } catch (error) {
           if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
           throw error
@@ -331,15 +355,15 @@ async function connect(label, profile, action, sharedDefault = false) {
     let latest
     if (startupOnly) {
       const [browser, renderer] = await Promise.all([
-        probe('browser-health', async () => {
-          const response = await fetch(location + '/json/version', { signal: AbortSignal.timeout(2000) })
+        probe('browser-health', 2000, async timeoutMs => {
+          const response = await fetch(location + '/json/version', { signal: AbortSignal.timeout(timeoutMs) })
           if (!response.ok) throw Error('DevTools HTTP ' + response.status)
           const payload = await response.json()
           return { status: response.status, product: payload.Browser }
         }),
-        probe('renderer-health', () => {
+        probe('renderer-health', cdpTimeoutMs, timeoutMs => {
           if (socket?.readyState !== WebSocket.OPEN) throw Error('DevTools socket is not open')
-          return state(2000)
+          return state(timeoutMs)
         })
       ])
       health = { browser, renderer }
