@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -27,7 +27,7 @@ jobs:
     if: github.ref == 'refs/heads/qa/studio-rosetta-cdp-timing-20261129' && inputs.tag == 'preflight'
     name: macOS startup (${{ matrix.scenario }})
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 27
     strategy:
       fail-fast: false
       matrix:
@@ -75,7 +75,17 @@ jobs:
           set -euo pipefail
           proof="$RUNNER_TEMP/studio-startup-proof"
           driver=qa/desktop-install/verify-mac-published.py
+          trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
+            rosetta-trace-crossover|rosetta-trap-log)
+              export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
+              if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-trace-crossover ]]; then
+                export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800
+                trials=(1 2 3 4)
+              else
+                export STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_CHROMIUM_STDERR=1
+              fi
+              ;;
             rosetta-exit-late)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_COLLECT_EXIT=1
               exec python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only rosetta
@@ -96,7 +106,13 @@ jobs:
             *) exec python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO" ;;
           esac
           result=0
-          for trial in 1 2; do
+          for trial in "${trials[@]}"; do
+            if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-trace-crossover ]]; then
+              case "$trial" in
+                1|4) export STUDIO_QA_TRACE_EARLY=1 ;;
+                *) export STUDIO_QA_TRACE_EARLY=0 ;;
+              esac
+            fi
             trial_proof="$proof/trial-$trial"
             mkdir "$trial_proof"
             cp "$proof/"{release.json,tag.txt} "$trial_proof/"

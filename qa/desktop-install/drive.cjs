@@ -91,6 +91,10 @@ async function connect(label, profile, action, sharedDefault = false) {
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
+  const chromiumLogging = forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1'
+  const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
+  assert(Number.isInteger(reloadDelayMs) && reloadDelayMs >= 0 && reloadDelayMs <= 5000)
+  if (chromiumLogging) flags.push('--enable-logging=stderr')
   let targetCrashed = false
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
@@ -196,7 +200,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   let report
   let failure
   try {
-    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply })
+    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, traceEarly, tracePassive })
     const target = await wait(async () => {
       try {
         const targets = await (await fetch(location + '/json/list', { signal: AbortSignal.timeout(1500) })).json()
@@ -266,7 +270,8 @@ async function connect(label, profile, action, sharedDefault = false) {
       const actions = document.querySelector('.start-actions')
       return requireVisible ? actions?.checkVisibility() : Boolean(actions)
     }, startupOnly, startupOnly ? remaining : undefined), 'Studio start screen', startupOnly ? 45000 : undefined)
-    const startScreenMs = Math.round(elapsed())
+    const visibleAt = elapsed()
+    const startScreenMs = Math.round(visibleAt)
     mark('start-screen-visible')
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
     let offlineStartScreen
@@ -274,6 +279,13 @@ async function connect(label, profile, action, sharedDefault = false) {
       if (reloadTrace && !traceEarly) await beginReloadTrace()
       // Reload after enabling offline mode so the screenshot covers a full offline document load.
       await call('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.__studioQaOfflineReload = true' })
+      if (reloadDelayMs) {
+        const deadline = visibleAt + reloadDelayMs
+        const preparationMs = elapsed() - visibleAt
+        // Both trace timings use the same request deadline on the driver's monotonic clock.
+        while (elapsed() < deadline) await pause(Math.ceil(deadline - elapsed()))
+        mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs })
+      }
       mark('offline-reload-request')
       await call('Page.reload', { ignoreCache: true })
       mark('offline-reload-acknowledged')
