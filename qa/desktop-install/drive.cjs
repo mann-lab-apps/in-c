@@ -91,6 +91,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
+  const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
   if (forceRosetta) assert.equal(process.platform, 'darwin')
   if (!startupOnly) flags.push('--disable-gpu')
   flags.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port)
@@ -159,11 +160,13 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const beginReloadTrace = async () => {
     reloadTrace.start(targetId)
-    await Promise.allSettled([
-      call('Page.setLifecycleEventsEnabled', { enabled: true }),
-      call('Runtime.enable'),
-      call('Inspector.enable'),
-    ])
+    if (!tracePassive) {
+      await Promise.allSettled([
+        call('Page.setLifecycleEventsEnabled', { enabled: true }),
+        call('Runtime.enable'),
+        call('Inspector.enable'),
+      ])
+    }
     await reloadTrace.watch()
   }
   const state = timeoutMs => evaluate(() => ({
