@@ -7,7 +7,7 @@ on:
         description: Run the isolated Windows timing preflight
         required: true
         type: choice
-        options: [preflight, cancel-probe, cancel-phases, layout-swap]
+        options: [preflight, cancel-probe, cancel-phases, layout-swap, layout-reverse]
 
 permissions:
   contents: read
@@ -70,6 +70,8 @@ jobs:
       - name: Compare only the changed print layout module
         if: matrix.probe == 'layout'
         shell: bash
+        env:
+          STUDIO_QA_LAYOUT_BASELINE_FIRST: ${{ inputs.tag == 'layout-reverse' }}
         run: >-
           bash qa/windows-release-timing/run-probes.sh layout "$RUNNER_TEMP/studio windows layout"
           "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"

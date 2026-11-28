@@ -111,6 +111,9 @@ JS
     if [[ "$probe" == layout ]]; then
       layout=src/renderer/src/notation/print-layout.ts
       order=(layout47-first layout46-first layout46-second layout47-second)
+      if [[ "${STUDIO_QA_LAYOUT_BASELINE_FIRST:-false}" == true ]]; then
+        order=(layout46-first layout47-first layout47-second layout46-second)
+      fi
     fi
 
     printf '%s\n' "${order[@]}" > "$output/run-order.txt"
