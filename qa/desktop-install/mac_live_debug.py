@@ -51,12 +51,15 @@ def observe(trace, ready, root, stop):
                     output = root / 'renderer-lldb.json'
                     command = shlex.join(['studio-snapshot', str(item['pid']), str(output)])
                     with (root / 'renderer-lldb.log').open('w') as log:
-                        subprocess.run(['/usr/bin/xcrun', 'lldb', '--batch', '--no-lldbinit', '-p', str(item['pid']),
+                        completed = subprocess.run(['/usr/bin/xcrun', 'lldb', '--batch', '--no-lldbinit',
+                                        '-O', 'settings set target.preload-symbols false', '-p', str(item['pid']),
                                         '-o', 'command script import ' + shlex.quote(str(plugin)),
                                         '-o', 'process handle SIGTRAP -s true -n true -p true',
                                         '-o', 'script from pathlib import Path; Path(' + repr(str(ready)) + ').touch()',
                                         '-o', 'continue', '-k', command, '-o', command],
-                                       stdout=log, stderr=subprocess.STDOUT, timeout=170)
+                                       stdout=log, stderr=subprocess.STDOUT, timeout=195)
+                    if not ready.exists():
+                        ready.with_suffix('.failed').write_text(str(completed.returncode))
                     return
         stop.wait(0.25)
 

@@ -284,7 +284,12 @@ async function connect(label, profile, action, sharedDefault = false) {
     if (forceRosetta && environment.STUDIO_QA_DEBUG_READY) {
       startup.stage = 'renderer LLDB attach'
       fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
-      await wait(() => fs.existsSync(environment.STUDIO_QA_DEBUG_READY), 'Rosetta LLDB ready', 25000)
+      await wait(() => {
+        if (fs.existsSync(environment.STUDIO_QA_DEBUG_READY + '.failed')) {
+          throw Error('Rosetta LLDB exited before it was ready')
+        }
+        return fs.existsSync(environment.STUDIO_QA_DEBUG_READY)
+      }, 'Rosetta LLDB ready', 75000)
       mark('renderer-debugger-ready')
     }
     Object.assign(startup, { stage: 'offline reload', startScreenMs })

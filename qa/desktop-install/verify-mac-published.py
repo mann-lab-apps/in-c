@@ -237,7 +237,8 @@ def verify_mac(mount):
     try:
         if startup_probe:
             with (root / 'mac-startup.log').open('w') as log:
-                driver = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=240, env=env)
+                driver = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT,
+                                        timeout=300 if live_debug else 240, env=env)
             (root / 'startup-driver.json').write_text(json.dumps({
                 'scenario': startup_probe, 'exitCode': driver.returncode, 'hostArchitecture': host_cpu,
             }, indent=2) + '\n')
