@@ -3,8 +3,11 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
 import json
+import os
 import re
+import select
 import subprocess
+import sys
 import time
 import unicodedata
 
@@ -106,9 +109,15 @@ def collect_exit(trace_file, helper_name, baseline, started, finished, failed, w
     final = {item['pid']: item['state'] for item in samples[-1]['app']} if samples else {}
     exited = [pid for pid in pids if pid not in final or final[pid].startswith('Z')]
     crash_events = [row['ms'] for row in trace if row.get('method') == 'Inspector.targetCrashed']
-    watched = exited or (pids if crash_events else [])
+    kernel_exits = [row for row in trace if row['kind'] == 'renderer-exit-status'
+                    and row['status'] == 'exited' and row['pid'] in pids]
+    watched = sorted(set(exited) | {row['pid'] for row in kernel_exits})
+    if not watched and crash_events:
+        watched = pids
     report = {'rootPid': root, 'rendererPids': pids, 'exitedRendererPids': exited, 'watchedPids': watched,
-              'inspectorCrashMs': crash_events, 'driverFailed': failed, 'reports': [],
+              'inspectorCrashMs': crash_events, 'kernelExitEvents': kernel_exits,
+              'kernelWatchEvents': [row for row in trace if row['kind'] == 'renderer-exit-watch'],
+              'driverFailed': failed, 'reports': [],
               'window': {'start': started.isoformat(), 'end': finished.isoformat()},
               'snapshotErrors': baseline[1], 'systemLog': {'status': 'not-queried', 'events': []}}
     if not watched:
@@ -143,3 +152,32 @@ def collect_exit(trace_file, helper_name, baseline, started, finished, failed, w
     report['systemLog'] = system_events(watched, started, end)
     report['status'] = 'matched-report' if report['reports'] else 'no-matching-report'
     return report
+
+
+def watch_pid(pid):
+    # Python's select module does not expose Darwin's NOTE_EXITSTATUS.
+    note_exit_status = 0x04000000
+    queue = select.kqueue()
+    try:
+        try:
+            queue.control([select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                fflags=select.KQ_NOTE_EXIT | note_exit_status)], 0, 0)
+        except OSError as error:
+            print(json.dumps({'status': 'unavailable', 'errno': error.errno}), flush=True)
+            return
+        print(json.dumps({'status': 'armed'}), flush=True)
+        events = queue.control(None, 1, None)
+        event = events[0]
+        result = {'status': 'exited'}
+        if event.fflags & note_exit_status:
+            result['signal'] = os.WTERMSIG(event.data) if os.WIFSIGNALED(event.data) else None
+            result['exitCode'] = os.WEXITSTATUS(event.data) if os.WIFEXITED(event.data) else None
+            result['waitStatus'] = event.data
+        print(json.dumps(result), flush=True)
+    finally:
+        queue.close()
+
+
+if __name__ == '__main__':
+    watch_pid(int(sys.argv[1]))

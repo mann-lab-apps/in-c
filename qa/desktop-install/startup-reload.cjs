@@ -1,5 +1,7 @@
 const fs = require('node:fs')
-const { execFile } = require('node:child_process')
+const { execFile, spawn } = require('node:child_process')
+const path = require('node:path')
+const { createInterface } = require('node:readline')
 const { promisify } = require('node:util')
 
 const run = promisify(execFile)
@@ -59,6 +61,7 @@ function cdpDetail(method, params, requests) {
 
 function createReloadTrace(file, rootPid, elapsed) {
   const resources = new Set()
+  const exitWatches = new Map()
   let active = false
   let writable = true
   let timer, sampling
@@ -72,12 +75,34 @@ function createReloadTrace(file, rootPid, elapsed) {
       console.error('Could not write startup reload trace:', error.message)
     }
   }
+  const armExitWatches = processes => {
+    if (process.env.STUDIO_QA_COLLECT_EXIT !== '1') return
+    for (const { pid, role, state } of processes) {
+      if (role !== 'renderer' || state.startsWith('Z') || exitWatches.has(pid)) continue
+      const probe = spawn('python3', [path.join(__dirname, 'mac_renderer_exit.py'), String(pid)],
+        { stdio: ['ignore', 'pipe', 'ignore'] })
+      exitWatches.set(pid, probe)
+      probe.on('error', error => note('renderer-exit-watch', { pid, status: 'spawn-failed', code: error.code }))
+      createInterface({ input: probe.stdout }).on('line', line => {
+        try {
+          const status = JSON.parse(line)
+          note(status.status === 'exited' ? 'renderer-exit-status' : 'renderer-exit-watch', { pid, ...status })
+        } catch {
+          note('renderer-exit-watch', { pid, status: 'invalid-output' })
+        }
+      })
+    }
+  }
   const sample = reason => {
     if (sampling) return sampling
     const startedAtMs = elapsed()
     sampling = run('/bin/ps', ['-axww', '-o', 'pid=,ppid=,state=,time=,pcpu=,command='],
       { timeout: 1500, maxBuffer: 4 * 1024 * 1024 }).then(
-      ({ stdout }) => note('processes', { reason, startedAtMs, app: parseAppProcesses(stdout, rootPid) }),
+      ({ stdout }) => {
+        const app = parseAppProcesses(stdout, rootPid)
+        note('processes', { reason, startedAtMs, app })
+        if (reason !== 'success' && reason !== 'failure') armExitWatches(app)
+      },
       error => note('process-error', { reason, startedAtMs, code: error.code, signal: error.signal })
     ).finally(() => { sampling = undefined })
     return sampling
@@ -114,6 +139,7 @@ function createReloadTrace(file, rootPid, elapsed) {
       clearInterval(timer)
       await sampling
       await sample(outcome)
+      for (const watcher of exitWatches.values()) watcher.kill()
       note('trace-finish', { outcome, droppedEvents: Math.max(0, recordedEvents - 300) })
     }
   }
