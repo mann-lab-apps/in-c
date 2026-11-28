@@ -5,8 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { MusicXmlFileSession } from './musicxml-files'
 import { NativeProjectFileSession } from './project-files'
-import { fileRevision } from './file-revision'
-import { decodeNativeProject, encodeNativeProject } from '../project/schema'
+import { decodeNativeProject } from '../project/schema'
 import { AutosaveFileStore, type AutosaveSnapshot } from './autosave-files'
 import { RecentFileStore } from './recent-files'
 import { NativeProjectBackupStore } from './project-backups'
@@ -58,8 +57,8 @@ ipcMain.handle('project:open', async () => {
     : await dialog.showOpenDialog({ title: `${studioDisplayName} 프로젝트 열기`, properties: ['openFile'], filters: [{ name: 'Studio 프로젝트 (.chromatics)', extensions: ['chromatics'] }] })
   const filePath = result.filePaths[0]
   if (result.canceled || !filePath) return null
-  const contents = encodeNativeProject(await nativeFiles.open(filePath))
-  return { filePath, fileName: basename(filePath), contents, revision: fileRevision(contents) }
+  const { contents, revision } = await nativeFiles.openSnapshot(filePath)
+  return { filePath, fileName: basename(filePath), contents, revision }
 })
 
 ipcMain.handle('project:save', async (_event, input: {
@@ -192,8 +191,8 @@ ipcMain.handle(openMusicXmlChannel, async () => {
     return null
   }
 
-  const contents = await musicXmlFiles.open(filePath)
-  return { filePath, fileName: basename(filePath), contents, revision: fileRevision(contents) }
+  const { contents, revision } = await musicXmlFiles.openSnapshot(filePath)
+  return { filePath, fileName: basename(filePath), contents, revision }
 })
 
 ipcMain.handle(
@@ -427,10 +426,10 @@ ipcMain.handle(
     const fileName = recent?.fileName ?? basename(input.filePath)
 
     try {
-      const contents = recent?.format === 'native'
-        ? encodeNativeProject(await nativeFiles.open(input.filePath))
-        : await musicXmlFiles.open(input.filePath)
-      return { filePath: input.filePath, fileName, contents, revision: fileRevision(contents) }
+      const { contents, revision } = recent?.format === 'native'
+        ? await nativeFiles.openSnapshot(input.filePath)
+        : await musicXmlFiles.openSnapshot(input.filePath)
+      return { filePath: input.filePath, fileName, contents, revision }
     } catch (error) {
       if (isMissingFileError(error)) {
         throw new Error(`최근 파일을 찾을 수 없습니다: ${fileName}`)

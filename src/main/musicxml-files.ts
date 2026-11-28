@@ -23,11 +23,17 @@ export class MusicXmlFileSession {
   constructor(private readonly backup: (filePath: string) => Promise<unknown>) {}
 
   async open(filePath: string): Promise<string> {
+    return (await this.openSnapshot(filePath)).contents
+  }
+
+  openSnapshot(filePath: string): Promise<{ contents: string; revision: string }> {
     return this.enqueue(async () => {
       const contents = await readMusicXmlFile(filePath)
-      this.revisions.set((await fileIdentity(filePath)).path, fileRevision(contents))
+      const { path } = await fileIdentity(filePath)
+      const revision = fileRevision(contents)
+      this.revisions.set(path, revision)
       this.authorizeSave(filePath)
-      return contents
+      return { contents, revision }
     })
   }
 

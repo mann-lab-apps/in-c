@@ -127,9 +127,14 @@ describe('native project disk lifecycle', () => {
     const env = await setup()
     const session = new NativeProjectFileSession(env.backup)
     try {
-      await writeFile(env.file, encodeNativeProject(env.project))
-      const accepted = await session.open(env.file)
-      const expectedRevision = createHash('sha256').update(encodeNativeProject(accepted)).digest('hex')
+      const contents = encodeNativeProject(env.project)
+      const formatted = JSON.stringify(JSON.parse(contents), null, 2)
+      await writeFile(env.file, formatted)
+      const snapshot = await session.openSnapshot(env.file)
+      const { project: accepted, revision: expectedRevision } = snapshot
+      expect(snapshot.contents).toBe(contents)
+      expect(expectedRevision).toBe(createHash('sha256').update(contents).digest('hex'))
+      expect(await readFile(env.file, 'utf8')).toBe(formatted)
       const external = { ...accepted, score: { ...accepted.score, title: 'External edit' } }
       const externalContents = encodeNativeProject(external)
       await writeFile(env.file, externalContents)

@@ -111,20 +111,15 @@ export function resolvePrintLayoutPlan(
   const layout=resolveLayoutForPrimaryStaff(score)
   if(layout!==score.layout)score={...score,layout}
   const pageSetup = normalizePrintPageSetup(score.layout?.pageSetup)
-  const evaluated = printLayoutCandidates.map((candidate) =>
-    evaluatePrintLayoutCandidate(score, candidate, pageSetup, minimumMeasureWidths)
-  )
 
   if (targetPages === 'auto') {
-    return evaluated[1] ?? evaluated[0]
+    const balancedCandidate = printLayoutCandidates[1] ?? printLayoutCandidates[0]
+    return evaluatePrintLayoutCandidate(score, balancedCandidate, pageSetup, minimumMeasureWidths)
   }
 
-  const matchingCandidate = evaluated.find(
-    (candidate) => candidate.pageCount <= targetPages
-  )
-
-  if (matchingCandidate) {
-    return withTargetPageResult(matchingCandidate, targetPages)
+  for (const candidate of printLayoutCandidates) {
+    const plan = evaluatePrintLayoutCandidate(score, candidate, pageSetup, minimumMeasureWidths)
+    if (plan.pageCount <= targetPages) return withTargetPageResult(plan, targetPages)
   }
 
   const tightestCandidate = printLayoutCandidates.at(-1) ?? printLayoutCandidates[0]

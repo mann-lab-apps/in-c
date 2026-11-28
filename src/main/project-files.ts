@@ -7,6 +7,12 @@ import { assertSaveTargetUnchanged, fileRevision, readSaveTarget } from './file-
 
 const changedOnDisk = 'Native project changed on disk. Reopen it or save to another file.'
 
+interface NativeProjectSnapshot {
+  project: NativeProject
+  contents: string
+  revision: string
+}
+
 export async function readNativeProjectFile(filePath: string): Promise<NativeProject> {
   if ((await stat(filePath)).size > MAX_PROJECT_BYTES) throw new Error('Chromatics project exceeds the 16 MiB limit.')
   return decodeNativeProject(await readFile(filePath, 'utf8'))
@@ -23,12 +29,18 @@ export class NativeProjectFileSession {
   ) {}
 
   async open(filePath: string): Promise<NativeProject> {
+    return (await this.openSnapshot(filePath)).project
+  }
+
+  openSnapshot(filePath: string): Promise<NativeProjectSnapshot> {
     return this.enqueue(async () => {
       const path = await canonicalPath(filePath)
       const project = await readNativeProjectFile(path)
-      this.revisions.set(path, fileRevision(encodeNativeProject(project)))
+      const contents = encodeNativeProject(project)
+      const revision = fileRevision(contents)
+      this.revisions.set(path, revision)
       this.authorizeSave(filePath)
-      return project
+      return { project, contents, revision }
     })
   }
 

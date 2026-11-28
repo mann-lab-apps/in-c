@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { createMeasure, createScore } from '../../../score-core'
 import { resolvePrintLayoutPlan } from './print-layout'
+import * as systemLayout from './system-layout'
 
 describe('print layout planning', () => {
   it('includes measured lyric widths when estimating automatic pages without changing native layout', () => {
@@ -15,7 +16,10 @@ describe('print layout planning', () => {
     expect(score).toEqual(original)
   })
 
-  it('keeps automatic PDF layout on the balanced candidate', () => {
+  it.each([
+    { target: 'auto', id: 'balanced' },
+    { target: 2, id: 'comfortable' }
+  ] as const)('evaluates only the selected $id candidate for $target pages when it fits', ({ target, id }) => {
     const score = createScore({
       parts: [
         {
@@ -31,13 +35,19 @@ describe('print layout planning', () => {
       ]
     })
 
-    expect(resolvePrintLayoutPlan(score, 'auto')).toMatchObject({
-      engravingStyle: 'default',
-      id: 'balanced',
-      overflowedTarget: false,
-      pageMarginMm: 8,
-      scale: 1
-    })
+    const createLayout = vi.spyOn(systemLayout, 'createSystemLayout')
+    try {
+      expect(resolvePrintLayoutPlan(score, target)).toMatchObject({
+        engravingStyle: 'default',
+        id,
+        overflowedTarget: false,
+        pageMarginMm: 8,
+        scale: 1
+      })
+      expect(createLayout).toHaveBeenCalledTimes(1)
+    } finally {
+      createLayout.mockRestore()
+    }
   })
 
   it('layout.page-setup applies page size, orientation, margins, staff size, and system spacing', () => {

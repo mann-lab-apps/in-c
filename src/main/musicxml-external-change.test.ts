@@ -74,16 +74,23 @@ it.each(['musicxml', 'mxl'])('refuses a removed opened %s and permits retry afte
 
 it.each(['musicxml', 'mxl'])('checks the accepted %s revision after another read observes a change', async ext => {
   const e = await setup(ext)
-  const accepted = await e.session.open(e.file)
-  const expectedRevision = createHash('sha256').update(accepted).digest('hex')
+  const accepted = await e.session.openSnapshot(e.file)
+  expect(accepted.contents).toBe(first)
+  expect(accepted.revision).toBe(createHash('sha256').update(first).digest('hex'))
   await e.write(external)
   const externalBytes = await io.readFile(e.file)
-  expect(await e.session.open(e.file)).toBe(external)
+  const fresh = await e.session.openSnapshot(e.file)
+  expect(fresh.contents).toBe(external)
+  expect(fresh.revision).toBe(createHash('sha256').update(external).digest('hex'))
 
-  await expect(e.session.save(e.file, edited, expectedRevision)).rejects.toThrow(conflict)
+  await expect(e.session.save(e.file, edited, accepted.revision)).rejects.toThrow(conflict)
   expect(await io.readFile(e.file)).toEqual(externalBytes)
   expect(e.backups).toEqual([])
   await e.checkNeighborAndTemp()
+
+  await e.session.save(e.file, edited, fresh.revision)
+  expect(await e.read()).toBe(edited)
+  expect(e.backups).toEqual([externalBytes])
 })
 
 it.each(['musicxml', 'mxl'])('keeps the %s file an external editor replaces during backup', async ext => {
