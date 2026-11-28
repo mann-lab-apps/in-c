@@ -53,7 +53,7 @@ JS
     git rev-parse HEAD > "$output/fixture-sha.txt"
     bash "$repo/qa/macos-release-timing/run-release-timing.sh" windows-3of4 "$output/failed tests"
     ;;
-  compare)
+  compare|cancel)
     old="$3"
     new="$4"
     test "$(git -C "$old" rev-parse HEAD)" = "$baseline"
@@ -75,21 +75,45 @@ JS
     done
     reporter="$(native_path "$reporter")"
     names='playback\.global-tempo opens measure and playback controls while switching workspaces|import\.picker-boundary layout-cancel|part XML export preserves edits while pending|studio\.part-structural-layout preserves two independent layouts|numeric edits commit once across Enter'
-    for label in alpha46-first alpha47-first alpha47-second alpha46-second; do
-      source="$new"
-      if [[ "$label" == alpha46-* ]]; then source="$old"; fi
-      status=0
+    files=(src/renderer/src/App.test.tsx packages/ddirori_web/src/adoption.test.tsx)
+    order=(alpha46-first alpha47-first alpha47-second alpha46-second)
+    if [[ "$probe" == compare ]]; then
+      files+=(src/renderer/src/App.workspace.test.tsx)
+    else
+      names='part XML export preserves edits while pending \(cancel\)|numeric edits commit once across Enter'
+      order=(alpha47-first alpha46-first alpha46-second alpha47-second)
+    fi
+
+    run_sample() {
+      local label="$1" source="$2" trace="$3" status=0
+      local -a reporters=(--reporter=default)
+      if [[ "$trace" == timed ]]; then reporters+=("--reporter=$reporter"); fi
       (
         cd "$source"
-        STUDIO_CI_CASE_FILE="$(native_path "$output/$label.jsonl")" npm test -- \
-          --maxWorkers=1 --silent=passed-only --reporter=default "--reporter=$reporter" \
-          src/renderer/src/App.test.tsx src/renderer/src/App.workspace.test.tsx \
-          packages/ddirori_web/src/adoption.test.tsx -t "$names"
+        if [[ "$trace" == timed ]]; then
+          export STUDIO_CI_CASE_FILE="$(native_path "$output/$label.jsonl")"
+        else
+          unset STUDIO_CI_CASE_FILE
+        fi
+        npm test -- --maxWorkers=1 --silent=passed-only "${reporters[@]}" "${files[@]}" -t "$names"
       ) > "$output/$label.log" 2>&1 || status=$?
       printf '%s\n' "$status" > "$output/$label.exit"
       tail -10 "$output/$label.log"
-      if [[ "$status" != 0 ]]; then exit "$status"; fi
+      return "$status"
+    }
+
+    printf '%s\n' "${order[@]}" > "$output/run-order.txt"
+    for label in "${order[@]}"; do
+      source="$new"
+      if [[ "$label" == alpha46-* ]]; then source="$old"; fi
+      run_sample "$label" "$source" timed
     done
+    if [[ "$probe" == cancel ]]; then
+      printf '%s\n' plain-first timed-first timed-second plain-second >> "$output/run-order.txt"
+      for label in plain-first timed-first timed-second plain-second; do
+        run_sample "$label" "$new" "${label%%-*}"
+      done
+    fi
     ;;
   *) exit 2 ;;
 esac

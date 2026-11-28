@@ -7,7 +7,7 @@ on:
         description: Run the isolated Windows timing preflight
         required: true
         type: choice
-        options: [preflight]
+        options: [preflight, cancel-probe]
 
 permissions:
   contents: read
@@ -15,12 +15,12 @@ permissions:
 jobs:
   timing:
     name: Windows release timing (${{ matrix.probe }})
-    if: github.ref == 'refs/heads/qa/studio-windows-release-timing-20261129' && inputs.tag == 'preflight'
+    if: github.ref == 'refs/heads/qa/studio-windows-release-timing-20261129'
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        probe: [shard, intentional-failure, compare]
+        probe: ${{ fromJSON(inputs.tag == 'preflight' && '["shard","intentional-failure","compare"]' || '["cancel"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,7 +35,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: npm ci
       - name: Checkout public sources for paired measurements
-        if: matrix.probe == 'compare'
+        if: matrix.probe == 'compare' || matrix.probe == 'cancel'
         shell: bash
         run: |
           git fetch --no-tags origin 2a14068892434d0c76d619c16f831a6dfaed1c1a 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
@@ -54,6 +54,12 @@ jobs:
         shell: bash
         run: >-
           bash qa/windows-release-timing/run-probes.sh compare "$RUNNER_TEMP/studio windows comparison"
+          "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
+      - name: Remeasure XML export cancel and reporter cost
+        if: matrix.probe == 'cancel'
+        shell: bash
+        run: >-
+          bash qa/windows-release-timing/run-probes.sh cancel "$RUNNER_TEMP/studio windows cancel"
           "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
       - name: Upload Windows 3/4 timing diagnostics
         if: always() && matrix.probe == 'shard'
@@ -75,4 +81,11 @@ jobs:
         with:
           name: studio-release-timing-windows-comparison
           path: ${{ runner.temp }}/studio windows comparison/
+          if-no-files-found: error
+      - name: Upload XML export cancel measurements
+        if: always() && matrix.probe == 'cancel'
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-release-timing-windows-cancel
+          path: ${{ runner.temp }}/studio windows cancel/
           if-no-files-found: error
