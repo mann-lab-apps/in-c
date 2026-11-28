@@ -3,6 +3,7 @@ from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
+import argparse
 import json
 import os
 import platform
@@ -11,17 +12,23 @@ import re
 from shutil import copytree
 import stat
 import subprocess
-import sys
 import time
 import unicodedata
 
 from mac_smoke import run_smoke
 
-root = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser()
+parser.add_argument('root', type=Path)
+parser.add_argument('tag', choices=['v0.1.0-alpha.47'])
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument('--rosetta', action='store_true')
+modes.add_argument('--startup-only', choices=['arm64', 'rosetta', 'rosetta-delay'])
+options = parser.parse_args()
+root = options.root.resolve()
 release = json.loads((root / 'release.json').read_text())
-tag = sys.argv[2]
-check_rosetta = sys.argv[3:] == ['--rosetta']
-assert (len(sys.argv) == 3 or check_rosetta) and tag == 'v0.1.0-alpha.47'
+tag = options.tag
+startup_probe = options.startup_only
+check_rosetta = options.rosetta or startup_probe in ('rosetta', 'rosetta-delay')
 version = tag.removeprefix('v')
 prefix = f'Ddirori-Studio-{version}-'
 repository = 'https://github.com/mann-lab-apps/in-c'
@@ -161,9 +168,9 @@ def verify_mac(mount):
     run('mac-stapler', ['xcrun', 'stapler', 'validate', app])
     gatekeeper = run('mac-gatekeeper', ['spctl', '--assess', '--verbose=2', '--type', 'execute', app])
     assert 'Notarized Developer ID' in gatekeeper
-    mode = 'rosetta' if check_rosetta else 'intel'
+    mode = 'rosetta' if check_rosetta else 'arm64' if startup_probe else 'intel'
     host_cpu = platform.machine()
-    assert host_cpu == ('arm64' if check_rosetta else 'x86_64')
+    assert host_cpu == ('arm64' if check_rosetta or startup_probe else 'x86_64')
     run('host-macos', ['/usr/bin/sw_vers'])
     launch = ['/usr/bin/arch', '-x86_64'] if check_rosetta else []
     if check_rosetta:
@@ -178,21 +185,43 @@ def verify_mac(mount):
     asar = Path('Contents/Resources/app.asar')
     asar_digest = disk_hash(app / asar)
     assert disk_hash(copied / asar) == asar_digest
-    assert disk_hash(copied_executable) == disk_hash(executable)
+    executable_digest = disk_hash(executable)
+    assert disk_hash(copied_executable) == executable_digest
+    identity = {
+        'name': info['CFBundleDisplayName'], 'version': version, 'appId': info['CFBundleIdentifier'],
+        'architectures': architecture, 'signing': 'Developer ID', 'notarization': 'stapler validate passed',
+        'gatekeeper': gatekeeper.strip(), 'appAsarSha256': asar_digest, 'executableSha256': executable_digest,
+    }
 
     startup_work = mount.parent / f'startup-{mode}'
     env = {**os.environ, 'STUDIO_QA_APP_VERSION': version, 'STUDIO_QA_FORCE_ROSETTA': '1' if check_rosetta else '0',
            'TMPDIR': str(mount.parent) + '/'}
+    command = ['node', Path(__file__).with_name('drive.cjs'), 'startup',
+               copied_executable, startup_work, asar_digest]
+    if startup_probe:
+        arch_probe = mount.parent / 'process-architecture'
+        run('mac-arch-probe-build', ['/usr/bin/xcrun', 'cc', '-Wall', '-Wextra', '-Werror',
+            Path(__file__).with_name('process-architecture.c'), '-o', arch_probe], timeout=60)
+        env['STUDIO_QA_ARCH_PROBE'] = str(arch_probe)
+        env['STUDIO_QA_HOLD_CAPTURE_REPLY'] = '1' if startup_probe == 'rosetta-delay' else '0'
+        (root / 'startup-package.json').write_text(json.dumps(identity, ensure_ascii=False, indent=2) + '\n')
     try:
-        run('mac-startup', ['node', Path(__file__).with_name('drive.cjs'), 'startup',
-                            copied_executable, startup_work, asar_digest], timeout=240, env=env)
+        if startup_probe:
+            with (root / 'mac-startup.log').open('w') as log:
+                driver = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=240, env=env)
+            (root / 'startup-driver.json').write_text(json.dumps({
+                'scenario': startup_probe, 'exitCode': driver.returncode, 'hostArchitecture': host_cpu,
+            }, indent=2) + '\n')
+            driver.check_returncode()
+        else:
+            run('mac-startup', command, timeout=240, env=env)
     finally:
         if (startup_work / 'results').exists():
             copytree(startup_work / 'results', root / 'startup')
     startup = json.loads((root / 'startup/startup.json').read_text())
     assert startup['details']['startScreen'] and startup['details']['userDataIsolated']
     assert startup['exit'] == {'code': 0, 'signal': None} and startup['forceRosetta'] == check_rosetta
-    assert startup['arch'] == ('arm64' if check_rosetta else 'x64')
+    assert startup['arch'] == ('arm64' if host_cpu == 'arm64' else 'x64')
     assert startup['appAsarSha256'] == asar_digest
     image = startup['offlineStartScreen']
     assert image['alt'] and image['width'] == image['height'] == 150
@@ -201,6 +230,9 @@ def verify_mac(mount):
         'mode': mode, 'hostCpu': host_cpu, 'asar': asar_digest, 'startScreenMs': startup['startScreenMs'],
         'rendererTargetMs': startup['rendererTargetMs'], 'offlineImage': image
     }, ensure_ascii=False), flush=True)
+
+    if startup_probe:
+        return identity, {}
 
     profile = mount.parent / 'smoke-profile'
     temporary = mount.parent / 'smoke-temp'
@@ -249,6 +281,8 @@ with TemporaryDirectory(prefix='studio-alpha47-published-', dir=root) as directo
     artifact = (root / mac_dmg) if (root / mac_dmg).is_file() else (work / mac_dmg)
     receipt, _ = receive(mac_dmg, artifact)
     receipts.append(receipt)
+    if startup_probe:
+        (root / 'startup-assets.json').write_text(json.dumps(receipts, indent=2) + '\n')
     mount = work / 'mount'
     mount.mkdir()
     run('mac-dmg-attach', ['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen', '-mountpoint', mount, artifact])
@@ -258,22 +292,26 @@ with TemporaryDirectory(prefix='studio-alpha47-published-', dir=root) as directo
         run('mac-dmg-detach', ['hdiutil', 'detach', mount], timeout=60)
     if artifact.parent == work:
         artifact.unlink()
-    (root / 'mac-dmg-bundle-hashes.json').write_text(json.dumps(dmg_hashes, ensure_ascii=False, indent=2) + '\n')
-    artifact = (root / mac_zip) if (root / mac_zip).is_file() else (work / mac_zip)
-    receipt, _ = receive(mac_zip, artifact)
-    receipts.append(receipt)
-    zip_entries = zip_hashes(artifact)
-    zip_only = sorted(zip_entries.keys() - dmg_hashes.keys())
-    dmg_only = sorted(dmg_hashes.keys() - zip_entries.keys())
-    changed = sorted(name for name in zip_entries.keys() & dmg_hashes.keys() if zip_entries[name] != dmg_hashes[name])
-    differences = {'zipOnly': zip_only, 'dmgOnly': dmg_only, 'different': changed}
-    (root / 'mac-bundle-comparison.json').write_text(json.dumps(differences, ensure_ascii=False, indent=2) + '\n')
-    assert zip_entries == dmg_hashes, differences
+    if not startup_probe:
+        (root / 'mac-dmg-bundle-hashes.json').write_text(json.dumps(dmg_hashes, ensure_ascii=False, indent=2) + '\n')
+        artifact = (root / mac_zip) if (root / mac_zip).is_file() else (work / mac_zip)
+        receipt, _ = receive(mac_zip, artifact)
+        receipts.append(receipt)
+        zip_entries = zip_hashes(artifact)
+        zip_only = sorted(zip_entries.keys() - dmg_hashes.keys())
+        dmg_only = sorted(dmg_hashes.keys() - zip_entries.keys())
+        changed = sorted(name for name in zip_entries.keys() & dmg_hashes.keys() if zip_entries[name] != dmg_hashes[name])
+        differences = {'zipOnly': zip_only, 'dmgOnly': dmg_only, 'different': changed}
+        (root / 'mac-bundle-comparison.json').write_text(json.dumps(differences, ensure_ascii=False, indent=2) + '\n')
+        assert zip_entries == dmg_hashes, differences
 
 report = {
     'tag': tag, 'releaseUrl': release['url'], 'publishedAt': release['publishedAt'],
     'checkedAt': datetime.now(timezone.utc).isoformat(), 'verifiedMacAssets': receipts,
-    'macDmg': mac, 'macZip': {'identicalVerifiedBundleEntries': mac['bundleEntries']},
+    'macDmg': mac,
 }
+if not startup_probe:
+    report['macZip'] = {'identicalVerifiedBundleEntries': mac['bundleEntries']}
 (root / 'download-verification.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-print('PASS published macOS and checksums digests, macOS signed bundle, launch and ZIP bundle equality', flush=True)
+print('PASS published macOS checksum, signed bundle and launch' +
+      ('' if startup_probe else ', and ZIP bundle equality'), flush=True)

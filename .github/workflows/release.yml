@@ -1,198 +1,78 @@
-name: Studio alpha.47 published desktop QA
+name: Release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Verify the public alpha.47 files
+        description: Read-only startup diagnostics for the published alpha.47 DMG
         required: true
         type: choice
-        options:
-          - preflight
-      platform:
-        description: Limit a follow-up verification to one platform
+        options: [preflight]
+      scenario:
+        description: Startup scenario to verify
+        required: true
         type: choice
-        default: both
-        options:
-          - both
-          - windows
-          - linux
-      verify_runner:
-        description: Exercise verify:package on the installed EXE and AppImage
-        type: boolean
-        default: true
+        options: [all, arm64, rosetta, rosetta-delay]
+        default: all
 
 permissions:
   contents: read
 
 jobs:
-  installed-windows:
-    if: inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'windows')
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            qa/desktop-install
-            qa/windows-save-boundaries/fixtures
-            scripts
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Verify the published alpha.46 and alpha.47 files
-        shell: pwsh
-        run: |
-          node qa/desktop-install/published-assets.cjs windows (Join-Path $env:RUNNER_TEMP 'studio-public-assets') (Join-Path $env:RUNNER_TEMP 'studio-windows-install/installation')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Install, upgrade, recover and launch the posted portable file
-        env:
-          VERIFY_RUNNER: ${{ inputs.verify_runner }}
-        shell: pwsh
-        run: |
-          & qa/desktop-install/windows-install.ps1 -Downloads (Join-Path $env:RUNNER_TEMP 'studio-public-assets') -Work (Join-Path $env:RUNNER_TEMP 'studio-windows-install') -VerifyRunner:($env:VERIFY_RUNNER -eq 'true')
-      - name: Keep Windows installation and generated score evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: studio-windows-install-evidence
-          path: |
-            ${{ runner.temp }}/studio-windows-install/installation/*
-            ${{ runner.temp }}/studio-windows-install/*/results/*
-            ${{ runner.temp }}/studio-windows-install/*/files/*
-          if-no-files-found: warn
-
-  appimage-linux:
-    if: inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'linux')
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            qa/desktop-install
-            qa/windows-save-boundaries/fixtures
-            scripts
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Verify the published alpha.47 AppImage
-        run: node qa/desktop-install/published-assets.cjs linux "$RUNNER_TEMP/studio-public-assets" "$RUNNER_TEMP/studio-linux-appimage/installation"
-      - name: Launch the published x64 AppImage through FUSE and round-trip a score
-        shell: bash
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xauth xvfb xdotool x11-apps libfuse2t64
-          test "$RUNNER_ARCH" = X64
-          test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
-          proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage"
-          chmod +x "$launcher"
-          export XDG_CONFIG_HOME="$proof/config"
-          export STUDIO_QA_APP_VERSION=0.1.0-alpha.47
-          export STUDIO_QA_DELIVERY_MODE=appimage-fuse
-          unset APPIMAGE_EXTRACT_AND_RUN
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' node qa/desktop-install/drive.cjs distribution "$launcher" "$proof"
-      - name: Run verify:package on the published AppImage
-        if: inputs.verify_runner
-        shell: bash
-        run: |
-          proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage"
-          export XDG_CONFIG_HOME="$proof/config"
-          unset APPIMAGE_EXTRACT_AND_RUN
-          fuse_type="fuse.$(basename "$launcher")"
-          find_mount() {
-            findmnt -rn -o FSTYPE,TARGET | awk -v expected="$fuse_type" '$1 == expected { print; found = 1 } END { exit !found }'
-          }
-          if find_mount; then exit 1; fi
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' node qa/desktop-install/run-delivered-smoke.cjs "$launcher" "$proof/installation" &
-          smoke_pid=$!
-          while kill -0 "$smoke_pid" 2>/dev/null; do
-            if find_mount > "$proof/installation/delivered-smoke-mount.txt"; then break; fi
-            sleep 0.2
-          done
-          wait "$smoke_pid"
-          test -s "$proof/installation/delivered-smoke-mount.txt"
-      - name: Keep Linux launch and generated score evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: studio-linux-appimage-evidence
-          path: |
-            ${{ runner.temp }}/studio-linux-appimage/installation/*
-            ${{ runner.temp }}/studio-linux-appimage/results/*
-            ${{ runner.temp }}/studio-linux-appimage/files/*
-          if-no-files-found: warn
-
-  verify-output:
-    needs: [installed-windows, appimage-linux]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            qa/desktop-install
-            src/musicxml/schema/musicxml-4.0
-      - uses: actions/download-artifact@v8
-        with:
-          name: studio-windows-install-evidence
-          path: evidence/windows
-      - uses: actions/download-artifact@v8
-        with:
-          name: studio-linux-appimage-evidence
-          path: evidence/linux
-      - name: Validate the recorded assets and actual Native and MusicXML output
-        shell: bash
-        run: |
-          if ! command -v xmllint; then
-            sudo apt-get update -qq
-            sudo apt-get install -y -qq libxml2-utils
-          fi
-          python3 qa/desktop-install/verify-evidence.py evidence/windows evidence/linux . \
-            qa/desktop-install/delivery-baselines/0.1.0-alpha.46 qa/desktop-install/delivery-baselines/0.1.0-alpha.47
-
-  macos-delivery:
-    if: inputs.tag == 'preflight'
+  startup:
+    if: github.ref == 'refs/heads/qa/studio-rosetta-cdp-timing-20261129' && inputs.tag == 'preflight'
+    name: macOS startup (${{ matrix.scenario }})
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: ${{ fromJSON(inputs.scenario == 'all' && '["arm64","rosetta","rosetta-delay"]' || format('["{0}"]', inputs.scenario)) }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
           sparse-checkout: qa/desktop-install
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
-      - name: Verify the public tag and capture release metadata
+          node-version: '22.23.5'
+      - name: Verify published source and runner
         env:
           GH_TOKEN: ${{ github.token }}
+          STUDIO_STARTUP_SCENARIO: ${{ matrix.scenario }}
         shell: bash
         run: |
           set -euo pipefail
-          proof="$RUNNER_TEMP/studio-mac-published"
+          proof="$RUNNER_TEMP/studio-startup-proof"
           mkdir -p "$proof"
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           ref='refs/tags/v0.1.0-alpha.47'
           git ls-remote origin "$ref" "$ref^{}" > "$proof/tag.txt"
           test "$(awk '$2 ~ /\^\{\}$/ {print $1}' "$proof/tag.txt")" = 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
           gh release view v0.1.0-alpha.47 --repo mann-lab-apps/in-c \
             --json tagName,isPrerelease,isDraft,publishedAt,url,assets > "$proof/release.json"
-      - name: Test packaged-app timeout evidence
-        run: python3 qa/desktop-install/test_mac_smoke.py
-      - name: Verify and launch the signed public Mac app
+          node --input-type=module - "$proof/run.json" <<'JS'
+          import { writeFileSync } from 'node:fs'
+          const env = process.env
+          writeFileSync(process.argv[2], JSON.stringify({
+            qaSha: env.GITHUB_SHA, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+            scenario: env.STUDIO_STARTUP_SCENARIO, runnerImage: env.ImageOS,
+            runnerImageVersion: env.ImageVersion, node: process.version, host: process.arch
+          }, null, 2) + '\n')
+          JS
+      - name: Start signed app and capture offline screen
+        env:
+          STUDIO_STARTUP_SCENARIO: ${{ matrix.scenario }}
         shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-mac-published" v0.1.0-alpha.47 --rosetta
-      - name: Keep launch and signed package evidence
+        run: >-
+          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-startup-proof"
+          v0.1.0-alpha.47 --startup-only "$STUDIO_STARTUP_SCENARIO"
+      - name: Upload startup timing and capture evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: studio-macos-published-evidence
-          path: ${{ runner.temp }}/studio-mac-published/*
-          if-no-files-found: warn
+          name: studio-startup-${{ matrix.scenario }}
+          path: ${{ runner.temp }}/studio-startup-proof/
+          if-no-files-found: error

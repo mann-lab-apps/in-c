@@ -88,10 +88,23 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
+  const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   if (forceRosetta) assert.equal(process.platform, 'darwin')
   if (!startupOnly) flags.push('--disable-gpu')
   flags.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port)
-  const startedAt = Date.now()
+  const startedAt = performance.now()
+  const elapsed = () => performance.now() - startedAt
+  let timingWritable = startupOnly
+  const mark = (phase, info = {}) => {
+    if (!timingWritable) return
+    try {
+      fs.appendFileSync(path.join(results, label + '-timing.jsonl'),
+        JSON.stringify({ phase, ms: elapsed(), ...info }) + '\n')
+    } catch (error) {
+      timingWritable = false
+      console.error('Could not write startup timing:', error.message)
+    }
+  }
   const launch = forceRosetta ? '/usr/bin/arch' : executable
   const args = forceRosetta ? ['-x86_64', executable, ...flags] : flags
   const child = spawn(launch, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -105,10 +118,18 @@ async function connect(label, profile, action, sharedDefault = false) {
   let socket, id = 0
   const pending = new Map()
   const startup = { stage: 'renderer target' }
+  const location = 'http://127.0.0.1:' + port
+  let captureId
   const call = (method, params = {}, timeoutMs = 15000) => new Promise((resolve, reject) => {
     const token = ++id
+    const trackCapture = startupOnly && method === 'Page.captureScreenshot'
+    if (trackCapture) {
+      captureId = token
+      mark('capture-request', { requestId: token, timeoutMs })
+    }
     const timeout = setTimeout(() => {
       pending.delete(token)
+      if (trackCapture) mark('capture-timeout', { requestId: token, timeoutMs })
       reject(Error('CDP timed out: ' + method))
     }, timeoutMs)
     pending.set(token, message => {
@@ -126,7 +147,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     if (response.exceptionDetails) throw Error(JSON.stringify(response.exceptionDetails))
     return response.result.value
   }
-  const state = () => evaluate(() => ({
+  const state = timeoutMs => evaluate(() => ({
     startup: Boolean(document.querySelector('.start-screen')),
     title: document.querySelector('.studio-document h1')?.textContent ?? '',
     unsaved: document.querySelector('.studio-document__state')?.textContent ?? '',
@@ -134,11 +155,23 @@ async function connect(label, profile, action, sharedDefault = false) {
     startupFeedback: document.querySelector('.studio-start__feedback')?.textContent ?? '',
     recent: document.querySelector('.recent-files__list')?.textContent ?? '',
     selected: [...document.querySelectorAll('.notation-event.is-selected')].map(event => event.dataset.eventId)
-  }))
+  }), undefined, timeoutMs)
+  const probe = async (phase, request) => {
+    const started = performance.now()
+    let result
+    try {
+      result = { ok: true, value: await request() }
+    } catch (error) {
+      result = { ok: false, error: String(error) }
+    }
+    result.durationMs = performance.now() - started
+    mark(phase, result)
+    return result
+  }
   let report
   let failure
   try {
-    const location = 'http://127.0.0.1:' + port
+    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply })
     const target = await wait(async () => {
       try {
         const targets = await (await fetch(location + '/json/list', { signal: AbortSignal.timeout(1500) })).json()
@@ -147,12 +180,20 @@ async function connect(label, profile, action, sharedDefault = false) {
         return undefined
       }
     }, 'packaged renderer', startupOnly ? 120000 : 30000)
-    const rendererTargetMs = Date.now() - startedAt
+    const rendererTargetMs = Math.round(elapsed())
+    mark('renderer-target')
     Object.assign(startup, { stage: 'DevTools setup', rendererTargetMs })
     const mainPath = fileURLToPath(target.url)
     const asar = mainPath.slice(0, mainPath.indexOf('app.asar') + 'app.asar'.length)
     const appAsarSha256 = hash(asar)
     if (expectedAsar) assert.equal(appAsarSha256, expectedAsar)
+    if (startupOnly && process.env.STUDIO_QA_ARCH_PROBE) {
+      const architecture = execFileSync(process.env.STUDIO_QA_ARCH_PROBE, [String(child.pid)], {
+        encoding: 'utf8', timeout: 5000
+      }).trim()
+      mark('app-process-architecture', { pid: child.pid, architecture })
+      assert.equal(architecture, forceRosetta ? 'x86_64' : 'arm64')
+    }
     const mountType = process.env.STUDIO_QA_DELIVERY_MODE === 'appimage-fuse'
       ? execFileSync('findmnt', ['-n', '-o', 'FSTYPE', '--target', asar], { encoding: 'utf8' }).trim()
       : null
@@ -162,6 +203,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       socket.addEventListener('open', resolve, { once: true })
       socket.addEventListener('error', reject, { once: true })
     })
+    mark('devtools-connected')
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data)
       if (message.method === 'Page.javascriptDialogOpening') {
@@ -169,6 +211,13 @@ async function connect(label, profile, action, sharedDefault = false) {
       }
       const handle = pending.get(message.id)
       if (handle) {
+        if (startupOnly && message.id === captureId) {
+          mark('capture-reply', { requestId: captureId, ok: !message.error })
+          if (holdCaptureReply && !message.error) {
+            mark('capture-reply-held', { requestId: captureId })
+            return
+          }
+        }
         pending.delete(message.id)
         handle(message)
       }
@@ -184,13 +233,16 @@ async function connect(label, profile, action, sharedDefault = false) {
       const actions = document.querySelector('.start-actions')
       return requireVisible ? actions?.checkVisibility() : Boolean(actions)
     }, startupOnly, startupOnly ? remaining : undefined), 'Studio start screen', startupOnly ? 45000 : undefined)
-    const startScreenMs = Date.now() - startedAt
+    const startScreenMs = Math.round(elapsed())
+    mark('start-screen-visible')
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
     let offlineStartScreen
     if (startupOnly) {
       // Reload after enabling offline mode so the screenshot covers a full offline document load.
       await call('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.__studioQaOfflineReload = true' })
+      mark('offline-reload-request')
       await call('Page.reload', { ignoreCache: true })
+      mark('offline-reload-acknowledged')
       startup.stage = 'offline image decode and visibility'
       offlineStartScreen = await wait(async remaining => {
         try {
@@ -207,6 +259,7 @@ async function connect(label, profile, action, sharedDefault = false) {
           throw error
         }
       }, 'decoded Bach illustration on the offline Studio start screen', 45000)
+      mark('offline-image-decoded', offlineStartScreen)
     }
     const click = value => wait(() => evaluate(label => {
       const element = [...document.querySelectorAll('button, [role=button], [role=menuitem]')].find(node =>
@@ -241,7 +294,9 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
     const screenshot = async name => {
       const frame = await call('Page.captureScreenshot')
-      fs.writeFileSync(path.join(results, label + '-' + name + '.png'), Buffer.from(frame.data, 'base64'))
+      const png = Buffer.from(frame.data, 'base64')
+      fs.writeFileSync(path.join(results, label + '-' + name + '.png'), png)
+      mark('capture-saved', { requestId: captureId, bytes: png.length })
     }
     const edit = async originalPitch => {
       await evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', {
@@ -270,9 +325,30 @@ async function connect(label, profile, action, sharedDefault = false) {
     if (startupOnly) Object.assign(report, { forceRosetta, rendererTargetMs, startScreenMs, offlineStartScreen })
   } catch (error) {
     failure = error
-    const latest = socket?.readyState === WebSocket.OPEN ? await state().catch(() => null) : null
+    const failedAtMs = elapsed()
+    mark('failure', { error: String(error), stage: startup.stage })
+    let health
+    let latest
+    if (startupOnly) {
+      const [browser, renderer] = await Promise.all([
+        probe('browser-health', async () => {
+          const response = await fetch(location + '/json/version', { signal: AbortSignal.timeout(2000) })
+          if (!response.ok) throw Error('DevTools HTTP ' + response.status)
+          const payload = await response.json()
+          return { status: response.status, product: payload.Browser }
+        }),
+        probe('renderer-health', () => {
+          if (socket?.readyState !== WebSocket.OPEN) throw Error('DevTools socket is not open')
+          return state(2000)
+        })
+      ])
+      health = { browser, renderer }
+      latest = renderer.ok ? renderer.value : null
+    } else {
+      latest = socket?.readyState === WebSocket.OPEN ? await state().catch(() => null) : null
+    }
     fs.writeFileSync(path.join(results, label + '-failure.json'), JSON.stringify({
-      error: String(error), latest, ...(startupOnly && { startup, elapsedMs: Date.now() - startedAt })
+      error: String(error), latest, ...(startupOnly && { startup, failedAtMs, health, elapsedMs: elapsed() })
     }, null, 2))
     if (process.platform === 'linux') {
       try {
