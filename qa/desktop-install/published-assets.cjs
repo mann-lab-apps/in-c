@@ -6,20 +6,20 @@ const { createHash } = require('node:crypto')
 
 const repository = 'https://github.com/mann-lab-apps/in-c'
 const releases = {
-  "0.1.0-alpha.45": {
-    "commit": "d05cae65fef5ded3b33902b8a13fc3f4fb05e343",
-    "checksums": "d1361500b36d1c91f5c688ab80f0ba81a57b89183d8c1c67db50120d537e4727",
-    "files": {
-      "windows-x64-setup.exe": "4d733f83593b3d37b1e7c1798c362efb6cb880643f50a92a49d6419f2acf8e7e"
-    }
-  },
   "0.1.0-alpha.46": {
     "commit": "2a14068892434d0c76d619c16f831a6dfaed1c1a",
     "checksums": "f82e964d6ab9ed07407513b39bc01c795b02b2a0e74505de659dbd9e5758eb6b",
     "files": {
-      "windows-x64-setup.exe": "48d61ceba2ec2819d8be4b554aa1ebffe370deeec501d1853b468159ded6b3a3",
-      "windows-x64-portable.exe": "40ca240a200c6c94c39526dfa605e26ad7ddc1ee597e59301a3280d0cc3c4563",
-      "linux-x86_64.AppImage": "2759b3148a7b65ad3c5d977660a453cb8ff4be5aa2315d45ac01631d7a090a7f"
+      "windows-x64-setup.exe": "48d61ceba2ec2819d8be4b554aa1ebffe370deeec501d1853b468159ded6b3a3"
+    }
+  },
+  "0.1.0-alpha.47": {
+    "commit": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
+    "checksums": "40b3ebe3a22a1eeb91e32bd993ae5e84ddee16e9fb82df5a3c942c0499b43397",
+    "files": {
+      "windows-x64-setup.exe": "a8688729f9dba2e1009435dd468fdd553c6d12f192e8142d6afdf334c3e97341",
+      "windows-x64-portable.exe": "513371d9080a9aa74fe5f367c1793d57e2f6c59f7bc07e08bbb5e468ba2475cf",
+      "linux-x86_64.AppImage": "7b427f0accd4a5132152eecfa8e399f1dbe075ec76cceb6154428ee0cd08b2b5"
     }
   }
 }

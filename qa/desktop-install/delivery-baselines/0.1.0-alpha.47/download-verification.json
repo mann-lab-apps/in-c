@@ -1,0 +1,50 @@
+{
+  "tag": "v0.1.0-alpha.47",
+  "sourceSha": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
+  "publishedAt": "2026-11-28T14:49:44Z",
+  "releaseUrl": "https://github.com/mann-lab-apps/in-c/releases/tag/v0.1.0-alpha.47",
+  "verifiedAssets": [
+    {
+      "name": "Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage",
+      "sha256": "7b427f0accd4a5132152eecfa8e399f1dbe075ec76cceb6154428ee0cd08b2b5",
+      "bytes": 145810260,
+      "id": "RA_kwDOS-4Ons4v-f5g",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage"
+    },
+    {
+      "name": "Ddirori-Studio-0.1.0-alpha.47-mac-universal.dmg",
+      "sha256": "6efeaf6e1a2483aafa0a45fd250a467344c3e6a9a8b5fcd2d385407cf9e6d9d5",
+      "bytes": 238304835,
+      "id": "RA_kwDOS-4Ons4v-f5e",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/Ddirori-Studio-0.1.0-alpha.47-mac-universal.dmg"
+    },
+    {
+      "name": "Ddirori-Studio-0.1.0-alpha.47-mac-universal.zip",
+      "sha256": "9552155c761593b94929d700fb0f0498341457d6c3edfc56f879a6e29491a932",
+      "bytes": 237742284,
+      "id": "RA_kwDOS-4Ons4v-f5c",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/Ddirori-Studio-0.1.0-alpha.47-mac-universal.zip"
+    },
+    {
+      "name": "Ddirori-Studio-0.1.0-alpha.47-windows-x64-portable.exe",
+      "sha256": "513371d9080a9aa74fe5f367c1793d57e2f6c59f7bc07e08bbb5e468ba2475cf",
+      "bytes": 119634476,
+      "id": "RA_kwDOS-4Ons4v-f5b",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/Ddirori-Studio-0.1.0-alpha.47-windows-x64-portable.exe"
+    },
+    {
+      "name": "Ddirori-Studio-0.1.0-alpha.47-windows-x64-setup.exe",
+      "sha256": "a8688729f9dba2e1009435dd468fdd553c6d12f192e8142d6afdf334c3e97341",
+      "bytes": 119847011,
+      "id": "RA_kwDOS-4Ons4v-f5f",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/Ddirori-Studio-0.1.0-alpha.47-windows-x64-setup.exe"
+    },
+    {
+      "name": "SHA256SUMS.txt",
+      "sha256": "40b3ebe3a22a1eeb91e32bd993ae5e84ddee16e9fb82df5a3c942c0499b43397",
+      "bytes": 585,
+      "id": "RA_kwDOS-4Ons4v-f9R",
+      "url": "https://github.com/mann-lab-apps/in-c/releases/download/v0.1.0-alpha.47/SHA256SUMS.txt"
+    }
+  ]
+}

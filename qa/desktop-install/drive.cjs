@@ -340,7 +340,7 @@ async function main() {
       const profile = path.join(work, 'profile-previous-' + key)
       await connect('previous-read-' + key, profile, async qa => {
         await qa.open(source)
-        const copy = copyFor('alpha45-roundtrip-' + key)
+        const copy = copyFor('alpha46-roundtrip-' + key)
         await qa.save(copy)
         const saved = checkCopy(copy, expected, key)
         const actual = read(copy)
