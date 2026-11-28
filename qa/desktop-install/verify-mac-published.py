@@ -15,6 +15,7 @@ import subprocess
 import time
 import unicodedata
 
+from mac_renderer_exit import collect_exit, report_files
 from mac_smoke import run_smoke
 
 parser = argparse.ArgumentParser()
@@ -205,6 +206,11 @@ def verify_mac(mount):
         env['STUDIO_QA_ARCH_PROBE'] = str(arch_probe)
         env['STUDIO_QA_HOLD_CAPTURE_REPLY'] = '1' if startup_probe.endswith('-delay') else '0'
         (root / 'startup-package.json').write_text(json.dumps(identity, ensure_ascii=False, indent=2) + '\n')
+    capture_exit = startup_probe == 'rosetta' and env.get('STUDIO_QA_COLLECT_EXIT') == '1'
+    if capture_exit:
+        baseline = report_files()
+        trial_started = datetime.now(timezone.utc)
+    driver = None
     try:
         if startup_probe:
             with (root / 'mac-startup.log').open('w') as log:
@@ -218,6 +224,14 @@ def verify_mac(mount):
     finally:
         if (startup_work / 'results').exists():
             copytree(startup_work / 'results', root / 'startup')
+        if capture_exit:
+            try:
+                exit_evidence = collect_exit(root / 'startup/startup-reload.jsonl',
+                    info['CFBundleExecutable'] + ' Helper (Renderer)', baseline,
+                    trial_started, datetime.now(timezone.utc), driver is None or driver.returncode != 0)
+            except Exception as error:
+                exit_evidence = {'status': 'collector-error', 'errorType': type(error).__name__}
+            (root / 'mac-renderer-exit.json').write_text(json.dumps(exit_evidence, indent=2) + '\n')
     startup = json.loads((root / 'startup/startup.json').read_text())
     assert startup['details']['startScreen'] and startup['details']['userDataIsolated']
     assert startup['exit'] == {'code': 0, 'signal': None} and startup['forceRosetta'] == check_rosetta

@@ -90,6 +90,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   const startupOnly = mode === 'startup'
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
+  const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
+  let targetCrashed = false
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
   if (forceRosetta) assert.equal(process.platform, 'darwin')
@@ -232,6 +234,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data)
       reloadTrace?.event(message.method, message.params)
+      if (message.method === 'Inspector.targetCrashed') targetCrashed = true
       if (message.method === 'Page.javascriptDialogOpening') {
         call('Page.handleJavaScriptDialog', { accept: true }).catch(error => log.write(String(error) + '\n'))
       }
@@ -310,6 +313,13 @@ async function connect(label, profile, action, sharedDefault = false) {
         }
       }, 'decoded Bach illustration on the offline Studio start screen', 45000)
       mark('offline-image-decoded', offlineStartScreen)
+      if (crashRenderer) {
+        startup.stage = 'controlled renderer crash'
+        mark('controlled-renderer-crash')
+        void call('Page.crash', {}, 12000).catch(error => mark('controlled-crash-command', { error: String(error) }))
+        await wait(() => targetCrashed, 'controlled renderer crash notification', 15000)
+        throw Error('Controlled renderer crash observed')
+      }
     }
     const click = value => wait(() => evaluate(label => {
       const element = [...document.querySelectorAll('button, [role=button], [role=menuitem]')].find(node =>
