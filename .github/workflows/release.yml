@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -76,6 +76,10 @@ jobs:
           proof="$RUNNER_TEMP/studio-startup-proof"
           driver=qa/desktop-install/verify-mac-published.py
           case "$STUDIO_STARTUP_SCENARIO" in
+            rosetta-exit-late)
+              export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_COLLECT_EXIT=1
+              exec python3 "$driver" "$proof" v0.1.0-alpha.47 --startup-only rosetta
+              ;;
             rosetta-exit-pair|rosetta-exit-control|rosetta-exit-passive)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_COLLECT_EXIT=1
               if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-exit-passive ]]; then
