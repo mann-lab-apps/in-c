@@ -121,6 +121,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const location = 'http://127.0.0.1:' + port
   const cdpTimeoutMs = 15000
   let captureId
+  let targetId
   const call = (method, params = {}, timeoutMs = cdpTimeoutMs) => new Promise((resolve, reject) => {
     const token = ++id
     const trackCapture = startupOnly && method === 'Page.captureScreenshot'
@@ -182,6 +183,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         return undefined
       }
     }, 'packaged renderer', startupOnly ? 120000 : 30000)
+    targetId = target.id
     const rendererTargetMs = Math.round(elapsed())
     mark('renderer-target')
     Object.assign(startup, { stage: 'DevTools setup', rendererTargetMs })
@@ -354,19 +356,26 @@ async function connect(label, profile, action, sharedDefault = false) {
     let health
     let latest
     if (startupOnly) {
-      const [browser, renderer] = await Promise.all([
+      const socketStateAtFailure = socket?.readyState ?? null
+      const [browser, target, renderer] = await Promise.all([
         probe('browser-health', 2000, async timeoutMs => {
           const response = await fetch(location + '/json/version', { signal: AbortSignal.timeout(timeoutMs) })
           if (!response.ok) throw Error('DevTools HTTP ' + response.status)
           const payload = await response.json()
           return { status: response.status, product: payload.Browser }
         }),
+        probe('target-health', 2000, async timeoutMs => {
+          const response = await fetch(location + '/json/list', { signal: AbortSignal.timeout(timeoutMs) })
+          if (!response.ok) throw Error('DevTools target HTTP ' + response.status)
+          const pages = (await response.json()).filter(item => item.type === 'page')
+          return { pageCount: pages.length, sameTargetPresent: pages.some(page => page.id === targetId) }
+        }),
         probe('renderer-health', cdpTimeoutMs, timeoutMs => {
           if (socket?.readyState !== WebSocket.OPEN) throw Error('DevTools socket is not open')
           return state(timeoutMs)
         })
       ])
-      health = { browser, renderer }
+      health = { browser, target, renderer, socketStateAtFailure }
       latest = renderer.ok ? renderer.value : null
     } else {
       latest = socket?.readyState === WebSocket.OPEN ? await state().catch(() => null) : null

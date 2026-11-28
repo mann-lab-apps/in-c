@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, rosetta, rosetta-delay]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay]
         default: all
 
 permissions:

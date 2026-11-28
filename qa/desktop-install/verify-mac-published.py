@@ -22,7 +22,7 @@ parser.add_argument('root', type=Path)
 parser.add_argument('tag', choices=['v0.1.0-alpha.47'])
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--rosetta', action='store_true')
-modes.add_argument('--startup-only', choices=['arm64', 'rosetta', 'rosetta-delay'])
+modes.add_argument('--startup-only', choices=['arm64', 'arm64-delay', 'rosetta', 'rosetta-delay'])
 options = parser.parse_args()
 root = options.root.resolve()
 release = json.loads((root / 'release.json').read_text())
@@ -203,7 +203,7 @@ def verify_mac(mount):
         run('mac-arch-probe-build', ['/usr/bin/xcrun', 'cc', '-Wall', '-Wextra', '-Werror',
             Path(__file__).with_name('process-architecture.c'), '-o', arch_probe], timeout=60)
         env['STUDIO_QA_ARCH_PROBE'] = str(arch_probe)
-        env['STUDIO_QA_HOLD_CAPTURE_REPLY'] = '1' if startup_probe == 'rosetta-delay' else '0'
+        env['STUDIO_QA_HOLD_CAPTURE_REPLY'] = '1' if startup_probe.endswith('-delay') else '0'
         (root / 'startup-package.json').write_text(json.dumps(identity, ensure_ascii=False, indent=2) + '\n')
     try:
         if startup_probe:
