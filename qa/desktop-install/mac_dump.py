@@ -1,7 +1,7 @@
 """Analyze local Crashpad dumps from an isolated Electron x64 comparison."""
 from hashlib import file_digest
 from pathlib import Path
-from shutil import copy2, copytree
+from shutil import copy2, copyfileobj, copytree
 from struct import unpack_from
 import json
 import re
@@ -42,6 +42,27 @@ def framework_uuid(app):
     return build.replace('-', '').upper()
 
 
+def prepare_symbols(cache, build, sym_asset=None):
+    cache.mkdir(parents=True, exist_ok=True)
+    if sym_asset is None:
+        sym_asset = fetch(cache, SYMBOLS)
+    symbols = cache / 'symbols'
+    name = 'Electron Framework'
+    rel = Path(name) / (build + '0') / (name + '.sym')
+    sym_file = symbols / rel
+    if not sym_file.exists():
+        with zipfile.ZipFile(sym_asset) as archive:
+            member, = [entry for entry in archive.namelist() if entry.endswith(str(rel))]
+            sym_file.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(member) as source, sym_file.open('wb') as destination:
+                copyfileobj(source, destination)
+    with sym_file.open() as stream:
+        module_header = stream.readline().strip()
+    assert module_header == f'MODULE mac x86_64 {build}0 {name}', module_header
+
+    return symbols, module_header
+
+
 def prepare(root, work, signed_app, cache):
     cache.mkdir(parents=True, exist_ok=True)
     runtime, sym_asset, walker_asset = (fetch(cache, asset) for asset in (ELECTRON, SYMBOLS, WALKER))
@@ -54,20 +75,7 @@ def prepare(root, work, signed_app, cache):
     signed_build = framework_uuid(signed_app)
     assert build == signed_build, (build, signed_build)
 
-    symbols = cache / 'symbols'
-    name = 'Electron Framework'
-    rel = Path(name) / (build + '0') / (name + '.sym')
-    sym_file = symbols / rel
-    if not sym_file.exists():
-        with zipfile.ZipFile(sym_asset) as archive:
-            member, = [entry for entry in archive.namelist() if entry.endswith(str(rel))]
-            sym_file.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(member) as source, sym_file.open('wb') as destination:
-                from shutil import copyfileobj
-                copyfileobj(source, destination)
-    with sym_file.open() as stream:
-        module_header = stream.readline().strip()
-    assert module_header == f'MODULE mac x86_64 {build}0 {name}', module_header
+    symbols, module_header = prepare_symbols(cache, build, sym_asset)
 
     tools = cache / 'tools'
     if not tools.exists():
@@ -103,12 +111,14 @@ def prepare(root, work, signed_app, cache):
 
 def dump_pid(data):
     # The optional MINIDUMP_MISC_INFO stream carries the original process ID.
-    if data[:4] != b'MDMP':
+    if len(data) < 32 or data[:4] != b'MDMP':
         return None
     count, directory = unpack_from('<II', data, 8)
+    if directory < 32 or directory + count * 12 > len(data):
+        return None
     for index in range(count):
         stream, size, rva = unpack_from('<III', data, directory + index * 12)
-        if stream == 15 and size >= 12:
+        if stream == 15 and size >= 12 and rva + 12 <= len(data):
             _, flags, pid = unpack_from('<III', data, rva)
             return pid if flags & 1 else None
     return None

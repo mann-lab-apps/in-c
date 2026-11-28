@@ -1,0 +1,107 @@
+"""Set up an isolated ad-hoc QA copy and correlate its LLDB fault frames."""
+from pathlib import Path
+import json
+import plistlib
+import shlex
+import subprocess
+import time
+
+from mac_dump import framework_uuid, prepare_symbols
+
+
+def resign(bundle, work, allow_debug):
+    info = subprocess.check_output(['/usr/bin/codesign', '-d', '--entitlements', ':-', bundle],
+                                   stderr=subprocess.DEVNULL, timeout=20)
+    entitlements = plistlib.loads(info) if info else {}
+    if allow_debug:
+        entitlements['com.apple.security.get-task-allow'] = True
+    policy = work / ('helper-debug.plist' if allow_debug else 'app-debug.plist')
+    policy.write_bytes(plistlib.dumps(entitlements))
+    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--options', 'runtime',
+                    '--entitlements', policy, bundle], check=True, timeout=60)
+
+
+def prepare(root, work, app, cache):
+    uuid = framework_uuid(app)
+    helper, = app.rglob('*Helper (Renderer).app')
+    resign(helper, work, True)
+    resign(app, work, False)
+    subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=60)
+    assert framework_uuid(app) == uuid
+    symbols, header = prepare_symbols(cache, uuid)
+    (root / 'live-debug-identity.json').write_text(json.dumps(
+        {'frameworkX64Uuid': uuid, 'symbolModule': header, 'diagnosticAdHoc': True}, indent=2) + '\n')
+    return symbols, uuid
+
+
+def observe(trace, ready, root, stop):
+    deadline = time.monotonic() + 160
+    request = ready.with_suffix('.request')
+    while time.monotonic() < deadline and not stop.is_set():
+        if request.is_file() and trace.exists():
+            for line in trace.read_text().splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                for item in row.get('app', []):
+                    if item['role'] != 'renderer':
+                        continue
+                    plugin = Path(__file__).with_name('mac_lldb_watch.py').resolve()
+                    output = root / 'renderer-lldb.json'
+                    command = shlex.join(['studio-snapshot', str(item['pid']), str(output)])
+                    with (root / 'renderer-lldb.log').open('w') as log:
+                        subprocess.run(['/usr/bin/xcrun', 'lldb', '--batch', '--no-lldbinit', '-p', str(item['pid']),
+                                        '-o', 'command script import ' + shlex.quote(str(plugin)),
+                                        '-o', 'process handle SIGTRAP -s true -n true -p true',
+                                        '-o', 'script from pathlib import Path; Path(' + repr(str(ready)) + ').touch()',
+                                        '-o', 'continue', '-k', command, '-o', command],
+                                       stdout=log, stderr=subprocess.STDOUT, timeout=170)
+                    return
+        stop.wait(0.25)
+
+
+def symbolize(result, symbols, uuid):
+    # A Breakpad FUNC record covers subsequent line rows in that function.
+    offsets = {frame['offset'] for frame in result.get('frames', [])
+               if (frame['uuid'] or '').replace('-', '').upper() == uuid and frame['offset'] is not None}
+    if not offsets:
+        return result
+    offsets = sorted(offsets)
+    files, resolved = {}, {}
+    index = 0
+    end = 0
+    found = []
+    name = None
+    symbol_file = symbols / 'Electron Framework' / (uuid + '0') / 'Electron Framework.sym'
+    with symbol_file.open() as stream:
+        assert stream.readline().strip() == f'MODULE mac x86_64 {uuid}0 Electron Framework'
+        for line in stream:
+            if index == len(offsets) and not found:
+                break
+            if line.startswith('FILE '):
+                identifier, source = line[5:].strip().split(' ', 1)
+                files[identifier] = source
+            elif line.startswith('FUNC '):
+                fields = line[5:].strip().removeprefix('m ').split(' ', 3)
+                start, size = (int(value, 16) for value in fields[:2])
+                end = start + size
+                name = fields[3]
+                found = []
+                while index < len(offsets) and offsets[index] < end:
+                    offset = offsets[index]
+                    index += 1
+                    if offset >= start:
+                        resolved[offset] = {'function': name, 'functionOffset': offset - start}
+                        found.append(offset)
+            elif found and line[0] in '0123456789abcdefABCDEF':
+                parts = line.strip().split()
+                if len(parts) == 4:
+                    begin, size = (int(value, 16) for value in parts[:2])
+                    for offset in found:
+                        if begin <= offset < min(end, begin + size):
+                            resolved[offset].update({'file': files.get(parts[3]), 'line': int(parts[2])})
+    for frame in result['frames']:
+        if (frame['uuid'] or '').replace('-', '').upper() == uuid and frame.get('offset') in resolved:
+            frame['matchedSymbol'] = resolved[frame['offset']]
+    return result

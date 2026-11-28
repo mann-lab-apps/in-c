@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,6 +78,11 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
+            rosetta-live-stack)
+              export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
+              export STUDIO_QA_LIVE_DEBUG=1 STUDIO_QA_DIAGNOSTIC_ASSETS="$RUNNER_TEMP/studio-diagnostic-assets"
+              trials=(1 2)
+              ;;
             rosetta-crash-dump)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LOCAL_DUMPS=1 STUDIO_QA_DIAGNOSTIC_ASSETS="$RUNNER_TEMP/studio-diagnostic-assets"
@@ -115,6 +120,9 @@ jobs:
           esac
           result=0
           for trial in "${trials[@]}"; do
+            if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-stack && "$trial" == 2 ]]; then
+              export STUDIO_QA_TRACE_PASSIVE=0 STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2200 STUDIO_QA_CRASH_RENDERER=1
+            fi
             if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-crash-dump && "$trial" == 3 ]]; then
               export STUDIO_QA_TRACE_EARLY=0 STUDIO_QA_TRACE_PASSIVE=0
               export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2200 STUDIO_QA_CRASH_RENDERER=1

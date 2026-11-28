@@ -1,7 +1,9 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+from threading import Event
 from zipfile import ZipFile
 import argparse
 import json
@@ -16,6 +18,7 @@ import time
 import unicodedata
 
 from mac_dump import prepare as prepare_diagnostic, stack_evidence
+from mac_live_debug import observe as observe_lldb, prepare as prepare_lldb, symbolize as symbolize_lldb
 from mac_renderer_exit import collect_exit, report_files
 from mac_smoke import run_smoke
 
@@ -199,10 +202,17 @@ def verify_mac(mount):
     env = {**os.environ, 'STUDIO_QA_APP_VERSION': version, 'STUDIO_QA_FORCE_ROSETTA': '1' if check_rosetta else '0',
            'TMPDIR': str(mount.parent) + '/'}
     diagnostic = None
+    live_debug = None
+    if startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1':
+        live_debug = prepare_lldb(root, mount.parent, copied, Path(env['STUDIO_QA_DIAGNOSTIC_ASSETS']))
+        env['STUDIO_QA_DEBUG_READY'] = str(mount.parent / 'lldb-ready')
     if startup_probe == 'rosetta' and env.get('STUDIO_QA_LOCAL_DUMPS') == '1':
         copied_executable, additions, diagnostic = prepare_diagnostic(
             root, mount.parent, copied, Path(env['STUDIO_QA_DIAGNOSTIC_ASSETS']))
         env.update(additions)
+    # Asset download authentication belongs to the QA wrapper, not the app under test.
+    env.pop('GH_TOKEN', None)
+    env.pop('GITHUB_TOKEN', None)
     command = ['node', Path(__file__).with_name('drive.cjs'), 'startup',
                copied_executable, startup_work, asar_digest]
     if startup_probe:
@@ -219,6 +229,11 @@ def verify_mac(mount):
         baseline = report_files()
         trial_started = datetime.now(timezone.utc)
     driver = None
+    debug_pool = ThreadPoolExecutor(max_workers=1) if live_debug else None
+    if debug_pool:
+        debug_stop = Event()
+        debug_future = debug_pool.submit(observe_lldb, startup_work / 'results/startup-reload.jsonl',
+                                         Path(env['STUDIO_QA_DEBUG_READY']), root, debug_stop)
     try:
         if startup_probe:
             with (root / 'mac-startup.log').open('w') as log:
@@ -232,6 +247,19 @@ def verify_mac(mount):
     finally:
         if (startup_work / 'results').exists():
             copytree(startup_work / 'results', root / 'startup')
+        if debug_pool:
+            debug_stop.set()
+            try:
+                debug_future.result()
+                result_file = root / 'renderer-lldb.json'
+                if result_file.is_file():
+                    result = symbolize_lldb(json.loads(result_file.read_text()), *live_debug)
+                    result_file.write_text(json.dumps(result, indent=2) + '\n')
+            except Exception as error:
+                (root / 'renderer-lldb-error.json').write_text(json.dumps(
+                    {'type': type(error).__name__, 'error': str(error)}, indent=2) + '\n')
+            finally:
+                debug_pool.shutdown()
         if capture_exit:
             try:
                 exit_evidence = collect_exit(root / 'startup/startup-reload.jsonl',
