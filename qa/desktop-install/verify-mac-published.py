@@ -15,6 +15,7 @@ import subprocess
 import time
 import unicodedata
 
+from mac_dump import prepare as prepare_diagnostic, stack_evidence
 from mac_renderer_exit import collect_exit, report_files
 from mac_smoke import run_smoke
 
@@ -197,9 +198,16 @@ def verify_mac(mount):
     startup_work = mount.parent / f'startup-{mode}'
     env = {**os.environ, 'STUDIO_QA_APP_VERSION': version, 'STUDIO_QA_FORCE_ROSETTA': '1' if check_rosetta else '0',
            'TMPDIR': str(mount.parent) + '/'}
+    diagnostic = None
+    if startup_probe == 'rosetta' and env.get('STUDIO_QA_LOCAL_DUMPS') == '1':
+        copied_executable, additions, diagnostic = prepare_diagnostic(
+            root, mount.parent, copied, Path(env['STUDIO_QA_DIAGNOSTIC_ASSETS']))
+        env.update(additions)
     command = ['node', Path(__file__).with_name('drive.cjs'), 'startup',
                copied_executable, startup_work, asar_digest]
     if startup_probe:
+        framework = copied / 'Contents/Frameworks/Electron Framework.framework/Electron Framework'
+        run('mac-electron-framework-uuid', ['/usr/bin/xcrun', 'dwarfdump', '--uuid', framework], timeout=30)
         arch_probe = mount.parent / 'process-architecture'
         run('mac-arch-probe-build', ['/usr/bin/xcrun', 'cc', '-Wall', '-Wextra', '-Werror',
             Path(__file__).with_name('process-architecture.c'), '-o', arch_probe], timeout=60)
@@ -227,11 +235,17 @@ def verify_mac(mount):
         if capture_exit:
             try:
                 exit_evidence = collect_exit(root / 'startup/startup-reload.jsonl',
-                    info['CFBundleExecutable'] + ' Helper (Renderer)', baseline,
+                    ('Electron' if diagnostic else info['CFBundleExecutable']) + ' Helper (Renderer)', baseline,
                     trial_started, datetime.now(timezone.utc), driver is None or driver.returncode != 0)
             except Exception as error:
                 exit_evidence = {'status': 'collector-error', 'errorType': type(error).__name__}
             (root / 'mac-renderer-exit.json').write_text(json.dumps(exit_evidence, indent=2) + '\n')
+            if diagnostic:
+                try:
+                    dump_records = {'dumps': stack_evidence(diagnostic, exit_evidence)}
+                except Exception as error:
+                    dump_records = {'errorType': type(error).__name__, 'error': str(error)}
+                (root / 'mac-renderer-dumps.json').write_text(json.dumps(dump_records, indent=2) + '\n')
     startup = json.loads((root / 'startup/startup.json').read_text())
     assert startup['details']['startScreen'] and startup['details']['userDataIsolated']
     assert startup['exit'] == {'code': 0, 'signal': None} and startup['forceRosetta'] == check_rosetta

@@ -120,7 +120,10 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
   }
   const launch = forceRosetta ? '/usr/bin/arch' : executable
-  const args = forceRosetta ? ['-x86_64', executable, ...flags] : flags
+  const diagnosticApp = forceRosetta && environment.STUDIO_QA_DIAGNOSTIC_APP
+  const args = forceRosetta
+    ? ['-x86_64', executable, ...(diagnosticApp ? [diagnosticApp] : []), ...flags]
+    : flags
   const child = spawn(launch, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
   const reloadTrace = startupOnly && process.platform === 'darwin' && process.env.STUDIO_QA_TRACE_RELOAD === '1'
     ? createReloadTrace(path.join(results, label + '-reload.jsonl'), child.pid, elapsed)

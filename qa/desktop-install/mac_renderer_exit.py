@@ -52,12 +52,20 @@ def match_report(data, pids, helper_name, start, end):
         return None
 
     stack = []
+    register_pc = None
     images, threads, fault = crash.get('usedImages', []), crash.get('threads', []), crash.get('faultingThread')
     if isinstance(fault, int) and 0 <= fault < len(threads):
-        for frame in threads[fault].get('frames', [])[:8]:
+        thread = threads[fault]
+        registers = thread.get('threadState', {})
+        for register in ('rip', 'pc'):
+            value = registers.get(register, {}).get('value')
+            if isinstance(value, int):
+                register_pc = {'register': register, 'value': value}
+                break
+        for frame in thread.get('frames', [])[:12]:
             index = frame.get('imageIndex')
             image = images[index] if isinstance(index, int) and 0 <= index < len(images) else {}
-            stack.append({**fields(frame, ('symbol', 'imageOffset')), **fields(image, ('name', 'uuid', 'arch'))})
+            stack.append({**fields(frame, ('symbol', 'imageOffset')), **fields(image, ('name', 'uuid', 'arch', 'base', 'size'))})
     return {
         **fields(crash, ('pid', 'parentPid', 'procName', 'procLaunch', 'cpuType')),
         'translated': crash.get('translated'),
@@ -65,6 +73,8 @@ def match_report(data, pids, helper_name, start, end):
         'reportSha256': sha256(data).hexdigest(),
         'exception': fields(crash.get('exception', {}), ('type', 'signal', 'subtype')),
         'termination': fields(crash.get('termination', {}), ('namespace', 'code', 'indicator', 'byProc', 'byPid')),
+        'faultingThread': fault,
+        'registerPC': register_pc,
         'triggeredFrames': stack,
     }
 
