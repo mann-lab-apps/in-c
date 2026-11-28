@@ -53,7 +53,7 @@ JS
     git rev-parse HEAD > "$output/fixture-sha.txt"
     bash "$repo/qa/macos-release-timing/run-release-timing.sh" windows-3of4 "$output/failed tests"
     ;;
-  compare|cancel|phases)
+  compare|cancel|phases|layout)
     old="$3"
     new="$4"
     test "$(git -C "$old" rev-parse HEAD)" = "$baseline"
@@ -73,7 +73,7 @@ JS
     for source in "$old" "$new"; do
       (cd "$source" && npm ci)
     done
-    if [[ "$probe" == phases ]]; then
+    if [[ "$probe" == phases || "$probe" == layout ]]; then
       node "$(native_path "$repo/qa/windows-release-timing/trace-cancel.mjs")"         "$(native_path "$old")" "$(native_path "$new")" > "$output/test-instrumentation.json"
     fi
     reporter="$(native_path "$reporter")"
@@ -98,7 +98,7 @@ JS
         else
           unset STUDIO_CI_CASE_FILE
         fi
-        if [[ "$probe" == phases ]]; then
+        if [[ "$probe" == phases || "$probe" == layout ]]; then
           export STUDIO_QA_CANCEL_PHASES="$(native_path "$output/$label-phases.jsonl")"
         fi
         npm test -- --maxWorkers=1 --silent=passed-only "${reporters[@]}" "${files[@]}" -t "$names"
@@ -108,10 +108,24 @@ JS
       return "$status"
     }
 
+    if [[ "$probe" == layout ]]; then
+      layout=src/renderer/src/notation/print-layout.ts
+      order=(layout47-first layout46-first layout46-second layout47-second)
+    fi
+
     printf '%s\n' "${order[@]}" > "$output/run-order.txt"
     for label in "${order[@]}"; do
       source="$new"
       if [[ "$label" == alpha46-* ]]; then source="$old"; fi
+      if [[ "$probe" == layout ]]; then
+        revision="$candidate"
+        if [[ "$label" == layout46-* ]]; then revision="$baseline"; fi
+        git -C "$new" show "$revision:$layout" > "$new/$layout"
+        blob="$(git -C "$new" hash-object "$layout")"
+        test "$blob" = "$(git -C "$new" rev-parse "$revision:$layout")"
+        printf '%s\t%s\t%s\n' "$label" "$revision" "$blob" >> "$output/layout-inputs.tsv"
+        test "$(git -C "$new" rev-parse HEAD)" = "$candidate"
+      fi
       run_sample "$label" "$source" timed
     done
     if [[ "$probe" == cancel ]]; then

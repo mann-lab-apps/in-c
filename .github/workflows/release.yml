@@ -7,7 +7,7 @@ on:
         description: Run the isolated Windows timing preflight
         required: true
         type: choice
-        options: [preflight, cancel-probe, cancel-phases]
+        options: [preflight, cancel-probe, cancel-phases, layout-swap]
 
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        probe: ${{ fromJSON(inputs.tag == 'preflight' && '["shard","intentional-failure","compare"]' || (inputs.tag == 'cancel-probe' && '["cancel"]' || '["phases"]')) }}
+        probe: ${{ fromJSON(inputs.tag == 'preflight' && '["shard","intentional-failure","compare"]' || (inputs.tag == 'cancel-probe' && '["cancel"]' || (inputs.tag == 'cancel-phases' && '["phases"]' || '["layout"]'))) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -35,7 +35,7 @@ jobs:
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - run: npm ci
       - name: Checkout public sources for paired measurements
-        if: matrix.probe == 'compare' || matrix.probe == 'cancel' || matrix.probe == 'phases'
+        if: matrix.probe == 'compare' || matrix.probe == 'cancel' || matrix.probe == 'phases' || matrix.probe == 'layout'
         shell: bash
         run: |
           git fetch --no-tags origin 2a14068892434d0c76d619c16f831a6dfaed1c1a 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
@@ -66,6 +66,12 @@ jobs:
         shell: bash
         run: >-
           bash qa/windows-release-timing/run-probes.sh phases "$RUNNER_TEMP/studio windows phases"
+          "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
+      - name: Compare only the changed print layout module
+        if: matrix.probe == 'layout'
+        shell: bash
+        run: >-
+          bash qa/windows-release-timing/run-probes.sh layout "$RUNNER_TEMP/studio windows layout"
           "$RUNNER_TEMP/studio alpha46" "$RUNNER_TEMP/studio alpha47"
       - name: Upload Windows 3/4 timing diagnostics
         if: always() && matrix.probe == 'shard'
@@ -101,4 +107,11 @@ jobs:
         with:
           name: studio-release-timing-windows-phases
           path: ${{ runner.temp }}/studio windows phases/
+          if-no-files-found: error
+      - name: Upload paired print layout measurements
+        if: always() && matrix.probe == 'layout'
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-release-timing-windows-layout
+          path: ${{ runner.temp }}/studio windows layout/
           if-no-files-found: error
