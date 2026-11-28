@@ -6,7 +6,7 @@ export default class CaseTimings {
   record(entry) {
     if (!this.output) return
     try {
-      appendFileSync(this.output, JSON.stringify(entry) + '\n')
+      appendFileSync(this.output, JSON.stringify({ atMs: Date.now(), ...entry }) + '\n')
     } catch (error) {
       this.output = undefined
       process.stderr.write('::warning::Could not record Vitest case timing: ' + String(error) + '\n')
@@ -15,6 +15,19 @@ export default class CaseTimings {
 
   onTestModuleStart(module) {
     this.record({ kind: 'module-start', project: module.project.name, file: module.relativeModuleId })
+  }
+
+  onTestModuleQueued(module) {
+    this.record({ kind: 'module-queued', project: module.project.name, file: module.relativeModuleId })
+  }
+
+  onTestCaseReady(test) {
+    this.record({
+      kind: 'case-ready',
+      project: test.module.project.name,
+      file: test.module.relativeModuleId,
+      name: test.fullName,
+    })
   }
 
   onTestCaseResult(test) {
@@ -41,6 +54,9 @@ export default class CaseTimings {
       state: module.state(),
       durationMs: diagnostic.duration,
       collectDurationMs: diagnostic.collectDuration,
+      environmentSetupDurationMs: diagnostic.environmentSetupDuration,
+      prepareDurationMs: diagnostic.prepareDuration,
+      setupDurationMs: diagnostic.setupDuration,
     })
   }
 

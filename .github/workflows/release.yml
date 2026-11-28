@@ -126,7 +126,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - if: runner.os != 'macOS' || matrix.shard != '1/4'
+      - if: (runner.os != 'macOS' || matrix.shard != '1/4') && (runner.os != 'Windows' || matrix.shard != '3/4')
         run: npm test -- --maxWorkers=1 --silent=passed-only --shard=${{ matrix.shard }}
       - name: Run macOS 1/4 tests with MusicXML stage timing
         if: runner.os == 'macOS' && matrix.shard == '1/4'
@@ -138,6 +138,17 @@ jobs:
         with:
           name: studio-release-timing-macos-1of4
           path: ${{ runner.temp }}/studio-release-timing/*
+          if-no-files-found: warn
+      - name: Run Windows 3/4 tests with file and case timing
+        if: runner.os == 'Windows' && matrix.shard == '3/4'
+        shell: bash
+        run: bash qa/macos-release-timing/run-release-timing.sh windows-3of4 "$RUNNER_TEMP/studio-windows-release-timing"
+      - name: Upload Windows 3/4 timing diagnostics
+        if: always() && runner.os == 'Windows' && matrix.shard == '3/4'
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-release-timing-windows-3of4
+          path: ${{ runner.temp }}/studio-windows-release-timing/*
           if-no-files-found: warn
       - if: matrix.shard == '1/4'
         run: npm run test:tools
