@@ -91,10 +91,15 @@ async function connect(label, profile, action, sharedDefault = false) {
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
-  const chromiumLogging = forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1'
+  const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
+  const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
   const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
   assert(Number.isInteger(reloadDelayMs) && reloadDelayMs >= 0 && reloadDelayMs <= 5000)
-  if (chromiumLogging) flags.push('--enable-logging=stderr')
+  if (chromiumFile) {
+    flags.push('--enable-logging=file', '--log-file=' + path.join(results, label + '-chromium.log'), '--v=1')
+  } else if (chromiumLogging) {
+    flags.push('--enable-logging=stderr')
+  }
   let targetCrashed = false
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
@@ -200,7 +205,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   let report
   let failure
   try {
-    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, traceEarly, tracePassive })
+    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile, traceEarly, tracePassive })
     const target = await wait(async () => {
       try {
         const targets = await (await fetch(location + '/json/list', { signal: AbortSignal.timeout(1500) })).json()

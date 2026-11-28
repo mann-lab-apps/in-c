@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -77,11 +77,13 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
-            rosetta-trace-crossover|rosetta-trap-log)
+            rosetta-trace-crossover|rosetta-trap-log|rosetta-trap-file)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-trace-crossover ]]; then
                 export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800
                 trials=(1 2 3 4)
+              elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-trap-file ]]; then
+                export STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_CHROMIUM_FILE=1
               else
                 export STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_CHROMIUM_STDERR=1
               fi
