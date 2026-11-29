@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,7 +78,7 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
-            rosetta-live-stack|rosetta-live-natural|rosetta-live-early|rosetta-live-first-reload)
+            rosetta-live-stack|rosetta-live-natural|rosetta-live-early|rosetta-live-first-reload|rosetta-live-cdp-pair)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LIVE_DEBUG=1 STUDIO_QA_DIAGNOSTIC_ASSETS="$RUNNER_TEMP/studio-diagnostic-assets"
               if [[ "$STUDIO_STARTUP_SCENARIO" != rosetta-live-stack ]]; then
@@ -88,6 +88,8 @@ jobs:
                 export STUDIO_QA_LLDB_STARTUP_GATE=1 STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800
               elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-first-reload ]]; then
                 export STUDIO_QA_LLDB_FIRST_SAMPLE=1 STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800
+              elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-cdp-pair ]]; then
+                export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800
               fi
               ;;
             rosetta-crash-dump)
@@ -127,6 +129,12 @@ jobs:
           esac
           result=0
           for trial in "${trials[@]}"; do
+            if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-cdp-pair ]]; then
+              case "$trial" in
+                1) export STUDIO_QA_LLDB_CDP_PAIR=control ;;
+                2) export STUDIO_QA_LLDB_CDP_PAIR=after-page-enable ;;
+              esac
+            fi
             if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-stack && "$trial" == 2 ]]; then
               export STUDIO_QA_TRACE_PASSIVE=0 STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2200 STUDIO_QA_CRASH_RENDERER=1
             fi

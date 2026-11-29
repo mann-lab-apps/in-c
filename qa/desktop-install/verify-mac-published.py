@@ -203,9 +203,14 @@ def verify_mac(mount):
            'TMPDIR': str(mount.parent) + '/'}
     diagnostic = None
     live_debug = None
+    cdp_pair_mode = env.get('STUDIO_QA_LLDB_CDP_PAIR')
+    if cdp_pair_mode:
+        assert cdp_pair_mode in ('control', 'after-page-enable')
+        assert startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1'
     if startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1':
         live_debug = prepare_lldb(root, mount.parent, copied, Path(env['STUDIO_QA_DIAGNOSTIC_ASSETS']))
-        env['STUDIO_QA_DEBUG_READY'] = str(mount.parent / 'lldb-ready')
+        if cdp_pair_mode != 'control':
+            env['STUDIO_QA_DEBUG_READY'] = str(mount.parent / 'lldb-ready')
     if startup_probe == 'rosetta' and env.get('STUDIO_QA_LOCAL_DUMPS') == '1':
         copied_executable, additions, diagnostic = prepare_diagnostic(
             root, mount.parent, copied, Path(env['STUDIO_QA_DIAGNOSTIC_ASSETS']))
@@ -229,13 +234,14 @@ def verify_mac(mount):
         baseline = report_files()
         trial_started = datetime.now(timezone.utc)
     driver = None
-    debug_pool = ThreadPoolExecutor(max_workers=1) if live_debug else None
+    debug_pool = ThreadPoolExecutor(max_workers=1) if live_debug and cdp_pair_mode != 'control' else None
     if debug_pool:
         debug_stop = Event()
         debug_future = debug_pool.submit(observe_lldb, startup_work / 'results/startup-reload.jsonl',
                                          Path(env['STUDIO_QA_DEBUG_READY']), root, debug_stop,
                                          env.get('STUDIO_QA_LLDB_DIRECT') == '1',
-                                         env.get('STUDIO_QA_LLDB_STARTUP_GATE') == '1')
+                                         env.get('STUDIO_QA_LLDB_STARTUP_GATE') == '1',
+                                         cdp_pair_mode == 'after-page-enable')
     try:
         if startup_probe:
             with (root / 'mac-startup.log').open('w') as log:

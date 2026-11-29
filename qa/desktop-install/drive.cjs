@@ -93,7 +93,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
   const startupGate = forceRosetta && environment.STUDIO_QA_LLDB_STARTUP_GATE === '1'
   const firstSampleDebugger = forceRosetta && environment.STUDIO_QA_LLDB_FIRST_SAMPLE === '1'
-  const observeDuringStartup = startupGate || firstSampleDebugger
+  const cdpPairMode = forceRosetta ? environment.STUDIO_QA_LLDB_CDP_PAIR : undefined
+  const observeDuringStartup = startupGate || firstSampleDebugger || Boolean(cdpPairMode)
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
   const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
@@ -185,6 +186,11 @@ async function connect(label, profile, action, sharedDefault = false) {
     }, 'Rosetta LLDB ready', timeout)
     mark('renderer-debugger-ready', { unixMs: Date.now() })
   }
+  const requestDebugger = () => {
+    assert(environment.STUDIO_QA_DEBUG_READY)
+    mark('renderer-debugger-requested', { unixMs: Date.now() })
+    fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
+  }
   const beginReloadTrace = async () => {
     if (!observeDuringStartup) reloadTrace.start(targetId)
     if (!tracePassive) {
@@ -222,13 +228,15 @@ async function connect(label, profile, action, sharedDefault = false) {
   let failure
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
-      traceEarly, tracePassive, startupGate, firstSampleDebugger })
+      traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode })
     if (observeDuringStartup) {
-      assert(reloadTrace && traceEarly && environment.STUDIO_QA_DEBUG_READY)
+      assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
       await reloadTrace.watch()
-      fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
-      if (startupGate) await waitForDebugger(170000)
+      if (startupGate || firstSampleDebugger) {
+        requestDebugger()
+        if (startupGate) await waitForDebugger(170000)
+      }
     }
     const target = await wait(async () => {
       try {
@@ -288,6 +296,10 @@ async function connect(label, profile, action, sharedDefault = false) {
       }
     })
     await call('Page.enable')
+    if (cdpPairMode) {
+      mark('first-page-enabled', { unixMs: Date.now() })
+      if (cdpPairMode === 'after-page-enable') requestDebugger()
+    }
     await call('Network.enable')
     await call('Network.emulateNetworkConditionsByRule', {
       offline: true,
@@ -308,7 +320,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark('start-screen-visible', { unixMs: Date.now(),
       ...(observeDuringStartup ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}) })
     if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !observeDuringStartup) {
-      fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
+      requestDebugger()
       await waitForDebugger(environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
     }
     Object.assign(startup, { stage: 'offline reload', startScreenMs })

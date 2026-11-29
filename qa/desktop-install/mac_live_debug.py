@@ -21,6 +21,13 @@ def resign(bundle, work, allow_debug):
                     '--entitlements', policy, bundle], check=True, timeout=60)
 
 
+def code_hash(bundle):
+    summary = subprocess.run(['/usr/bin/codesign', '--display', '--architecture', 'x86_64', '--verbose=4', bundle],
+                             capture_output=True, text=True, check=True, timeout=20)
+    line, = [line for line in summary.stderr.splitlines() if line.startswith('CDHash=')]
+    return line.removeprefix('CDHash=')
+
+
 def prepare(root, work, app, cache):
     uuid = framework_uuid(app)
     helper, = app.rglob('*Helper (Renderer).app')
@@ -30,16 +37,20 @@ def prepare(root, work, app, cache):
     assert framework_uuid(app) == uuid
     symbols, header = prepare_symbols(cache, uuid)
     (root / 'live-debug-identity.json').write_text(json.dumps(
-        {'frameworkX64Uuid': uuid, 'symbolModule': header, 'diagnosticAdHoc': True}, indent=2) + '\n')
+        {'frameworkX64Uuid': uuid, 'symbolModule': header, 'diagnosticAdHoc': True,
+         'appCodeHash': code_hash(app), 'rendererCodeHash': code_hash(helper)}, indent=2) + '\n')
     return symbols, uuid
 
 
-def observe(trace, ready, root, stop, direct=False, startup_wait=False):
+def observe(trace, ready, root, stop, direct=False, startup_wait=False, after_page_enable=False):
     deadline = time.monotonic() + 160
     request = ready.with_suffix('.request')
     while time.monotonic() < deadline and not stop.is_set():
         if request.is_file() and trace.exists():
-            for line in trace.read_text().splitlines():
+            lines = trace.read_text().splitlines()
+            if after_page_enable:
+                lines.reverse()
+            for line in lines:
                 try:
                     row = json.loads(line)
                 except ValueError:
