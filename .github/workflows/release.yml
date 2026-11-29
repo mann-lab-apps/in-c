@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover, macos-architecture-crossover, macos-signing-crossover, macos-entitlement-crossover, macos-signing-preserved-entitlements, macos-offline-startup-crossover, macos-native-save-observation, macos-offline-cache-crossover, macos-offline-emulation-crossover, macos-offline-image-capture, macos-offline-image-lifecycle]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover, macos-architecture-crossover, macos-signing-crossover, macos-entitlement-crossover, macos-signing-preserved-entitlements, macos-offline-startup-crossover, macos-native-save-observation, macos-offline-cache-crossover, macos-offline-emulation-crossover, macos-offline-image-capture, macos-offline-image-lifecycle, macos-recent-image-transition]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,7 +78,7 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
-            macos-architecture-crossover|macos-signing-crossover|macos-entitlement-crossover|macos-signing-preserved-entitlements|macos-offline-startup-crossover|macos-native-save-observation|macos-offline-cache-crossover|macos-offline-emulation-crossover|macos-offline-image-capture|macos-offline-image-lifecycle)
+            macos-architecture-crossover|macos-signing-crossover|macos-entitlement-crossover|macos-signing-preserved-entitlements|macos-offline-startup-crossover|macos-native-save-observation|macos-offline-cache-crossover|macos-offline-emulation-crossover|macos-offline-image-capture|macos-offline-image-lifecycle|macos-recent-image-transition)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LLDB_CDP_PAIR=control STUDIO_QA_MEASURE_VISIBILITY=1
               export STUDIO_QA_VISIBILITY_RECEIVER=notify STUDIO_QA_PAGE_PAINT_OBSERVATION=lifecycle STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2000
@@ -87,6 +87,9 @@ jobs:
               fi
               if [[ "$STUDIO_STARTUP_SCENARIO" == macos-native-save-observation ]]; then
                 export STUDIO_QA_SIGNING_COMPARISON=published STUDIO_QA_OFFLINE_TRIAL=cold
+              elif [[ "$STUDIO_STARTUP_SCENARIO" == macos-recent-image-transition ]]; then
+                export STUDIO_QA_SIGNING_COMPARISON=published STUDIO_QA_OFFLINE_TRIAL=cold
+                export STUDIO_QA_RECENT_IMAGE_TRANSITION=1 STUDIO_QA_IMAGE_CAPTURE_MODE=hold-decode-confirmation STUDIO_QA_IMAGE_LIFECYCLE=1
               else
                 trials=(1 2 3 4)
               fi

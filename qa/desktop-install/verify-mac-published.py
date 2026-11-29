@@ -209,9 +209,13 @@ def verify_mac(mount):
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
     signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
     offline_trial = env.get('STUDIO_QA_OFFLINE_TRIAL')
+    recent_transition = env.get('STUDIO_QA_RECENT_IMAGE_TRANSITION') == '1'
+    if recent_transition:
+        assert offline_trial == 'cold' and env.get('STUDIO_QA_IMAGE_CAPTURE_MODE') == 'hold-decode-confirmation'
     image_capture_mode = env.get('STUDIO_QA_IMAGE_CAPTURE_MODE')
     if image_capture_mode:
-        assert offline_trial == 'reload' and image_capture_mode in ('parallel', 'hold-decode-confirmation')
+        assert (offline_trial == 'reload' or recent_transition)
+        assert image_capture_mode in ('parallel', 'hold-decode-confirmation')
     cdp_offline_mode = env.get('STUDIO_QA_CDP_OFFLINE_MODE')
     if cdp_offline_mode:
         assert offline_trial == 'reload' and cdp_offline_mode in ('enabled', 'disabled')
@@ -348,7 +352,8 @@ def verify_mac(mount):
     assert startup['appAsarSha256'] == asar_digest
     if offline_trial:
         assert startup['details']['offlineTrial'] == offline_trial and startup['details']['nativeOpened']
-        assert (root / 'startup/startup-edited.png').stat().st_size > 1024
+        artifact = 'startup-opened.png' if recent_transition else 'startup-edited.png'
+        assert (root / 'startup' / artifact).stat().st_size > 1024
     if save_observation:
         save_evidence = json.loads((root / 'startup/native-save-observation.json').read_text())
         assert save_evidence['mode'] == save_observation and save_evidence['disk']['ok'] and save_evidence['ui']['ok']

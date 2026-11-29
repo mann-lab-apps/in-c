@@ -6,6 +6,7 @@ const http = require('node:http')
 const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
+const { prepareRecentFileGate } = require('./recent-file-gate.cjs')
 const { createReloadTrace, observeStartScreen, readVisibilityNotification, startScreenReloadAnchor,
   paintReloadAnchor, checkOfflineStartImage, previouslyVisibleStartImage } = require('./startup-reload.cjs')
 
@@ -76,7 +77,7 @@ async function dialog(title, file) {
   }
 }
 
-async function connect(label, profile, action, sharedDefault = false) {
+async function connect(label, profile, action, sharedDefault = false, releaseRecentList) {
   const server = net.createServer()
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const port = server.address().port
@@ -92,9 +93,10 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
-  const imageCaptureMode = offlineTrial === 'reload' ? environment.STUDIO_QA_IMAGE_CAPTURE_MODE : undefined
+  const imageCaptureMode = offlineTrial === 'reload' || releaseRecentList ? environment.STUDIO_QA_IMAGE_CAPTURE_MODE : undefined
   assert(!imageCaptureMode || ['parallel', 'hold-decode-confirmation'].includes(imageCaptureMode))
   const imageLifecycle = Boolean(imageCaptureMode && environment.STUDIO_QA_IMAGE_LIFECYCLE === '1')
+  assert(!releaseRecentList || (offlineTrial === 'cold' && imageLifecycle && imageCaptureMode === 'hold-decode-confirmation'))
   const cdpOfflineMode = offlineTrial === 'reload' ? environment.STUDIO_QA_CDP_OFFLINE_MODE : undefined
   assert(!cdpOfflineMode || ['enabled', 'disabled'].includes(cdpOfflineMode))
   const reloadCacheMode = offlineTrial === 'reload' ? environment.STUDIO_QA_RELOAD_CACHE_MODE : undefined
@@ -304,7 +306,8 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
       reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison,
-      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation, imageCaptureMode, imageLifecycle })
+      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation, imageCaptureMode, imageLifecycle,
+      recentListHeld: Boolean(releaseRecentList) })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -526,13 +529,25 @@ async function connect(label, profile, action, sharedDefault = false) {
       const holdDecodeConfirmation = imageCaptureMode === 'hold-decode-confirmation'
       if (holdDecodeConfirmation) mark('image-decode-confirmation-gated')
       const independentCapture = imageCaptureMode && probe('new-document-capture', 45000, async timeoutMs => {
+        if (releaseRecentList) {
+          const image = await wait(() => readyBeforeCapture, 'initial document decoded image', timeoutMs)
+          const { frameTree } = await call('Page.getFrameTree')
+          assert.equal(frameTree.frame.id, initialDocument.id)
+          assert.equal(frameTree.frame.loaderId, initialDocument.loaderId)
+          const document = { frameId: initialDocument.id, loaderId: initialDocument.loaderId,
+            lifecycle: image.lifecycle }
+          mark('before-recent-list-capture-request', document)
+          await screenshot('before-recents')
+          return document
+        }
         const paint = await wait(() => newDocumentPaint, 'new document first contentful paint', timeoutMs)
         mark('new-document-capture-request', paint)
         await screenshot('new-document')
         return paint
-      }).then(outcome => {
+      }).then(async outcome => {
+        const release = releaseRecentList && await probe('recent-list-released', 15000, releaseRecentList)
         captureSettled = true
-        captureOk = outcome.ok
+        captureOk = outcome.ok && (!releaseRecentList || (release.ok && release.value.regularFile))
         if (imageLifecycle) mark('image-capture-settled', { ok: outcome.ok })
         if (imageLifecycle && holdDecodeConfirmation) {
           mark('image-decode-confirmation-released', { lastImageSample })
@@ -579,6 +594,7 @@ async function connect(label, profile, action, sharedDefault = false) {
                 return earlierImage
               }
             }
+            if (releaseRecentList) return null
             return observed.image
           } catch (error) {
             if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
@@ -794,14 +810,19 @@ async function main() {
   if (mode === 'startup') {
     const profile = path.join(work, 'profile-startup')
     const offlineTrial = process.env.STUDIO_QA_OFFLINE_TRIAL
+    const recentTransition = process.env.STUDIO_QA_RECENT_IMAGE_TRANSITION === '1'
     const fileName = offlineFixtureName
     const source = path.join(files, fileName)
+    let releaseRecentList
     if (offlineTrial) {
       fs.mkdirSync(profile)
       fs.copyFileSync(fixture.v2, source, fs.constants.COPYFILE_EXCL)
-      fs.writeFileSync(path.join(profile, 'recent-musicxml.json'), JSON.stringify([
+      const recentPath = path.join(profile, 'recent-musicxml.json')
+      const recents = JSON.stringify([
         { fileName, filePath: source, openedAt: '2026-11-28T00:00:00.000Z', format: 'native' }
-      ]))
+      ])
+      if (recentTransition) releaseRecentList = prepareRecentFileGate(recentPath, recents)
+      else fs.writeFileSync(recentPath, recents)
       fs.copyFileSync(source, path.join(results, fileName))
     }
     await connect('startup', profile, async qa => {
@@ -819,6 +840,11 @@ async function main() {
         await qa.click(fileName)
         const opened = await qa.status(fileName + '을 열었습니다')
         assert(!opened.startup && opened.title.includes(score.title))
+        if (recentTransition) {
+          assert.equal(hash(source), original)
+          await qa.screenshot('opened')
+          return { ...details, offlineTrial, nativeOpened: true, title: opened.title, sourceSha256: original }
+        }
         qa.stage('offline Native pitch edit')
         const { recovery, snapshot } = await qa.edit(pitch(score))
         assert.equal(hash(source), original)
@@ -841,7 +867,7 @@ async function main() {
           originalPitch: pitch(score), editedPitch: pitch(snapshot.score) })
       } else assert(details.emptyRecents)
       return details
-    })
+    }, false, releaseRecentList)
     return
   }
   if (mode === 'previous-read') {
