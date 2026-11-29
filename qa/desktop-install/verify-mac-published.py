@@ -234,7 +234,8 @@ def verify_mac(mount):
         debug_stop = Event()
         debug_future = debug_pool.submit(observe_lldb, startup_work / 'results/startup-reload.jsonl',
                                          Path(env['STUDIO_QA_DEBUG_READY']), root, debug_stop,
-                                         env.get('STUDIO_QA_LLDB_DIRECT') == '1')
+                                         env.get('STUDIO_QA_LLDB_DIRECT') == '1',
+                                         env.get('STUDIO_QA_LLDB_STARTUP_GATE') == '1')
     try:
         if startup_probe:
             with (root / 'mac-startup.log').open('w') as log:

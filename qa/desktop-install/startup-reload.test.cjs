@@ -4,8 +4,8 @@ const { cdpDetail, parseAppProcesses } = require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
-    '30 29 S 0:01.20 2.0 /App Helper --type=renderer',
-    '29 25 R 1:02:03.50 91.0 /App Helper --type=gpu-process',
+    '30 29 S 0:01.20 2.0 /App Helper --type=renderer --wait-for-debugger',
+    '29 25 R 1:02:03.50 91.0 /App Helper --type=gpu-process --wait-for-debugger',
     '25 19 S 0:04.55 0.1 /App',
     '31 19 S 0:00.14 0.0 /Unrelated --type=renderer',
   ].join('\n')
@@ -13,6 +13,8 @@ test('keeps only the launched app and its nested helpers', () => {
   assert.deepEqual(result.map(row => [row.pid, row.role, row.cpuSeconds]), [
     [30, 'renderer', 1.2], [29, 'gpu-process', 3723.5], [25, 'browser', 4.55]
   ])
+  assert.equal(result[0].startupWait, true)
+  assert.equal(result[1].startupWait, undefined)
   assert.equal(Object.hasOwn(result[0], 'command'), false)
 })
 

@@ -91,6 +91,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
+  const startupGate = forceRosetta && environment.STUDIO_QA_LLDB_STARTUP_GATE === '1'
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
   const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
@@ -100,6 +101,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   } else if (chromiumLogging) {
     flags.push('--enable-logging=stderr')
   }
+  if (startupGate) flags.push('--wait-for-debugger-children=renderer')
   let targetCrashed = false
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
@@ -172,8 +174,18 @@ async function connect(label, profile, action, sharedDefault = false) {
     if (response.exceptionDetails) throw Error(JSON.stringify(response.exceptionDetails))
     return response.result.value
   }
+  const waitForDebugger = async timeout => {
+    startup.stage = 'renderer LLDB attach'
+    const ready = environment.STUDIO_QA_DEBUG_READY
+    fs.writeFileSync(ready + '.request', '')
+    await wait(() => {
+      if (fs.existsSync(ready + '.failed')) throw Error('Rosetta LLDB exited before it was ready')
+      return fs.existsSync(ready)
+    }, 'Rosetta LLDB ready', timeout)
+    mark('renderer-debugger-ready', { unixMs: Date.now() })
+  }
   const beginReloadTrace = async () => {
-    reloadTrace.start(targetId)
+    if (!startupGate) reloadTrace.start(targetId)
     if (!tracePassive) {
       await Promise.allSettled([
         call('Page.setLifecycleEventsEnabled', { enabled: true }),
@@ -181,7 +193,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         call('Inspector.enable'),
       ])
     }
-    await reloadTrace.watch()
+    if (!startupGate) await reloadTrace.watch()
   }
   const state = timeoutMs => evaluate(() => ({
     startup: Boolean(document.querySelector('.start-screen')),
@@ -208,7 +220,14 @@ async function connect(label, profile, action, sharedDefault = false) {
   let report
   let failure
   try {
-    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile, traceEarly, tracePassive })
+    mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
+      traceEarly, tracePassive, startupGate })
+    if (startupGate) {
+      assert(reloadTrace && traceEarly && environment.STUDIO_QA_DEBUG_READY)
+      reloadTrace.start(null)
+      await reloadTrace.watch()
+      await waitForDebugger(170000)
+    }
     const target = await wait(async () => {
       try {
         const targets = await (await fetch(location + '/json/list', { signal: AbortSignal.timeout(1500) })).json()
@@ -274,23 +293,20 @@ async function connect(label, profile, action, sharedDefault = false) {
     })
     if (reloadTrace && traceEarly) await beginReloadTrace()
     startup.stage = 'initial start screen'
-    await wait(remaining => evaluate(requireVisible => {
+    const startScreen = await wait(remaining => evaluate(({ requireVisible, collectPaint }) => {
       const actions = document.querySelector('.start-actions')
-      return requireVisible ? actions?.checkVisibility() : Boolean(actions)
-    }, startupOnly, startupOnly ? remaining : undefined), 'Studio start screen', startupOnly ? 45000 : undefined)
+      const visible = requireVisible ? actions?.checkVisibility() : Boolean(actions)
+      if (!visible || !collectPaint) return visible
+      const fcp = performance.getEntriesByName('first-contentful-paint')[0]
+      return fcp && { firstContentfulPaintUnixMs: performance.timeOrigin + fcp.startTime }
+    }, { requireVisible: startupOnly, collectPaint: startupGate }, startupOnly ? remaining : undefined),
+    'Studio start screen', startupOnly ? 45000 : undefined)
     const visibleAt = elapsed()
     const startScreenMs = Math.round(visibleAt)
-    mark('start-screen-visible')
-    if (forceRosetta && environment.STUDIO_QA_DEBUG_READY) {
-      startup.stage = 'renderer LLDB attach'
-      fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
-      await wait(() => {
-        if (fs.existsSync(environment.STUDIO_QA_DEBUG_READY + '.failed')) {
-          throw Error('Rosetta LLDB exited before it was ready')
-        }
-        return fs.existsSync(environment.STUDIO_QA_DEBUG_READY)
-      }, 'Rosetta LLDB ready', environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
-      mark('renderer-debugger-ready')
+    mark('start-screen-visible', { unixMs: Date.now(),
+      ...(startupGate ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}) })
+    if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !startupGate) {
+      await waitForDebugger(environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
     }
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
     let offlineStartScreen

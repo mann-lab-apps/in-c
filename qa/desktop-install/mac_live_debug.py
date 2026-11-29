@@ -34,7 +34,7 @@ def prepare(root, work, app, cache):
     return symbols, uuid
 
 
-def observe(trace, ready, root, stop, direct=False):
+def observe(trace, ready, root, stop, direct=False, startup_wait=False):
     deadline = time.monotonic() + 160
     request = ready.with_suffix('.request')
     while time.monotonic() < deadline and not stop.is_set():
@@ -47,6 +47,11 @@ def observe(trace, ready, root, stop, direct=False):
                 for item in row.get('app', []):
                     if item['role'] != 'renderer':
                         continue
+                    if startup_wait:
+                        if not item.get('startupWait'):
+                            continue
+                        (root / 'renderer-startup-gate.json').write_text(json.dumps(
+                            {'pid': item['pid'], 'startupWait': True, 'sampleMs': row['ms']}) + '\n')
                     plugin = Path(__file__).with_name('mac_lldb_watch.py').resolve()
                     output = root / 'renderer-lldb.json'
                     command = shlex.join(['studio-snapshot', str(item['pid']), str(output)])

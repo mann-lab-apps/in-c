@@ -18,7 +18,9 @@ function parseAppProcesses(table, root) {
     const [, pid, ppid, state, cpu, percent, command] = match
     const role = Number(pid) === root ? 'browser' : /(?:^|\s)--type=([\w-]+)/.exec(command)?.[1] ?? 'child'
     const cpuSeconds = cpu.split(':').reduce((total, part) => total * 60 + Number(part), 0)
-    candidates.push({ pid: Number(pid), ppid: Number(ppid), role, state, cpuSeconds, cpuPercent: Number(percent) })
+    const startupWait = role === 'renderer' && /(?:^|\s)--wait-for-debugger(?:\s|$)/.test(command)
+    candidates.push({ pid: Number(pid), ppid: Number(ppid), role, state, cpuSeconds, cpuPercent: Number(percent),
+      ...(startupWait ? { startupWait } : {}) })
   }
   const app = new Set([root])
   for (let size; size !== app.size;) {
