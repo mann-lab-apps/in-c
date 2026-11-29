@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
-const { cdpDetail, parseAppProcesses, observeStartScreen, startScreenReloadAnchor } = require('./startup-reload.cjs')
+const { cdpDetail, parseAppProcesses, observeStartScreen, readVisibilityNotification,
+  startScreenReloadAnchor } = require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
@@ -78,4 +79,37 @@ test('falls back to driver timing for a preexisting or invalid visibility sample
   ]) {
     assert.deepEqual(startScreenReloadAnchor(observation, 1100), { source: 'driver', observationLagMs: 0 })
   }
+})
+
+test('sends the renderer frame as soon as the element is visible and reports later paint separately', () => {
+  let visible = false
+  let now = 10
+  let frame, recordPaint
+  const sent = []
+  const paints = []
+  runInNewContext('(' + observeStartScreen.toString() + ')("report")', {
+    document: { querySelector: () => ({ checkVisibility: () => visible }) },
+    performance: { timeOrigin: 1000, now: () => now, getEntriesByName: () => paints },
+    MutationObserver: class { observe() {} disconnect() {} },
+    PerformanceObserver: class {
+      constructor(callback) { recordPaint = callback }
+      observe() {}
+      disconnect() {}
+    },
+    requestAnimationFrame: callback => { frame = callback },
+    report: payload => sent.push(readVisibilityNotification(payload)),
+  })
+  visible = true
+  now = 50
+  frame()
+  assert.deepEqual(sent[0], {
+    kind: 'visible', rendererSentAtUnixMs: 1050, firstContentfulPaintUnixMs: null,
+    observation: { installedAtUnixMs: 1010, visibleOnInstall: false, visibleInFrameAtUnixMs: 1050 },
+  })
+  now = 70
+  paints.push({ name: 'first-contentful-paint', startTime: 68 })
+  recordPaint({ getEntries: () => paints })
+  assert.equal(sent[1].kind, 'first-contentful-paint')
+  assert.equal(sent[1].firstContentfulPaintUnixMs, 1068)
+  assert.equal(readVisibilityNotification(JSON.stringify({ ...sent[0], rendererSentAtUnixMs: 1049 })), undefined)
 })

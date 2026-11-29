@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,7 +78,7 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
-            rosetta-live-stack|rosetta-live-natural|rosetta-live-early|rosetta-live-first-reload|rosetta-live-cdp-pair|rosetta-live-visible-pair)
+            rosetta-live-stack|rosetta-live-natural|rosetta-live-early|rosetta-live-first-reload|rosetta-live-cdp-pair|rosetta-live-visible-pair|rosetta-live-visibility-notify)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LIVE_DEBUG=1 STUDIO_QA_DIAGNOSTIC_ASSETS="$RUNNER_TEMP/studio-diagnostic-assets"
               if [[ "$STUDIO_STARTUP_SCENARIO" != rosetta-live-stack ]]; then
@@ -93,6 +93,8 @@ jobs:
                 if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visible-pair ]]; then
                   export STUDIO_QA_MEASURE_VISIBILITY=1
                 fi
+              elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-notify ]]; then
+                export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800 STUDIO_QA_MEASURE_VISIBILITY=1 STUDIO_QA_LLDB_CDP_PAIR=control
               fi
               ;;
             rosetta-crash-dump)
@@ -132,6 +134,12 @@ jobs:
           esac
           result=0
           for trial in "${trials[@]}"; do
+            if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-notify ]]; then
+              case "$trial" in
+                1) export STUDIO_QA_VISIBILITY_RECEIVER=poll ;;
+                2) export STUDIO_QA_VISIBILITY_RECEIVER=notify ;;
+              esac
+            fi
             if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-*-pair ]]; then
               case "$trial" in
                 1) export STUDIO_QA_LLDB_CDP_PAIR=control ;;

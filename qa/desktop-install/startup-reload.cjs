@@ -31,12 +31,32 @@ function parseAppProcesses(table, root) {
 }
 
 // Also runs inside the isolated renderer through Runtime.evaluate.
-function observeStartScreen() {
+function observeStartScreen(binding) {
   const unixNow = () => performance.timeOrigin + performance.now()
   const screen = () => document.querySelector('.start-actions')
   const observation = { installedAtUnixMs: unixNow(), visibleOnInstall: screen()?.checkVisibility() === true }
   globalThis.__studioQaStartScreenVisibility = observation
-  if (observation.visibleOnInstall) return observation
+  const notify = kind => {
+    if (!binding) return
+    const firstPaint = performance.getEntriesByName('first-contentful-paint')[0]
+    globalThis[binding](JSON.stringify({
+      kind, observation, rendererSentAtUnixMs: unixNow(),
+      firstContentfulPaintUnixMs: firstPaint ? performance.timeOrigin + firstPaint.startTime : null,
+    }))
+  }
+  if (binding) {
+    const paint = new PerformanceObserver(entries => {
+      if (entries.getEntries().some(entry => entry.name === 'first-contentful-paint')) {
+        notify('first-contentful-paint')
+        paint.disconnect()
+      }
+    })
+    paint.observe({ type: 'paint', buffered: true })
+  }
+  if (observation.visibleOnInstall) {
+    notify('visible')
+    return observation
+  }
 
   let pending = false
   const schedule = () => {
@@ -47,6 +67,7 @@ function observeStartScreen() {
       if (screen()?.checkVisibility()) {
         observation.visibleInFrameAtUnixMs = unixNow()
         observer.disconnect()
+        notify('visible')
       } else {
         schedule()
       }
@@ -56,6 +77,24 @@ function observeStartScreen() {
   observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] })
   schedule()
   return observation
+}
+
+function readVisibilityNotification(payload) {
+  try {
+    const { kind, observation, rendererSentAtUnixMs, firstContentfulPaintUnixMs } = JSON.parse(payload)
+    if (!['visible', 'first-contentful-paint'].includes(kind) || !Number.isFinite(rendererSentAtUnixMs) ||
+        !Number.isFinite(observation?.installedAtUnixMs) || typeof observation.visibleOnInstall !== 'boolean' ||
+        (firstContentfulPaintUnixMs !== null && !Number.isFinite(firstContentfulPaintUnixMs))) return
+    const { installedAtUnixMs, visibleOnInstall, visibleInFrameAtUnixMs } = observation
+    if (visibleInFrameAtUnixMs !== undefined && (!Number.isFinite(visibleInFrameAtUnixMs) ||
+        visibleInFrameAtUnixMs < installedAtUnixMs || visibleInFrameAtUnixMs > rendererSentAtUnixMs)) return
+    if ((kind === 'visible' && !visibleOnInstall && visibleInFrameAtUnixMs === undefined) ||
+        (kind === 'first-contentful-paint' && firstContentfulPaintUnixMs === null)) return
+    return { kind, observation: { installedAtUnixMs, visibleOnInstall, visibleInFrameAtUnixMs },
+      rendererSentAtUnixMs, firstContentfulPaintUnixMs }
+  } catch {
+    return undefined
+  }
 }
 
 function startScreenReloadAnchor(observation, receivedAtUnixMs) {
@@ -184,4 +223,5 @@ function createReloadTrace(file, rootPid, elapsed) {
   }
 }
 
-module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, startScreenReloadAnchor }
+module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, readVisibilityNotification,
+  startScreenReloadAnchor }
