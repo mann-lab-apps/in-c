@@ -80,13 +80,28 @@ jobs:
           done > "$proof/inputs.txt"
           flutter --version > "$proof/flutter.txt"
       - name: Run the two failing real PDF scenes and their viewport controls
+        if: inputs.task == 'probe'
         shell: bash
         working-directory: apps/in_c_sheet
         run: |
           set -euo pipefail
           flutter pub get | tee "$RUNNER_TEMP/score-proof/pub-get.log"
           flutter test --no-pub --reporter expanded test/score_r2_viewer_test.dart --plain-name 'real PDF R2 read annotate practice perform' | tee "$RUNNER_TEMP/score-proof/score-scenes.log"
-      - name: Retain targeted Score evidence
+      - name: Reproduce under the full Score regression command
+        if: inputs.task == 'score'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for project in packages/ddirori_ui packages/ddirori_ui/example apps/in_c_sheet apps/classical_local_library; do
+            (cd "$project" && flutter pub get)
+          done
+          for project in packages/ddirori_ui packages/ddirori_ui/example; do
+            (cd "$project" && flutter analyze --no-pub && flutter test --no-pub)
+          done
+          cd apps/in_c_sheet
+          flutter analyze --no-pub | tee "$RUNNER_TEMP/score-proof/full-analyze.log"
+          flutter test --no-pub --reporter expanded | tee "$RUNNER_TEMP/score-proof/full-regression.log"
+      - name: Retain Score evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
