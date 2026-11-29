@@ -92,6 +92,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
   const startupGate = forceRosetta && environment.STUDIO_QA_LLDB_STARTUP_GATE === '1'
+  const firstSampleDebugger = forceRosetta && environment.STUDIO_QA_LLDB_FIRST_SAMPLE === '1'
+  const observeDuringStartup = startupGate || firstSampleDebugger
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
   const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
@@ -177,7 +179,6 @@ async function connect(label, profile, action, sharedDefault = false) {
   const waitForDebugger = async timeout => {
     startup.stage = 'renderer LLDB attach'
     const ready = environment.STUDIO_QA_DEBUG_READY
-    fs.writeFileSync(ready + '.request', '')
     await wait(() => {
       if (fs.existsSync(ready + '.failed')) throw Error('Rosetta LLDB exited before it was ready')
       return fs.existsSync(ready)
@@ -185,7 +186,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark('renderer-debugger-ready', { unixMs: Date.now() })
   }
   const beginReloadTrace = async () => {
-    if (!startupGate) reloadTrace.start(targetId)
+    if (!observeDuringStartup) reloadTrace.start(targetId)
     if (!tracePassive) {
       await Promise.allSettled([
         call('Page.setLifecycleEventsEnabled', { enabled: true }),
@@ -193,7 +194,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         call('Inspector.enable'),
       ])
     }
-    if (!startupGate) await reloadTrace.watch()
+    if (!observeDuringStartup) await reloadTrace.watch()
   }
   const state = timeoutMs => evaluate(() => ({
     startup: Boolean(document.querySelector('.start-screen')),
@@ -221,12 +222,13 @@ async function connect(label, profile, action, sharedDefault = false) {
   let failure
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
-      traceEarly, tracePassive, startupGate })
-    if (startupGate) {
+      traceEarly, tracePassive, startupGate, firstSampleDebugger })
+    if (observeDuringStartup) {
       assert(reloadTrace && traceEarly && environment.STUDIO_QA_DEBUG_READY)
       reloadTrace.start(null)
       await reloadTrace.watch()
-      await waitForDebugger(170000)
+      fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
+      if (startupGate) await waitForDebugger(170000)
     }
     const target = await wait(async () => {
       try {
@@ -299,13 +301,14 @@ async function connect(label, profile, action, sharedDefault = false) {
       if (!visible || !collectPaint) return visible
       const fcp = performance.getEntriesByName('first-contentful-paint')[0]
       return fcp && { firstContentfulPaintUnixMs: performance.timeOrigin + fcp.startTime }
-    }, { requireVisible: startupOnly, collectPaint: startupGate }, startupOnly ? remaining : undefined),
+    }, { requireVisible: startupOnly, collectPaint: observeDuringStartup }, startupOnly ? remaining : undefined),
     'Studio start screen', startupOnly ? 45000 : undefined)
     const visibleAt = elapsed()
     const startScreenMs = Math.round(visibleAt)
     mark('start-screen-visible', { unixMs: Date.now(),
-      ...(startupGate ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}) })
-    if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !startupGate) {
+      ...(observeDuringStartup ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}) })
+    if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !observeDuringStartup) {
+      fs.writeFileSync(environment.STUDIO_QA_DEBUG_READY + '.request', '')
       await waitForDebugger(environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
     }
     Object.assign(startup, { stage: 'offline reload', startScreenMs })

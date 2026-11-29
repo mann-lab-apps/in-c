@@ -89,7 +89,7 @@ def observe(debugger, command, result, _):
                 return
         mark('observation-timeout')
     finally:
-        if process.IsAlive():
+        if process.GetState() in (lldb.eStateRunning, lldb.eStateStopped, lldb.eStateCrashed, lldb.eStateSuspended):
             process.Detach()
 
 

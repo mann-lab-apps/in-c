@@ -52,6 +52,8 @@ def observe(trace, ready, root, stop, direct=False, startup_wait=False):
                             continue
                         (root / 'renderer-startup-gate.json').write_text(json.dumps(
                             {'pid': item['pid'], 'startupWait': True, 'sampleMs': row['ms']}) + '\n')
+                    (root / 'renderer-first-sample.json').write_text(json.dumps(
+                        {'pid': item['pid'], 'startupWait': bool(item.get('startupWait')), 'sampleMs': row['ms']}) + '\n')
                     plugin = Path(__file__).with_name('mac_lldb_watch.py').resolve()
                     output = root / 'renderer-lldb.json'
                     command = shlex.join(['studio-snapshot', str(item['pid']), str(output)])
