@@ -34,9 +34,11 @@ function linuxLaunch() {
     try {
       const pid = Number(name)
       const argv = fs.readFileSync('/proc/' + name + '/cmdline', 'utf8').split('\0')
-      const application = argv.find(value => value.endsWith('/in-c') && value.includes('/.mount_'))
-      if (!application || !argv.includes('--smoke-test') || argv.some(arg => arg.startsWith('--type='))) continue
+      if (!argv.includes('--smoke-test') || argv.some(arg => arg.startsWith('--type='))) continue
       if (!ownsProcess(pid)) continue
+      // Direct AppImage execution can preserve the bundle name in argv[0].
+      const application = fs.readlinkSync('/proc/' + name + '/exe')
+      if (!application.endsWith('/in-c') || !application.includes('/.mount_')) continue
       const directory = path.dirname(application)
       const asar = path.join(directory, 'resources/app.asar')
       const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
