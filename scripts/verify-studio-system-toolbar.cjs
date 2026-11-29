@@ -1,6 +1,8 @@
 // Real renderer, owned profile/files/native key events. No OS dialog or physical IME claim.
 const {app,BrowserWindow,ipcMain,nativeTheme}=require('electron')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict')
+const {execFile}=require('node:child_process')
+const {promisify}=require('node:util')
 const out=path.resolve(process.env.DDIRORI_SYSTEM_TOOLBAR_UI_DIR||'out/ddirori/studio-system-toolbar')
 const commandSearchOnly=process.argv.includes('--command-search')
 const selectedPropertiesOnly=process.argv.includes('--selected-properties')
@@ -33,6 +35,13 @@ const inlineLyricEnter=process.argv.includes('--inline-lyric-enter')
 const inlineLyricMigration=process.argv.includes('--inline-lyric-migration')||inlineLyricEnter||inlineEditorZoomOnly
 const inlineLyricAudit=process.argv.includes('--inline-lyric-audit')||inlineLyricMigration
 const inlineLyricLayerOnly=process.argv.includes('--inline-lyric-layer')
+const inlineLyricMacCommands=process.argv.includes('--inline-lyric-macos-command-keys')
+const inlineLyricOsIme=process.argv.includes('--inline-lyric-os-ime')||inlineLyricMacCommands
+const appKitImePath=process.env.STUDIO_QA_APPKIT_IME
+const appKitIme=inlineLyricOsIme&&process.platform==='darwin'&&appKitImePath?require(appKitImePath):undefined
+if(inlineLyricMacCommands)assert.ok(appKitIme,'macOS command key QA requires the AppKit input context helper')
+const inlineLyricBoundaries=process.argv.includes('--inline-lyric-boundaries')||inlineLyricOsIme
+const inlineLyricLayoutOnly=process.argv.includes('--inline-lyric-layout')||inlineLyricBoundaries
 const inlineLyricResize=process.argv.includes('--inline-lyric-resize')
 const inlineLyricDraft=process.argv.includes('--inline-lyric-draft')||inlineLyricResize
 const lyricToolsOnly=process.argv.includes('--lyric-tools')||inlineLyricAudit||inlineLyricLayerOnly
@@ -85,7 +94,7 @@ const documentViewOnly=process.argv.includes('--document-view')||documentViewAcc
 const selectedPitchOnly=process.argv.includes('--selected-pitch')
 const chordPropertiesOnly=process.argv.includes('--chord-properties')||selectedPitchOnly
 fs.mkdirSync(out,{recursive:true});app.disableHardwareAcceleration()
-app.setPath('userData',fs.mkdtempSync(path.join(os.tmpdir(),'studio-system-toolbar-')))
+app.setPath('userData',fs.mkdtempSync(path.join(process.env.QA_SCRATCH_DIR||os.tmpdir(),'studio-system-toolbar-')))
 app.on('window-all-closed',()=>{})
 let focusSnapshots=[]
 let win,scene,step,saveCount=0,xmlSaveCount=0,midiSaveCount=0,pdfSaveCount=0,pdfName='output.pdf',openFile,rejectNextSave=false,rejectNextOpen=false,rejectNextRecentAdd=false
@@ -339,6 +348,13 @@ const selectRenderedMeasure=async id=>{
     assert.equal(await run(id=>document.querySelector('.notation-measure.is-selected')?.dataset.measureId===id,id),true)
    }
 const capture=async name=>fs.writeFileSync(path.join(scene,name+'.png'),(await win.webContents.capturePage()).toPNG())
+const imeKeys=async(...keys)=>{
+ const driver=process.env.STUDIO_QA_IME_KEY_DRIVER
+ assert.ok(driver&&path.isAbsolute(driver),'OS IME QA needs a key driver for the isolated desktop')
+ const {stdout}=await promisify(execFile)(driver,[String(process.pid),...keys],{timeout:12000})
+ if(appKitIme)fs.appendFileSync(path.join(scene,'macos-key-delivery.log'),stdout)
+ await settle()
+}
 const history=()=>run(()=>document.querySelector('.editor-status').textContent.match(/\d+회 수정/)?.[0])
 const save=async name=>{await click('파일');const count=saveCount;await click('프로젝트 저장');await wait(()=>document.querySelector('.studio-document').textContent.includes('변경 없음'));assert.equal(saveCount,count+1);const f=mixerSaveOnly||saveDocumentOnly?lastProjectSaveFile:path.join(scene,'current.chromatics');fs.copyFileSync(f,path.join(scene,name+'.chromatics'));return JSON.parse(fs.readFileSync(f)).score}
 const musicToolGeometry=selector=>run(selector=>{const root=document.querySelector(selector),r=root.getBoundingClientRect();return{surface:getComputedStyle(root).backgroundColor,parentSurface:getComputedStyle(root.parentElement).backgroundColor,actualRootWidth:r.width,legacy:root.closest('.studio-chrome')!==null,overflow:root.scrollWidth>root.clientWidth,scope:root.textContent,buttons:[...root.querySelectorAll('button')].map(n=>{const b=n.getBoundingClientRect(),svg=n.querySelector('svg'),text=svg?.querySelector('text'),font=text?getComputedStyle(text):null,v=text?svg.viewBox.baseVal:null;
@@ -362,18 +378,399 @@ app.whenReady().then(async()=>{
  if(saveDocumentOnly){cases=allCases.flatMap(c=>['project','musicxml'].flatMap(operation=>['success','failure','cancel'].map(outcome=>({...c,operation,outcome}))));if(process.argv.includes('--probe-native'))cases=cases.slice(0,1)}
  if(xmlSaveFeedbackOnly){cases=allCases.flatMap(c=>['disk','recovery','recent'].map(xmlFailureStage=>({...c,xmlFailureStage})));if(process.argv.includes('--probe-native'))cases=cases.slice(0,1)}
  if(xmlCopyFeedbackOnly){cases=allCases.flatMap(c=>['score','part'].map(copyView=>({...c,copyView})));if(process.argv.includes('--probe-native'))cases=cases.slice(0,1)}
+ if(inlineLyricLayoutOnly)cases=[...allCases.slice(0,2),{width:960,theme:'dark',scale:1,coarse:true}]
+ if(appKitIme)cases=allCases.slice(0,1)
  try{for(const c of cases){
   step=`${c.width}-${c.theme}-${c.scale}-${c.coarse?'coarse':'fine'}${c.height?'-'+c.height:''}${c.operation?'-'+c.operation+'-'+c.outcome:''}${c.xmlFailureStage?'-'+c.xmlFailureStage:''}${c.copyView?'-'+c.copyView:''}`;scene=path.join(out,step);fs.mkdirSync(scene,{recursive:true});console.log(step+':start')
   focusSnapshots=[]
-  const deadline=setTimeout(()=>{console.error('Deadline '+step);app.exit(1)},60000)
+  const deadline=setTimeout(()=>{appKitIme?.end();console.error('Deadline '+step);app.exit(1)},inlineLyricOsIme?90000:60000)
   nativeTheme.themeSource=c.theme
   win=new BrowserWindow({width:c.width,height:c.height??800,show:true,webPreferences:{preload:path.resolve('out/preload/index.js'),contextIsolation:true,sandbox:false,backgroundThrottling:false}})
+  if(appKitIme){
+   const focusLog=path.join(scene,'macos-window-focus.jsonl')
+   for(const type of ['focus','blur'])win.on(type,()=>fs.appendFileSync(focusLog,
+    JSON.stringify({type,time:performance.now()})+'\n'))
+  }
   win.webContents.on('will-prevent-unload',e=>e.preventDefault());win.setContentSize(c.width,c.height??800)
   await win.loadFile(path.resolve('out/renderer/index.html'),{query:{fixture:mixerViewportOnly||mixerEnsembleOnly?'single-voice-mvp':'release-test'}})
   await run(scale=>{window.__systemTextScale=scale},c.scale)
-  win.webContents.debugger.attach('1.3');await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:c.coarse});await settle()
-  await run(()=>{window.__systemTrace=[];const describe=n=>({tag:n?.tagName,label:n?.getAttribute?.('aria-label'),role:n?.getAttribute?.('role'),text:n?.textContent?.slice(0,80)});for(const type of['focusin','focusout','keydown','keyup','beforetoggle','toggle'])document.addEventListener(type,e=>{const row={type,key:e.key,code:e.code,keyCode:e.keyCode,ctrl:e.ctrlKey,meta:e.metaKey,shift:e.shiftKey,alt:e.altKey,composing:e.isComposing,target:describe(e.target),active:describe(document.activeElement),oldState:e.oldState,newState:e.newState};window.__systemTrace.push(row);setTimeout(()=>{row.after=describe(document.activeElement);row.prevented=e.defaultPrevented},0)},true)})
+  win.webContents.debugger.attach('1.3');await win.webContents.debugger.sendCommand('Emulation.setTouchEmulationEnabled',{enabled:c.coarse})
+  // Desktop app switches blur the real field and intentionally commit it.
+  // Hold renderer focus for this QA sequence so host activity cannot commit the draft.
+  if(inlineLyricBoundaries&&!appKitIme&&(!inlineLyricOsIme||process.platform!=='linux')){
+   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
+  }
+  await settle()
+  await run(()=>{window.__systemTrace=[];const describe=n=>({tag:n?.tagName,label:n?.getAttribute?.('aria-label'),role:n?.getAttribute?.('role'),text:n?.textContent?.slice(0,80)});for(const type of['focusin','focusout','keydown','keyup','beforetoggle','toggle'])document.addEventListener(type,e=>{const row={type,key:e.key,code:e.code,keyCode:e.keyCode,timeStamp:e.timeStamp,trusted:e.isTrusted,repeat:e.repeat,ctrl:e.ctrlKey,meta:e.metaKey,shift:e.shiftKey,alt:e.altKey,composing:e.isComposing,target:describe(e.target),active:describe(document.activeElement),oldState:e.oldState,newState:e.newState};window.__systemTrace.push(row);setTimeout(()=>{row.after=describe(document.activeElement);row.prevented=e.defaultPrevented},0)},true)})
   await capture('initial-workspace')
+  if(inlineLyricLayoutOnly){
+   await save('source')
+   const project=JSON.parse(fs.readFileSync(path.join(scene,'source.chromatics'),'utf8'))
+   const events=project.score.parts[0].staves[0].measures[0].voices[0].events.filter(event=>event.type==='note')
+   assert.ok(events.length>=3)
+   const [previous,selected,next]=events
+   for(const [event,text] of [[previous,'저'],[selected,'에'],[next,'서']]){
+    event.lyrics=[{number:1,syllabic:'single',text}]
+   }
+   const input='input[aria-label="선택 음표 가사"]'
+   const measurements=[]
+   if(inlineLyricBoundaries){
+    await run(selector=>{
+     for(const type of ['focus','blur','input','compositionstart','compositionupdate','compositionend'])window.addEventListener(type,event=>{
+      const field=event.target
+      if(field!==window&&!field.matches?.(selector))return
+      window.__systemTrace.push({type:`lyric-${type}`,window:field===window,documentFocused:document.hasFocus(),
+       eventId:field.dataset?.eventId,value:field.value,sourceValue:field.dataset?.sourceValue,
+       replacing:field.dataset?.editorReplacing,composing:field.dataset?.editorComposing,connected:field.isConnected,
+       trusted:event.isTrusted,data:event.data,inputType:event.inputType,
+       related:event.relatedTarget?.getAttribute?.('aria-label')??event.relatedTarget?.tagName})
+     },true)
+    },input)
+   }
+   const waitForLyric=id=>wait(({input,id})=>
+    document.activeElement?.matches(input)&&document.activeElement.dataset.eventId===id,{input,id})
+   const focusLyric=async(id=selected.id)=>{
+    await run(id=>document.querySelector(`.notation-lyric[data-event-id="${id}"][data-lyric-number="1"]`).dispatchEvent(new MouseEvent('click',{bubbles:true})),id)
+    await waitForLyric(id)
+    await run(selector=>document.querySelector(selector).scrollIntoView({block:'center',inline:'nearest'}),input)
+    await settle()
+   }
+   const openFixture=async name=>{
+    openFile=path.join(scene,name+'.chromatics')
+    fs.writeFileSync(openFile,JSON.stringify(project))
+    await click('파일');await click('프로젝트 열기');await focusLyric()
+   }
+   const measure=async phase=>{
+    const row=await run(({selected,phase,input})=>{
+     const field=document.querySelector(input),box=field.getBoundingClientRect()
+     const svg=field.closest('svg')
+     const own=svg.querySelector(`.notation-lyric[data-event-id="${selected}"][data-lyric-number="1"]`)
+     const anchor=new DOMPoint(Number(own.getAttribute('x')),Number(own.getAttribute('y'))).matrixTransform(own.getScreenCTM())
+     const intersects=other=>other.left<box.right&&box.left<other.right&&other.top<box.bottom&&box.top<other.bottom
+     const lyrics=[...svg.querySelectorAll('.notation-lyric-hit')].filter(n=>n.dataset.eventId!==selected||n.dataset.lyricNumber!=='1')
+     const neighbors=lyrics.map(n=>{
+      const neighbor=n.getBoundingClientRect(),cx=neighbor.x+neighbor.width/2,cy=neighbor.y+neighbor.height/2
+      return {id:n.dataset.eventId,verse:n.dataset.lyricNumber,box:neighbor.toJSON(),
+       overlap:intersects(neighbor),covered:document.elementFromPoint(cx,cy)===field}
+     })
+     const context=document.createElement('canvas').getContext('2d')
+     const occludedDynamics=[...svg.querySelectorAll('text.notation-dynamic-mark')].filter(mark=>{
+      const style=getComputedStyle(mark),start=mark.getStartPositionOfChar(0),matrix=mark.getScreenCTM()
+      context.font=style.font
+      const ink=context.measureText(mark.textContent)
+      const a=new DOMPoint(start.x-ink.actualBoundingBoxLeft,start.y-ink.actualBoundingBoxAscent).matrixTransform(matrix)
+      const b=new DOMPoint(start.x+ink.actualBoundingBoxRight,start.y+ink.actualBoundingBoxDescent).matrixTransform(matrix)
+      return intersects({left:a.x,top:a.y,right:b.x,bottom:b.y})
+     }).map(mark=>mark.textContent)
+     return {phase,box:box.toJSON(),anchor:{x:anchor.x,y:anchor.y},neighbors,occludedDynamics,value:field.value,
+      focused:document.activeElement===field,hit:document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===field,
+      ownVisible:getComputedStyle(own).visibility==='visible',systemBottom:svg.getBoundingClientRect().bottom}
+    },{selected:selected.id,phase,input})
+    measurements.push(row)
+    fs.writeFileSync(path.join(scene,'inline-lyric-layout.json'),JSON.stringify(measurements,null,2))
+    await capture(phase)
+    assert.ok(row.neighbors.some(n=>n.id===previous.id)&&row.neighbors.some(n=>n.id===next.id))
+    assert.ok(row.neighbors.every(n=>!n.overlap&&!n.covered),'The input must leave other lyric glyphs exposed')
+    assert.deepEqual(row.occludedDynamics,[],'Fallback placement must leave the nearby dynamic glyph visible')
+    assert.ok(Math.abs(row.box.x+row.box.width/2-row.anchor.x)<1,'The field must be centered on the lyric anchor')
+    const target=c.coarse?48:32
+    assert.ok(row.box.height>=target-.1&&row.box.width>=target-.1&&row.focused&&row.hit,'The shared field must keep its pointer target')
+    assert.ok(row.box.bottom<=row.systemBottom,'The field must stay inside its score')
+    return row
+   }
+   if(!appKitIme){
+    await openFixture('short-lyrics')
+    const short=await measure('single-syllable')
+    assert.ok(short.box.width<=48.1)
+    if(!c.coarse)assert.ok(short.box.top<short.anchor.y&&short.anchor.y<short.box.bottom)
+    await ensureNativeFocus()
+    await run(selector=>document.querySelector(selector).select(),input)
+    await win.webContents.insertText('아름다운노래가울려퍼지네')
+    await settle()
+    const long=await measure('long-draft')
+    assert.ok(long.box.width>short.box.width&&long.value==='아름다운노래가울려퍼지네')
+    await key('Escape',[],input);assert.equal(await history(),'0회 수정')
+    selected.lyrics.push({number:2,syllabic:'single',text:'길'})
+    await openFixture('two-verses')
+    const two=await measure('two-verses')
+    assert.ok(two.neighbors.some(n=>n.id===selected.id&&n.verse==='2'))
+    assert.ok(two.ownVisible&&two.box.top>=two.anchor.y,'When the only clear room is below, keep both verses visible')
+    await run(selector=>document.querySelector(selector).select(),input)
+    await win.webContents.insertText('예');await key('Enter',[],input)
+    await waitForLyric(next.id)
+    assert.equal(await history(),'1회 수정')
+    const saved=await save('lyric-committed')
+    assert.deepEqual(saved.parts[0].staves[0].measures[0].voices[0].events.find(event=>event.id===selected.id).lyrics,
+     [{...selected.lyrics[0],text:'예'},selected.lyrics[1]])
+    selected.lyrics.pop()
+    await openFixture('zoomed-lyrics')
+    const zoom='.studio-status__view-tools [role="combobox"]'
+    await clickButton('고정 배율')
+    await run(selector=>document.querySelector(selector).focus(),zoom)
+    await key('Enter',[],zoom);await key('End',[],zoom);await key('Enter',[],zoom)
+    assert.equal(await run(()=>getComputedStyle(document.querySelector('.score-page')).zoom),'2')
+    await focusLyric()
+    await measure('zoom-200')
+   }
+   if(inlineLyricBoundaries&&!appKitIme){
+    await clickButton('폭 맞춤')
+    const edgeNotes=project.score.parts[0].staves[0].measures[1].voices[0].events
+    const edge=edgeNotes.at(-1)
+    edge.lyrics=[{number:1,syllabic:'single',text:'끝'}]
+    await openFixture('right-edge')
+    await focusLyric(edge.id)
+    const extended=inlineLyricOsIme?'가나'.repeat(21):'가나다라마바사아자차카타파하'.repeat(3)
+    const fillLyric=async text=>{
+     await ensureNativeFocus()
+     await run(selector=>document.querySelector(selector).select(),input)
+     if(inlineLyricOsIme){
+      await imeKeys(...'rksk'.repeat(21),'Right')
+      await wait(({input,text})=>document.querySelector(input).value===text,{input,text})
+     }else{await win.webContents.insertText(text);await settle()}
+    }
+    const inspectEdge=async name=>{
+     const state=await run(selector=>{
+     const field=document.querySelector(selector),box=field.getBoundingClientRect(),y=box.top+box.height/2
+     const svg=field.closest('svg'),clip=svg.closest('.notation-preview').getBoundingClientRect()
+     const text=svg.querySelector(`.notation-lyric[data-event-id="${field.dataset.eventId}"][data-lyric-number="1"]`)
+     const center=new DOMPoint(Number(text.getAttribute('x')),Number(text.getAttribute('y'))).matrixTransform(text.getScreenCTM())
+     const neighborHits=[...svg.querySelectorAll('.notation-lyric-hit')].filter(node=>
+      node.dataset.eventId!==field.dataset.eventId||node.dataset.lyricNumber!=='1').map(node=>{
+      const neighbor=node.getBoundingClientRect()
+      return {id:node.dataset.eventId,verse:node.dataset.lyricNumber,
+       overlap:neighbor.left<box.right&&box.left<neighbor.right&&neighbor.top<box.bottom&&box.top<neighbor.bottom}
+     })
+     return {box:box.toJSON(),clip:clip.toJSON(),anchor:{x:center.x,y:center.y},value:field.value,
+      sourceValue:field.dataset.sourceValue,focused:document.activeElement===field,documentFocused:document.hasFocus(),
+      neighborHits,leftHit:document.elementFromPoint(box.left+2,y)===field,rightHit:document.elementFromPoint(box.right-2,y)===field}
+     },input)
+     fs.writeFileSync(path.join(scene,name+'.json'),JSON.stringify(state,null,2))
+     assert.equal(state.value,extended)
+     assert.ok(state.focused&&state.documentFocused)
+     assert.equal(await history(),'0회 수정','Layout changes must preserve an uncommitted draft')
+     await capture(name)
+     assert.equal(await history(),'0회 수정','Capturing the field must preserve an uncommitted draft')
+     assert.ok(state.box.right<=state.clip.right+.5&&state.rightHit,'The growing field must stay within the right edge of the score')
+     assert.ok(state.box.left>=state.clip.left-.5&&state.leftHit)
+     assert.ok(state.box.bottom<=state.clip.bottom+.5&&state.box.top>=state.clip.top-.5)
+     assert.ok(state.neighborHits.every(neighbor=>!neighbor.overlap),'The edge placement must leave the surrounding lyrics visible')
+     return state
+    }
+    await fillLyric(extended)
+    await inspectEdge('lyric-right-edge')
+    if(inlineLyricOsIme)await imeKeys('Escape')
+    else await key('Escape',[],input)
+    assert.equal(await history(),'0회 수정')
+    edgeNotes.at(-2).lyrics=[{number:1,syllabic:'single',text:'맨'}]
+    edge.lyrics.push({number:2,syllabic:'single',text:'줄'},{number:3,syllabic:'single',text:'끝'})
+    await openFixture('right-edge-verses')
+    await focusLyric(edge.id);await fillLyric(extended)
+    const edgeVerses=await inspectEdge('lyric-right-edge-verses')
+    assert.ok(edgeVerses.neighborHits.some(lyric=>lyric.id===edge.id&&lyric.verse==='3'))
+    await key('Escape',[],input);assert.equal(await history(),'0회 수정')
+
+    const bottom=project.score.parts[0].staves[0].measures.at(-1).voices[0].events.filter(event=>event.type==='note').at(-1)
+    bottom.lyrics=['마지막','가사','줄'].map((text,index)=>({number:index+1,syllabic:'single',text}))
+    await openFixture('last-system-verses')
+    await focusLyric(bottom.id);await fillLyric(extended)
+    const lastSystem=await inspectEdge('lyric-last-system-verses')
+    assert.ok(lastSystem.neighborHits.some(lyric=>lyric.id===bottom.id&&lyric.verse==='3'))
+    await key('Escape',[],input);assert.equal(await history(),'0회 수정')
+   }
+   const beginMacIme=async()=>{
+    // Initialize the Cocoa IME once before measuring a live marked syllable.
+    await ensureNativeFocus()
+    const original=appKitIme.begin(win.getNativeWindowHandle())
+    await run(selector=>document.querySelector(selector).select(),input)
+    await imeKeys('g','k','Right')
+    await wait(selector=>document.querySelector(selector).dataset.editorComposing!=='true',input)
+    await key('Escape',[],input)
+    assert.equal(await history(),'0회 수정')
+    await focusLyric()
+    return original
+   }
+   const endMacIme=original=>{
+    const restored=appKitIme.end()
+    fs.writeFileSync(path.join(scene,'macos-input-source.json'),JSON.stringify({original,restored},null,2))
+    assert.equal(restored,original)
+   }
+   if(inlineLyricMacCommands){
+    await openFixture('marked-command-warmup')
+    const source=await beginMacIme()
+    const commandPath=path.join(scene,'macos-marked-commands.json')
+    const commands=[]
+    const observe=async phase=>{
+     const state=await run(selector=>{
+      const field=document.querySelector(selector)
+      return {id:field?.dataset.eventId,value:field?.value,focused:document.activeElement===field,
+       activeLabel:document.activeElement?.getAttribute('aria-label'),
+       composing:field?.dataset.editorComposing==='true',viewportWidth:innerWidth,traceLength:window.__systemTrace.length}
+     },input)
+     const row={phase,...state,edits:await history(),windowFocused:win.isFocused()}
+     commands.push(row)
+     fs.writeFileSync(commandPath,JSON.stringify(commands,null,2))
+     return row
+    }
+    for(const command of ['Escape','Return']){
+     const name='marked-'+command.toLowerCase()
+     await openFixture(name)
+     await ensureNativeFocus()
+     await run(selector=>document.querySelector(selector).select(),input)
+     await imeKeys('g','k')
+     const marked=await observe(command+'-marked')
+     assert.equal(marked.id,selected.id)
+     assert.equal(marked.value,'하')
+     assert.ok(marked.focused&&marked.composing&&marked.windowFocused)
+     if(command==='Return'&&process.argv.includes('--resize-while-marked')){
+      win.setContentSize(1400,c.height??800)
+      await wait(()=>innerWidth===1400)
+      await settle()
+      const resized=await observe('Return-resized')
+      assert.notEqual(resized.viewportWidth,marked.viewportWidth)
+      assert.ok(resized.focused&&resized.composing&&resized.windowFocused)
+      assert.equal(resized.value,marked.value)
+     }
+     await imeKeys(command)
+     const first=await observe(command+'-first')
+     await imeKeys(command)
+     const second=await observe(command+'-second')
+     const commandEvents=await run(({start,end})=>window.__systemTrace.slice(start,end),
+      {start:marked.traceLength,end:second.traceLength})
+     fs.writeFileSync(path.join(scene,name+'-events.json'),JSON.stringify(commandEvents,null,2))
+     assert.ok(first.windowFocused&&first.focused&&!first.composing,command+' while marked must leave focus in the lyric')
+     assert.equal(first.id,selected.id);assert.equal(first.value,'하');assert.equal(first.edits,'0회 수정')
+     const keyName=command==='Return'?'Enter':command
+     const firstPress=commandEvents.slice(0,first.traceLength-marked.traceLength)
+     const firstDowns=firstPress.filter(row=>row.type==='keydown'&&row.key===keyName)
+     assert.ok(firstDowns[0]?.composing&&firstDowns[0]?.trusted)
+     assert.ok(firstPress.some(row=>row.type==='lyric-compositionend'&&row.data==='하'))
+     for(const replay of firstDowns.slice(1)){
+      assert.equal(replay.timeStamp,firstDowns[0].timeStamp)
+      assert.ok(replay.prevented)
+     }
+     const expected=structuredClone(project.score)
+     if(command==='Escape'){
+      assert.equal(second.id,selected.id);assert.equal(second.value,'에');assert.equal(second.edits,'0회 수정')
+      assert.equal(second.activeLabel,'악보 캔버스')
+     }else{
+      assert.equal(second.id,next.id);assert.ok(second.focused);assert.equal(second.edits,'1회 수정')
+      expected.parts[0].staves[0].measures[0].voices[0].events.find(event=>event.id===selected.id).lyrics[0].text='하'
+     }
+     assert.ok(second.windowFocused&&!second.composing)
+     assert.deepEqual(await save(name+'-saved'),expected)
+     openFile=path.join(scene,name+'-saved.chromatics');await click('파일');await click('프로젝트 열기')
+     assert.deepEqual(await save(name+'-reopened'),expected)
+    }
+    await focusLyric()
+    await capture('marked-return-reopened')
+    endMacIme(source)
+   }else if(inlineLyricBoundaries){
+    const imeStates=[]
+    const readIme=phase=>run(({input,phase})=>{
+     const field=document.querySelector(input),svg=field.closest('svg')
+     return {phase,value:field.value,focused:document.activeElement===field,original:field===window.__studioQaComposingLyric,
+      composing:field.dataset.editorComposing==='true',start:field.selectionStart,end:field.selectionEnd,
+      layoutWidth:svg.viewBox.baseVal.width,svgWidth:svg.getBoundingClientRect().width,viewportWidth:innerWidth,
+      sizing:field.closest('.score-canvas').dataset.notationSizing}
+    },{input,phase})
+    const recordIme=async phase=>{
+     const state=await readIme(phase)
+     if(appKitIme)Object.assign(state,{windowFocused:win.isFocused(),time:performance.now()})
+     imeStates.push(state)
+     fs.writeFileSync(path.join(scene,'lyric-composition-resize.json'),JSON.stringify(imeStates,null,2))
+     return state
+    }
+    const applyComposition=text=>win.webContents.debugger.sendCommand('Input.imeSetComposition',
+     {text,selectionStart:text.length,selectionEnd:text.length})
+    const finishComposition=text=>win.webContents.debugger.sendCommand('Input.insertText',{text})
+    const finishIme=async text=>{
+     if(inlineLyricOsIme)await imeKeys('Right')
+     else await finishComposition(text)
+    }
+    await openFixture('composition-resize')
+    const macInputSource=appKitIme?await beginMacIme():undefined
+    await run(selector=>{const field=document.querySelector(selector);field.select();window.__studioQaComposingLyric=field},input)
+    await ensureNativeFocus()
+    if(inlineLyricOsIme){
+     await imeKeys('g')
+     await wait(selector=>document.querySelector(selector).dataset.editorComposing==='true',input)
+    }else await applyComposition('ㅎ')
+    const started=await recordIme('composing')
+    assert.ok(started.focused&&started.original&&started.composing);assert.equal(started.value,'ㅎ')
+    const resizeWidth=c.width===960?1400:960
+    // Resize within a single syllable on the OS path. IBus can commit each
+    // preceding syllable as the next one begins.
+    const continued=appKitIme?'하':inlineLyricOsIme?'한':'한글'
+    win.setContentSize(resizeWidth,c.height??800)
+    await wait(width=>innerWidth===width,resizeWidth)
+    await settle()
+    if(appKitIme){
+     await recordIme('resized-before-next-key')
+     await imeKeys('k')
+    }
+    else if(inlineLyricOsIme)await imeKeys('k','s')
+    else await applyComposition(continued)
+    const resized=await recordIme('continued-after-resize')
+    assert.ok(resized.focused&&resized.original&&resized.composing);assert.equal(resized.value,continued)
+    assert.notEqual(resized.viewportWidth,started.viewportWidth)
+    assert.equal(resized.layoutWidth,started.layoutWidth,'The composing DOM must defer score redraw')
+    assert.equal(await history(),'0회 수정')
+    await finishIme(continued)
+    await wait(({input,continued})=>{
+     const field=document.querySelector(input)
+     return field===document.activeElement&&field!==window.__studioQaComposingLyric&&field.value===continued
+    },{input,continued})
+    const restored=await recordIme('redrawn-after-composition')
+    assert.notEqual(restored.layoutWidth,started.layoutWidth)
+    assert.deepEqual([restored.start,restored.end],[continued.length,continued.length])
+    assert.equal(await history(),'0회 수정')
+    if(inlineLyricOsIme)await imeKeys('Escape')
+    else await key('Escape',[],input)
+    assert.equal((await recordIme('escape')).value,'에');assert.equal(await history(),'0회 수정')
+    await focusLyric()
+    await run(selector=>document.querySelector(selector).select(),input)
+    if(inlineLyricOsIme)await imeKeys('s','h','f','o')
+    else{await applyComposition('ㄴ');await applyComposition('노래')}
+    await finishIme('노래')
+    await wait(({input})=>{
+     const field=document.querySelector(input)
+     return field.value==='노래'&&field.dataset.editorComposing!=='true'
+    },{input})
+    if(inlineLyricOsIme)await imeKeys('Return')
+    else await key('Enter',[],input)
+    await waitForLyric(next.id);assert.equal(await history(),'1회 수정')
+    if(appKitIme){
+     const advanced=await run(selector=>document.querySelector(selector).dataset.eventId,input)
+     fs.writeFileSync(path.join(scene,'macos-edit-result.json'),JSON.stringify({
+      selected: selected.id, advanced, edits: await history()
+     },null,2))
+    }
+    const written=await save('composition-committed')
+    const expected=structuredClone(project.score)
+    expected.parts[0].staves[0].measures[0].voices[0].events.find(event=>event.id===selected.id).lyrics[0].text='노래'
+    assert.deepEqual(written,expected)
+    openFile=path.join(scene,'composition-committed.chromatics');await click('파일');await click('프로젝트 열기')
+    assert.deepEqual(await save('composition-reopened'),expected)
+    if(appKitIme)await focusLyric()
+    await capture('composition-reopened')
+    if(inlineLyricOsIme){
+     const events=await run(()=>window.__systemTrace.filter(event=>event.type.startsWith('lyric-')||
+      (event.type==='keydown'&&event.target?.label==='선택 음표 가사')))
+     fs.writeFileSync(path.join(scene,'os-ime-events.json'),JSON.stringify(events,null,2))
+     const composition=events.filter(event=>event.eventId===selected.id)
+     assert.ok(composition.some(event=>event.type==='lyric-compositionstart'&&event.trusted))
+     const update=composition.findIndex(event=>event.type==='lyric-compositionupdate'&&event.trusted&&event.data===continued)
+     const end=composition.findIndex((event,index)=>index>update&&event.type==='lyric-compositionend')
+     // GTK IBus can clear the marked text before delivering the committed
+     // syllable as a separate trusted input event.
+     assert.ok(update>=0&&end>update)
+     assert.ok(composition[end].data===continued||composition.slice(update).some(event=>event.type==='lyric-input'&&event.trusted&&
+      event.value===continued&&event.inputType!=='insertCompositionText'))
+     if(appKitIme)endMacIme(macInputSource)
+    }
+   }
+   clearTimeout(deadline);records.push({...c,measurements});fs.writeFileSync(path.join(out,'results.json'),JSON.stringify({records},null,2));win.destroy();win=undefined;continue
+  }
   if(commandSearchOnly){
    const original=await save('command-source'),states=[]
    const field=()=>run(()=>{const n=document.querySelector('.studio-command-search input[type=search]');return{focused:document.activeElement===n,value:n?.value}})
@@ -2971,7 +3368,12 @@ app.whenReady().then(async()=>{
  if(pdfEntryFocusOnly){assert.equal(records.length,cases.length);console.log(`PASS PDF entry focus:${records.length} cases/two menu paths;actual native keys/public preset/no edits`);return}
  if(visibleSystemAudit){assert.equal(records.length,cases.length);console.log(`PASS visible system audit:${records.length} cases/18 surface states each;public controls/icons/computed paint/history;not physical input oroutput QA`);return}
  if(workspaceSpaceOnly){assert.ok(records.every(r=>!r.metrics.overflow),'Workspace must stay inside viewport');assert.ok(records.every(r=>r.metrics.note.top>=0&&r.metrics.note.bottom<=r.height),'Actual first note ink must be visible at750/800/1000px heights')}
- assert.equal(records.length,cases.length);console.log(commandSearchOnly ? `PASS command search:${records.length} cases;live menu enablement/native keyboard/composition/undo/focus/source exact` : statusDensityAudit?`RECORDED status density:${records.length} cases;current renderer/private preview/font contracts;not automatic first-ink approval`:paletteSearchActionsOnly?`PASS palette search actions:${records.length} cases;search reset/global view/focus/command scope/native`:paletteWorkspaceOnly?`PASS palette workspace:${records.length} cases;single/collapse/expand/reset/search/keys/reload/score preserved`:unspecifiedKeyModeOnly?`PASS unspecified key mode:${records.length} cases;current value/native/XML/no-op/undo/MIDI/PDF`:paletteOrnamentsOnly?`PASS ornament palette:${records.length} cases;glyphs/single-note/scope/undo/native/XML/MIDI/PDF`:keyPresetInventoryOnly?`PASS key preset inventory:${records.length} cases;wizard/measure-onward/keys/undo/native/XML/MIDI/PDF`:clefOctaveStateOnly?`PASS clef octave state:${records.length} cases;minus-one/zero/plus-one/current labels/no-op/explicit conversion/native/XML/MIDI`:paletteClefsOnly?`PASS clef palette:${records.length} cases;four glyph presets/measure scope/span guard/no-op/undo/native/actual XML-MIDI-PDF`:viewMenuStateOnly?`PASS View menu state:${records.length} cases;four checked items/keyboard/header equivalence/preferences/reload/native/output`:commandCompositionOnly?`PASS command composition:${records.length} cases;six live command surfaces/synthetic flags/native follow-up/undo/native/output`:paletteEntryOnly?`PASS palette entry:${records.length} cases;search focus/input and selection preserved/explicit detail routes/properties-only spans/undo/reopen/output`:palettePausesOnly?`PASS pause palette:${records.length} cases;note/rest commands/replacement/exact undo/native reopen/public glyphs and density/actual XML-MIDI-PDF`:metadataSpaceOnly?`PASS metadata Space:${records.length} cases;native activation instead of playback/synthetic IME/exact undo/native reopen/actual output`:metadataFocusOnly?`PASS metadata focus:${records.length} cases;paper role/native Enter-Escape/same trigger/exact undo/score preserved;Input migration remains separate`:paletteArticulationsOnly?`PASS palette articulations:${records.length} cases;four actual commands/exact undo-redo/public glyph density/search/native reopen/XML/MIDI/PDF`:paletteSearchFocusOnly?`PASS palette search focus:${records.length} cases;native Tab/Enter/continuing search/exact command and undo/native preservation`:inlineLyricMigration?`PASS approved inline Input:${records.length} cases;public label/actual32-48 targets/inline200/composition-draft/native/output`:inlineLyricLayerOnly?`PASS inline lyric paint:${records.length} cases;actual overlapping ink behind active editor;draft/undo/native/output checks preserved;design size migration remains separate`:inlineLyricAudit?`RECORDED inline lyric audit:${records.length} functional cases;design migration gaps remain,not a design PASS`:lyricToolsOnly?`PASS lyric tools:${records.length} functional cases;inline design migration is separate`:(spanFocusOnly||eventFocusOnly)?`PASS score target focus:${records.length} cases;independent shared screen-only focus ring/native score preserved;PDF pairs recorded`:disabledStyleOnly?`PASS public disabled style:${records.length} cases;shared colors/density without legacy opacity`:segmentCompositionOnly?`PASS Segment composition:${records.length} cases;synthetic IME/native follow-up view anddock keys/fixed zoom/F6/selection/native score;not physical IME oroutput QA`:selectCompositionOnly?`PASS Select composition:${records.length} cases;synthetic IME flags/native after-composition view andplacement/one command/undo-redo/native reopen;not physical IME oroutput QA`:popoverCompositionOnly?`PASS Popover composition:${records.length} cases;synthetic IME flags/native after-composition keys/draft/focus/selection/preferences/native score;not physical IME oroutput QA`:documentViewOnly?`PASS document view header:${records.length};automatic/fixed retained zoom/native/selection;first-ink visibility is a separate recorded result`:notationPropertiesOnly?`PASS notation properties:${records.length} cases;single inspector/menu/palette/focus/undo/native/XML/MIDI/PDF`:repeatToolsOnly?`PASS repeat tools:${records.length} cases;draft/cancel/IME/stale selection/undo/native/XML/MIDI/PDF`:rangeToolsOnly?`PASS range tools:${records.length} cases;real pointer range/common controls/undo/native/XML/MIDI/PDF`:partSetupOnly?`PASS part setup:${records.length} cases;instrument/staff clef/transposition/unsupported/undo/native/XML/MIDI/PDF`:scoreViewOnly?`PASS score view:${records.length} cases;cancel/selection/history/native view reopen/XML/MIDI/PDF`:structureActionsOnly?`PASS structure actions:${records.length} cases;enablement/order/staves/undo/native/XML/MIDI/PDF`:partLabelsOnly?`PASS part labels:${records.length} cases;draft/IME/part isolation/one undo/native/XML/MIDI/PDF`:tempoEventOnly?`PASS location tempo:${records.length} cases;draft/IME/selection isolation/one undo/native/XML/MIDI/PDF`:tempoToolsOnly?`PASS tempo tools:${records.length} cases;global BPM/beat/visibility/rhythm/undo/native/XML/MIDI/PDF`:measureToolsOnly?`PASS measure tools:${records.length} cases;signatures/breaks/undo/native/XML/MIDI/PDF`:chordPropertiesOnly?`PASS chord properties:${records.length} cases;menu focus/chord members/no-op/undo/native/XML/MIDI/PDF`:spanSelectOnly?`PASS span Select history:${records.length} cases;closed undo/open list/draft/reset/native/XML/MIDI/PDF`:decorationsOnly?`PASS note decorations:${records.length} cases;Select/SMuFL/exact undo/native/XML/MIDI/PDF`:eventMarksOnly?`PASS event marks:${records.length} cases;shared properties/native keys/exact undo/native/XML/MIDI/PDF`:editorStatusOnly?`PASS editor status:${records.length} cases;actual failure/dirty/selection/undo/retry/native/XML/MIDI/PDF`:noteInputToolsOnly?`PASS note input tools:${records.length} cases;selection/next-input/native keys/undo/SMuFL/native/XML/MIDI/PDF`:selectedPropertiesOnly?`PASS selected properties:${records.length} cases;shared fields/IME simulation/pointer isolation/undo/native/XML/MIDI/PDF`:`PASS persistent system toolbar:${records.length} cases;glyphs/density/keyboard/undo/native/XML/MIDI/PDF`)
- }catch(e){if(win&&!win.isDestroyed()){await capture('failure');fs.writeFileSync(path.join(scene,'focus-key-trace.json'),JSON.stringify(await run(()=>window.__systemTrace??[]),null,2));fs.writeFileSync(path.join(scene,'failure-dom.html'),await run(()=>document.body.innerHTML))}fs.writeFileSync(path.join(scene||out,'failure.json'),JSON.stringify({step,error:String(e)},null,2));throw e}
+ assert.equal(records.length,cases.length)
+ if(inlineLyricMacCommands)console.log(`PASS macOS two-set Korean IME command keys: ${records.length} case, marked Esc and Enter, history and Native reopen`)
+ else if(appKitIme)console.log(`PASS macOS two-set Korean IME: ${records.length} case, resize, cancel, advance and Native reopen`)
+ else if(inlineLyricBoundaries)console.log(`PASS inline lyric boundaries:${records.length} cases;score edges, three verses, composition resize and Native reopen`)
+ else if(inlineLyricLayoutOnly)console.log(`PASS inline lyric layout:${records.length} cases;short and long drafts, verse clearance, keyboard and zoom`)
+ else console.log(commandSearchOnly ? `PASS command search:${records.length} cases;live menu enablement/native keyboard/composition/undo/focus/source exact` : statusDensityAudit?`RECORDED status density:${records.length} cases;current renderer/private preview/font contracts;not automatic first-ink approval`:paletteSearchActionsOnly?`PASS palette search actions:${records.length} cases;search reset/global view/focus/command scope/native`:paletteWorkspaceOnly?`PASS palette workspace:${records.length} cases;single/collapse/expand/reset/search/keys/reload/score preserved`:unspecifiedKeyModeOnly?`PASS unspecified key mode:${records.length} cases;current value/native/XML/no-op/undo/MIDI/PDF`:paletteOrnamentsOnly?`PASS ornament palette:${records.length} cases;glyphs/single-note/scope/undo/native/XML/MIDI/PDF`:keyPresetInventoryOnly?`PASS key preset inventory:${records.length} cases;wizard/measure-onward/keys/undo/native/XML/MIDI/PDF`:clefOctaveStateOnly?`PASS clef octave state:${records.length} cases;minus-one/zero/plus-one/current labels/no-op/explicit conversion/native/XML/MIDI`:paletteClefsOnly?`PASS clef palette:${records.length} cases;four glyph presets/measure scope/span guard/no-op/undo/native/actual XML-MIDI-PDF`:viewMenuStateOnly?`PASS View menu state:${records.length} cases;four checked items/keyboard/header equivalence/preferences/reload/native/output`:commandCompositionOnly?`PASS command composition:${records.length} cases;six live command surfaces/synthetic flags/native follow-up/undo/native/output`:paletteEntryOnly?`PASS palette entry:${records.length} cases;search focus/input and selection preserved/explicit detail routes/properties-only spans/undo/reopen/output`:palettePausesOnly?`PASS pause palette:${records.length} cases;note/rest commands/replacement/exact undo/native reopen/public glyphs and density/actual XML-MIDI-PDF`:metadataSpaceOnly?`PASS metadata Space:${records.length} cases;native activation instead of playback/synthetic IME/exact undo/native reopen/actual output`:metadataFocusOnly?`PASS metadata focus:${records.length} cases;paper role/native Enter-Escape/same trigger/exact undo/score preserved;Input migration remains separate`:paletteArticulationsOnly?`PASS palette articulations:${records.length} cases;four actual commands/exact undo-redo/public glyph density/search/native reopen/XML/MIDI/PDF`:paletteSearchFocusOnly?`PASS palette search focus:${records.length} cases;native Tab/Enter/continuing search/exact command and undo/native preservation`:inlineLyricMigration?`PASS approved inline Input:${records.length} cases;public label/actual32-48 targets/inline200/composition-draft/native/output`:inlineLyricLayerOnly?`PASS inline lyric paint:${records.length} cases;actual overlapping ink behind active editor;draft/undo/native/output checks preserved;design size migration remains separate`:inlineLyricAudit?`RECORDED inline lyric audit:${records.length} functional cases;design migration gaps remain,not a design PASS`:lyricToolsOnly?`PASS lyric tools:${records.length} functional cases;inline design migration is separate`:(spanFocusOnly||eventFocusOnly)?`PASS score target focus:${records.length} cases;independent shared screen-only focus ring/native score preserved;PDF pairs recorded`:disabledStyleOnly?`PASS public disabled style:${records.length} cases;shared colors/density without legacy opacity`:segmentCompositionOnly?`PASS Segment composition:${records.length} cases;synthetic IME/native follow-up view anddock keys/fixed zoom/F6/selection/native score;not physical IME oroutput QA`:selectCompositionOnly?`PASS Select composition:${records.length} cases;synthetic IME flags/native after-composition view andplacement/one command/undo-redo/native reopen;not physical IME oroutput QA`:popoverCompositionOnly?`PASS Popover composition:${records.length} cases;synthetic IME flags/native after-composition keys/draft/focus/selection/preferences/native score;not physical IME oroutput QA`:documentViewOnly?`PASS document view header:${records.length};automatic/fixed retained zoom/native/selection;first-ink visibility is a separate recorded result`:notationPropertiesOnly?`PASS notation properties:${records.length} cases;single inspector/menu/palette/focus/undo/native/XML/MIDI/PDF`:repeatToolsOnly?`PASS repeat tools:${records.length} cases;draft/cancel/IME/stale selection/undo/native/XML/MIDI/PDF`:rangeToolsOnly?`PASS range tools:${records.length} cases;real pointer range/common controls/undo/native/XML/MIDI/PDF`:partSetupOnly?`PASS part setup:${records.length} cases;instrument/staff clef/transposition/unsupported/undo/native/XML/MIDI/PDF`:scoreViewOnly?`PASS score view:${records.length} cases;cancel/selection/history/native view reopen/XML/MIDI/PDF`:structureActionsOnly?`PASS structure actions:${records.length} cases;enablement/order/staves/undo/native/XML/MIDI/PDF`:partLabelsOnly?`PASS part labels:${records.length} cases;draft/IME/part isolation/one undo/native/XML/MIDI/PDF`:tempoEventOnly?`PASS location tempo:${records.length} cases;draft/IME/selection isolation/one undo/native/XML/MIDI/PDF`:tempoToolsOnly?`PASS tempo tools:${records.length} cases;global BPM/beat/visibility/rhythm/undo/native/XML/MIDI/PDF`:measureToolsOnly?`PASS measure tools:${records.length} cases;signatures/breaks/undo/native/XML/MIDI/PDF`:chordPropertiesOnly?`PASS chord properties:${records.length} cases;menu focus/chord members/no-op/undo/native/XML/MIDI/PDF`:spanSelectOnly?`PASS span Select history:${records.length} cases;closed undo/open list/draft/reset/native/XML/MIDI/PDF`:decorationsOnly?`PASS note decorations:${records.length} cases;Select/SMuFL/exact undo/native/XML/MIDI/PDF`:eventMarksOnly?`PASS event marks:${records.length} cases;shared properties/native keys/exact undo/native/XML/MIDI/PDF`:editorStatusOnly?`PASS editor status:${records.length} cases;actual failure/dirty/selection/undo/retry/native/XML/MIDI/PDF`:noteInputToolsOnly?`PASS note input tools:${records.length} cases;selection/next-input/native keys/undo/SMuFL/native/XML/MIDI/PDF`:selectedPropertiesOnly?`PASS selected properties:${records.length} cases;shared fields/IME simulation/pointer isolation/undo/native/XML/MIDI/PDF`:`PASS persistent system toolbar:${records.length} cases;glyphs/density/keyboard/undo/native/XML/MIDI/PDF`)
+ }catch(e){appKitIme?.end();if(win&&!win.isDestroyed()){await capture('failure');fs.writeFileSync(path.join(scene,'focus-key-trace.json'),JSON.stringify(await run(()=>window.__systemTrace??[]),null,2));fs.writeFileSync(path.join(scene,'failure-dom.html'),await run(()=>document.body.innerHTML))}fs.writeFileSync(path.join(scene||out,'failure.json'),JSON.stringify({step,error:String(e)},null,2));throw e}
  finally{if(win&&!win.isDestroyed())win.destroy();app.quit()}
 }).catch(e=>{console.error(e);app.exit(1)})

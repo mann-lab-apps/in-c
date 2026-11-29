@@ -1,4 +1,28 @@
-/* Private placement only; public Input owns field typography, states and target size. */
-.studio-inline-lyric-editor { width: 148px; box-sizing: border-box; padding: var(--dd-spacing-xs); transform-origin: top left; }
+/* Keep the shared Input's target height and use the lyric itself to size the field. */
+.studio-inline-lyric-editor {
+  width: max-content;
+  transform-origin: top left;
+  background: transparent;
+}
+
+.studio-inline-lyric-editor.ddirori .dd-input-row input {
+  field-sizing: content;
+  width: auto;
+  min-width: var(--dd-control);
+  max-width: min(10rem, var(--studio-lyric-input-room, 10rem));
+  padding: 0 var(--dd-spacing-xs);
+  text-align: center;
+}
+
+.studio-inline-lyric-editor input:focus-visible {
+  outline-offset: -2px;
+}
+
 /* VexFlow's SVG disables pointer events; this editor is an intentional input surface. */
 .notation-lyric-editor { pointer-events: auto; }
+
+.notation-lyric[data-inline-lyric-replaced],
+.notation-lyric-hit[data-inline-lyric-replaced] {
+  visibility: hidden;
+  pointer-events: none;
+}

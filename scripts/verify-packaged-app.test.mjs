@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -61,6 +61,46 @@ test('drains the smoke result when a helper retains the output descriptor after 
     console.log('PACKAGED_APP_SMOKE_OK {}')
   `, 2000)
   expect(result).toMatchObject({ code: 0, timedOut: false, smokeCompleted: true })
+})
+
+test('isolates concurrent smoke outputs and retains partial evidence before cleaning a failed run', async () => {
+  const sandbox = mkdtempSync(join(tmpdir(), 'studio-smoke-isolation-test-'))
+  const evidence = join(sandbox, 'evidence')
+  vi.stubEnv('QA_SCRATCH_DIR', sandbox)
+  vi.stubEnv('STUDIO_PACKAGE_QA_EVIDENCE', evidence)
+  const run = async (marker, exitCode) => {
+    const lines = []
+    const result = await runPackagedSmoke(process.execPath, ['-e', `
+      const { writeFileSync } = require('node:fs')
+      const { dirname, join } = require('node:path')
+      const dir = process.env.DDIRORI_PACKAGE_SMOKE_DIR
+      const profile = process.env.DDIRORI_PIANO_QA_DATA
+      if (!dir || dirname(dir) !== dirname(profile)) process.exit(8)
+      writeFileSync(join(profile, 'owned.txt'), ${JSON.stringify(marker)})
+      writeFileSync(join(dir, 'in-c-native-part-layout.pdf'), ${JSON.stringify(marker)})
+      console.log(JSON.stringify({ dir, profile }))
+      console.log('PACKAGED_APP_SMOKE_STAGE output-written')
+      if (${exitCode} === 0) console.log('PACKAGED_APP_SMOKE_OK {}')
+      process.exitCode = ${exitCode}
+    `], 10_000, line => lines.push(line))
+    expect(result.code).toBe(exitCode)
+    return { result, paths: JSON.parse(lines[0]) }
+  }
+  try {
+    const [success, failure] = await Promise.all([run('first', 0), run('second', 7)])
+    expect(success.paths.dir).not.toBe(failure.paths.dir)
+    expect(success.result.evidenceDirectory).not.toBe(failure.result.evidenceDirectory)
+    for (const [run, marker] of [[success, 'first'], [failure, 'second']]) {
+      expect(existsSync(run.paths.profile)).toBe(false)
+      expect(existsSync(run.paths.dir)).toBe(false)
+      expect(readFileSync(join(run.result.evidenceDirectory, 'artifacts', 'in-c-native-part-layout.pdf'), 'utf8')).toBe(marker)
+      expect(readFileSync(join(run.result.evidenceDirectory, 'stdout.log'), 'utf8')).toContain('output-written')
+      expect(existsSync(join(run.result.evidenceDirectory, 'profile'))).toBe(false)
+    }
+    expect(readdirSync(sandbox)).toEqual(['evidence'])
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true })
+  }
 })
 
 test('removes the profile even when the packaged executable cannot start', async () => {

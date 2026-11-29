@@ -92,6 +92,38 @@ it('retains composition focus and restores the canvas only after composition has
   expect(document.activeElement).toBe(canvas)
   expect(editor.onCommit).not.toHaveBeenCalled()
 })
+it.each(['Escape', 'Enter'] as const)('handles a single macOS %s press in the IME before the next press reaches the editor', key => {
+  const { editor, input, canvas } = setup()
+  const sendKey = (type: string, timeStamp: number, isComposing = false) => {
+    const event = new KeyboardEvent(type, { key, code: key, bubbles: true, cancelable: true, isComposing })
+    Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+    fireEvent(input, event)
+    return event
+  }
+
+  fireEvent.compositionStart(input)
+  fireEvent.input(input, { target: { value: '하' } })
+  expect(sendKey('keydown', 10, true).defaultPrevented).toBe(false)
+  fireEvent.compositionEnd(input)
+  sendKey('keyup', 10)
+  expect(sendKey('keydown', 10).defaultPrevented).toBe(true)
+  sendKey('keyup', 11)
+  expect(input.value).toBe('하')
+  expect(document.activeElement).toBe(input)
+  expect(editor.onCommit).not.toHaveBeenCalled()
+
+  sendKey('keydown', 12)
+  if (key === 'Escape') {
+    expect(input.value).toBe('기존')
+    expect(document.activeElement).toBe(canvas)
+    expect(editor.onCommit).not.toHaveBeenCalled()
+  } else {
+    expect(editor.onCommit).toHaveBeenCalledExactlyOnceWith('하', {
+      syllabic: 'single', extend: undefined, moveNext: true,
+    })
+  }
+})
+
 it('restores draft and caret and isolates an unmounted document from late native events', () => {
   const { editor, unmount } = setup({ defer: false, focus: true,
     draft: { value: '한글 초안', start: 1, end: 3, direction: 'backward' } })

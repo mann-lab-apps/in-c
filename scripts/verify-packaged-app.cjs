@@ -1,4 +1,4 @@
-const { existsSync, readdirSync, mkdtempSync, rmSync, statSync } = require('node:fs')
+const { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, mkdtempSync, rmSync, statSync } = require('node:fs')
 const { basename, dirname, join, resolve } = require('node:path')
 const { spawn, spawnSync } = require('node:child_process')
 const { createInterface } = require('node:readline')
@@ -10,10 +10,15 @@ const stagePrefix = 'PACKAGED_APP_SMOKE_STAGE '
 const successPrefix = 'PACKAGED_APP_SMOKE_OK '
 
 async function runPackagedSmoke(command, args, timeoutMs, onLine = console.log) {
-  const ownedProfile = mkdtempSync(join(tmpdir(), 'studio-package-smoke-'))
-  const environment = { ...process.env, DDIRORI_PIANO_QA_DATA: ownedProfile }
+  const runtime = mkdtempSync(join(resolve(process.env.QA_SCRATCH_DIR || tmpdir()), 'studio-package-smoke-'))
+  const profile = join(runtime, 'profile')
+  const artifacts = join(runtime, 'artifacts')
+  const environment = {
+    ...process.env, DDIRORI_PIANO_QA_DATA: profile, DDIRORI_PACKAGE_SMOKE_DIR: artifacts
+  }
   delete environment.ELECTRON_RUN_AS_NODE
   delete environment.ELECTRON_RENDERER_URL
+  let evidenceDirectory
 
   let timeout
   let outputDrain
@@ -22,13 +27,28 @@ async function runPackagedSmoke(command, args, timeoutMs, onLine = console.log) 
   let lastStage
   let smokeCompleted = false
   try {
-    const child = spawn(command, args, { env: environment, stdio: ['inherit', 'pipe', 'inherit'] })
+    mkdirSync(profile)
+    mkdirSync(artifacts)
+    if (process.env.STUDIO_PACKAGE_QA_EVIDENCE) {
+      const root = resolve(process.env.STUDIO_PACKAGE_QA_EVIDENCE)
+      mkdirSync(root, { recursive: true })
+      evidenceDirectory = mkdtempSync(join(root, 'studio-package-smoke-'))
+    }
+    const child = spawn(command, args, { env: environment, stdio: ['inherit', 'pipe', evidenceDirectory ? 'pipe' : 'inherit'] })
+    const closeOutput = () => {
+      child.stdout.destroy()
+      child.stderr?.destroy()
+    }
+    child.stderr?.on('data', chunk => {
+      appendFileSync(join(evidenceDirectory, 'stderr.log'), chunk)
+      process.stderr.write(chunk)
+    })
     const result = new Promise(resolveExit => {
       child.once('error', error => { launchError = error })
       child.once('exit', () => {
         clearTimeout(timeout)
         // Let queued output arrive without waiting indefinitely on inherited descriptors.
-        outputDrain = setTimeout(() => child.stdout.destroy(), 1000)
+        outputDrain = setTimeout(closeOutput, 1000)
       })
       child.once('close', (code, signal) => resolveExit({ code, signal }))
     })
@@ -36,20 +56,22 @@ async function runPackagedSmoke(command, args, timeoutMs, onLine = console.log) 
     stdout.on('line', line => {
       if (line.startsWith(stagePrefix)) lastStage = line.slice(stagePrefix.length)
       if (line.startsWith(successPrefix)) smokeCompleted = true
+      if (evidenceDirectory) appendFileSync(join(evidenceDirectory, 'stdout.log'), line + '\n')
       onLine(line)
     })
     timeout = setTimeout(() => {
       timedOut = true
       child.kill('SIGKILL')
       // An Electron helper can still hold the inherited output pipe after the app stops.
-      child.stdout.destroy()
+      closeOutput()
     }, timeoutMs)
     const status = await result
-    return { ...status, timedOut, launchError, lastStage, smokeCompleted }
+    if (evidenceDirectory) cpSync(artifacts, join(evidenceDirectory, 'artifacts'), { recursive: true })
+    return { ...status, timedOut, launchError, lastStage, smokeCompleted, evidenceDirectory }
   } finally {
     clearTimeout(timeout)
     clearTimeout(outputDrain)
-    rmSync(ownedProfile, { recursive: true, force: true })
+    rmSync(runtime, { recursive: true, force: true })
   }
 }
 
@@ -91,6 +113,7 @@ async function main() {
   const commandArgs = rosetta ? ['-x86_64', executable, ...args] : args
   const timeoutMs = rosetta ? 300_000 : 20_000
   const result = await runPackagedSmoke(command, commandArgs, timeoutMs)
+  if (result.evidenceDirectory) console.log(`Packaged app smoke evidence: ${result.evidenceDirectory}`)
   const lastStage = result.lastStage ?? '(none)'
 
   if (result.launchError) throw result.launchError

@@ -1,3 +1,4 @@
+import { mkdirSync, mkdtempSync } from 'node:fs'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -31,8 +32,21 @@ const getConcertPostersChannel = 'promotions:get-concert-posters'
 const productionConcertPostersApiUrl =
   'https://in-c.mannlab.app/api/concert-posters.json'
 const isSmokeTest = process.argv.includes('--smoke-test')
-// The packaged audit uses a separate profile; never read/write the user's projects/recovery.
-configureDesktopBrand(app, process.argv.includes('--piano-audit') ? process.env.DDIRORI_PIANO_QA_DATA : undefined)
+let qaProfile = process.argv.includes('--piano-audit') ? process.env.DDIRORI_PIANO_QA_DATA : undefined
+if (isSmokeTest) {
+  let smokeArtifacts = process.env.DDIRORI_PACKAGE_SMOKE_DIR
+  if (!smokeArtifacts || !qaProfile) {
+    const runtime = mkdtempSync(join(process.env.QA_SCRATCH_DIR || app.getPath('temp'), 'studio-package-smoke-'))
+    qaProfile = join(runtime, 'profile')
+    mkdirSync(qaProfile)
+    smokeArtifacts = join(runtime, 'artifacts')
+    mkdirSync(smokeArtifacts)
+    console.log(`PACKAGED_APP_SMOKE_RUNTIME ${runtime}`)
+  }
+  // Electron's macOS temp path can ignore TMPDIR, even when the launcher changes it.
+  app.setPath('temp', smokeArtifacts)
+}
+configureDesktopBrand(app, qaProfile)
 const musicXmlFiles = new MusicXmlFileSession(backupExistingMusicXmlFile)
 const nativeBackups = new NativeProjectBackupStore(() => join(app.getPath('userData'), 'native-project-backups'))
 const nativeFiles = new NativeProjectFileSession(filePath => nativeBackups.create(filePath))
