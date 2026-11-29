@@ -1,0 +1,161 @@
+const assert = require('node:assert/strict')
+const { execFileSync, spawn } = require('node:child_process')
+const { createHash } = require('node:crypto')
+const fs = require('node:fs')
+const path = require('node:path')
+const { runPackagedSmoke } = require('../../scripts/verify-packaged-app.cjs')
+
+const windows = process.platform === 'win32'
+const [commandArg, evidenceArg, workerName, mode] = process.argv.slice(2)
+const command = path.resolve(commandArg)
+const evidence = path.resolve(evidenceArg)
+const scratch = path.resolve(process.env.QA_SCRATCH_DIR)
+const runs = path.join(evidence, 'runs')
+const args = ['--smoke-test', '--piano-audit', ...(windows ? [] : ['--no-sandbox'])]
+const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+const runtimes = () => fs.readdirSync(scratch).filter(name => name.startsWith('studio-package-smoke-'))
+const mounts = () => windows ? [] : fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
+  .filter(line => line.includes(' - fuse.') && line.includes('/.mount_'))
+const log = (name, value) => fs.writeFileSync(path.join(evidence, name + '.json'), JSON.stringify(value, null, 2) + '\n')
+
+function parentOf(pid) {
+  const status = fs.readFileSync('/proc/' + pid + '/status', 'utf8')
+  return Number(status.match(/^PPid:\s+(\d+)$/m)[1])
+}
+
+function ownsProcess(pid) {
+  while (pid > 1 && pid !== process.pid) pid = parentOf(pid)
+  return pid === process.pid
+}
+
+function linuxLaunch() {
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    try {
+      const pid = Number(name)
+      const argv = fs.readFileSync('/proc/' + name + '/cmdline', 'utf8').split('\0')
+      const application = argv.find(value => value.endsWith('/in-c') && value.includes('/.mount_'))
+      if (!application || !argv.includes('--smoke-test') || argv.some(arg => arg.startsWith('--type='))) continue
+      if (!ownsProcess(pid)) continue
+      const directory = path.dirname(application)
+      const asar = path.join(directory, 'resources/app.asar')
+      const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
+        { encoding: 'utf8' }).trim().split(/\s+/, 2)
+      assert.equal(mount, 'fuse.' + path.basename(command))
+      assert.equal(target, directory)
+      return { pid, parentPid: parentOf(pid), application, mount, target, appAsarSha256: hash(asar) }
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+    }
+  }
+  throw new Error('The launched app did not run from its own FUSE mount')
+}
+
+function windowsLaunch() {
+  const launch = JSON.parse(execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-File',
+    path.join(__dirname, 'inspect-windows.ps1'), '-Worker', String(process.pid), '-Executable', command],
+  { encoding: 'utf8', timeout: 10_000 }))
+  assert.equal(launch.parentPid, process.pid)
+  assert.equal(path.normalize(launch.application).toLowerCase(), command.toLowerCase())
+  launch.appAsarSha256 = hash(path.join(path.dirname(launch.application), 'resources/app.asar'))
+  return launch
+}
+
+async function worker() {
+  const forced = mode === 'force'
+  let launch
+  let runtime
+  let interruption
+  let failure
+  const startedAt = Date.now()
+  const result = await runPackagedSmoke(command, args, 90_000, line => {
+    if (failure) return
+    try {
+      if (!launch && line.startsWith('PACKAGED_APP_SMOKE_STAGE renderer-loaded')) {
+        launch = windows ? windowsLaunch() : linuxLaunch()
+        launch.observedAt = Date.now()
+        assert.equal(launch.appAsarSha256, process.env.QA_ASAR_SHA256)
+      }
+      if (!line.startsWith('PACKAGED_APP_SMOKE_STAGE format-roundtrip ')) return
+      assert.ok(launch, 'The renderer stage must identify the actual packaged process')
+      runtime = runtimes().find(name => fs.existsSync(path.join(
+        scratch, name, 'artifacts', 'in-c-packaged-smoke-' + launch.pid + '.mxl')))
+      assert.ok(runtime, 'A written MXL must belong to the identified process')
+      const folder = path.join(scratch, runtime, 'artifacts')
+      assert.ok(fs.statSync(path.join(scratch, runtime, 'profile')).isDirectory())
+      if (forced) {
+        const partial = fs.readdirSync(folder)
+        assert.ok(process.kill(launch.pid, 'SIGKILL'))
+        interruption = { at: Date.now(), stage: line, partial }
+      }
+    } catch (error) {
+      failure = String(error)
+    }
+  })
+  const finishedAt = Date.now()
+  log(workerName, { ...result, startedAt, finishedAt, launch, runtime, interruption, failure })
+  assert.ok(!failure, failure)
+  assert.ok(launch && runtime)
+  assert.ok(!result.timedOut && !result.launchError)
+  assert.ok(!fs.existsSync(path.join(scratch, runtime)))
+  if (forced) {
+    assert.ok(interruption && !result.smokeCompleted)
+    assert.ok(windows ? result.code !== null && result.code !== 0 : result.signal === 'SIGKILL' || result.code === 137)
+    for (const name of interruption.partial) {
+      assert.ok(fs.existsSync(path.join(result.evidenceDirectory, 'artifacts', name)))
+    }
+  } else {
+    assert.equal(result.code, 0)
+    assert.equal(result.smokeCompleted, true)
+  }
+}
+
+function start(label, outcome) {
+  return new Promise((resolve, reject) => {
+    const file = fs.openSync(path.join(evidence, label + '.log'), 'w')
+    const child = spawn(process.execPath, [__filename, command, evidence, label, outcome], {
+      stdio: ['ignore', file, file],
+    })
+    fs.closeSync(file)
+    child.once('error', reject)
+    child.once('close', (code, signal) => resolve({ label, code, signal, pid: child.pid }))
+  })
+}
+
+async function group(label, checks) {
+  assert.deepEqual(runtimes(), [])
+  assert.deepEqual(mounts(), [])
+  const children = await Promise.all(checks.map(([name, outcome]) => start(name, outcome)))
+  const cleanup = { children, runtimes: runtimes(), mounts: mounts() }
+  log(label, cleanup)
+  assert.ok(children.every(child => child.code === 0), JSON.stringify(children))
+  assert.deepEqual(cleanup.runtimes, [])
+  assert.deepEqual(cleanup.mounts, [])
+  console.log('PASS ' + label)
+}
+
+async function main() {
+  if (workerName) {
+    await worker()
+    return
+  }
+  assert.ok(windows || process.platform === 'linux')
+  fs.mkdirSync(runs, { recursive: true })
+  assert.equal(path.resolve(process.env.STUDIO_PACKAGE_QA_EVIDENCE), runs)
+  await group('concurrent', [['first', 'success'], ['second', 'success']])
+  await group('interrupted', [['forced', 'force']])
+  await group('mixed', [['mixed-healthy', 'success'], ['mixed-forced', 'force']])
+  const read = name => JSON.parse(fs.readFileSync(path.join(evidence, name + '.json'), 'utf8'))
+  const first = read('first')
+  const second = read('second')
+  const healthy = read('mixed-healthy')
+  const interrupted = read('mixed-forced')
+  assert.ok(first.startedAt < second.finishedAt && second.startedAt < first.finishedAt)
+  assert.ok(healthy.launch.observedAt < interrupted.interruption.at && interrupted.interruption.at < healthy.finishedAt,
+    'The healthy app must already be running when the other app is killed')
+}
+
+main().catch(error => {
+  console.error(error)
+  process.exitCode = 1
+})
