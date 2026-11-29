@@ -23,34 +23,49 @@ function parentOf(pid) {
   return Number(status.match(/^PPid:\s+(\d+)$/m)[1])
 }
 
-function linuxLaunch() {
+function linuxLaunch(mountRoot, diagnostics) {
+  const appDir = fs.readdirSync(mountRoot)
+    .filter(name => name.startsWith('.mount_'))
+    .map(name => path.join(mountRoot, name))
+    .find(directory => fs.existsSync(path.join(directory, 'resources/app.asar')))
+  diagnostics.mountRoot = mountRoot
+  diagnostics.appDir = appDir
+  assert.ok(appDir, 'The AppImage did not expose a FUSE payload under the worker mount root')
+  const application = path.join(appDir, 'in-c')
+  const asar = path.join(appDir, 'resources/app.asar')
+  const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
+    { encoding: 'utf8' }).trim().split(/\s+/, 2)
+  assert.equal(mount, 'fuse.' + path.basename(command))
+  assert.equal(target, appDir)
+  diagnostics.runtimes = []
   for (const runtime of runtimes()) {
     const artifactFolder = path.join(scratch, runtime, 'artifacts')
-    for (const name of fs.readdirSync(artifactFolder)) {
+    if (!fs.existsSync(artifactFolder)) continue
+    const filenames = fs.readdirSync(artifactFolder)
+    const observed = { runtime, filenames, processes: [] }
+    diagnostics.runtimes.push(observed)
+    for (const name of filenames) {
       const match = name.match(/^in-c-packaged-smoke-(\d+)\.mxl$/)
       if (!match) continue
       const pid = Number(match[1])
+      const processRecord = { pid }
+      observed.processes.push(processRecord)
       try {
-        const environment = fs.readFileSync('/proc/' + pid + '/environ', 'utf8').split('\0')
-        if (!environment.includes('STUDIO_QA_SMOKE_WORKER=' + process.pid)) continue
-        assert.ok(environment.includes('DDIRORI_PACKAGE_SMOKE_DIR=' + artifactFolder))
-        const directory = environment.find(field => field.startsWith('APPDIR='))?.slice(7)
-        assert.ok(directory?.startsWith(path.join(scratch, '.mount_')))
-        const application = path.join(directory, 'in-c')
         const kernelExecutable = fs.readlinkSync('/proc/' + pid + '/exe')
-        const asar = path.join(directory, 'resources/app.asar')
-        const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
-          { encoding: 'utf8' }).trim().split(/\s+/, 2)
-        assert.equal(mount, 'fuse.' + path.basename(command))
-        assert.equal(target, directory)
+        processRecord.kernelExecutable = kernelExecutable
+        if (kernelExecutable !== application) continue
+        const environment = fs.readFileSync('/proc/' + pid + '/environ', 'utf8').split('\0')
+        processRecord.ownsArtifacts = environment.includes('DDIRORI_PACKAGE_SMOKE_DIR=' + artifactFolder)
+        assert.ok(processRecord.ownsArtifacts)
         return { pid, parentPid: parentOf(pid), application, kernelExecutable, mount, target,
           appAsarSha256: hash(asar) }
       } catch (error) {
+        processRecord.error = String(error)
         if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
       }
     }
   }
-  throw new Error('The written MXL did not identify a running app on an owned FUSE mount')
+  throw new Error('The written MXL did not identify a running app on the worker FUSE mount')
 }
 
 function windowsLaunch() {
@@ -71,7 +86,9 @@ async function worker() {
   let interruption
   let failure
   const startedAt = Date.now()
-  process.env.STUDIO_QA_SMOKE_WORKER = String(process.pid)
+  const diagnostics = {}
+  const mountRoot = windows ? undefined : fs.mkdtempSync(path.join(scratch, 'appimage-mount-'))
+  if (mountRoot) process.env.TMPDIR = mountRoot
   const result = await runPackagedSmoke(command, args, 90_000, line => {
     if (failure) return
     try {
@@ -83,7 +100,7 @@ async function worker() {
         }
       }
       if (!line.startsWith('PACKAGED_APP_SMOKE_STAGE format-roundtrip ')) return
-      if (!windows) launch = linuxLaunch()
+      if (!windows) launch = linuxLaunch(mountRoot, diagnostics)
       assert.ok(launch, 'The launch must identify the actual packaged process')
       assert.equal(launch.appAsarSha256, process.env.QA_ASAR_SHA256)
       runtime = runtimes().find(name => fs.existsSync(path.join(
@@ -101,7 +118,9 @@ async function worker() {
     }
   })
   const finishedAt = Date.now()
-  log(workerName, { ...result, startedAt, finishedAt, launch, runtime, rendererLoadedAt, interruption, failure })
+  log(workerName, { ...result, startedAt, finishedAt, launch, runtime, rendererLoadedAt, interruption, failure, diagnostics })
+  if (mountRoot) assert.deepEqual(fs.readdirSync(mountRoot), [])
+  if (mountRoot) fs.rmdirSync(mountRoot)
   assert.ok(!failure, failure)
   assert.ok(launch && runtime)
   assert.ok(!result.timedOut && !result.launchError)
