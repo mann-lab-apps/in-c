@@ -130,6 +130,7 @@ function cdpDetail(method, params, requests) {
     requests.add(requestId)
     const url = new URL(params.request.url)
     return { requestId, frameId, loaderId, type, timestamp, scheme: url.protocol,
+      ...(type === 'Document' && url.protocol === 'file:' ? { wallTime: params.wallTime } : {}),
       asset: url.protocol === 'file:' ? url.pathname.split('/').at(-1) : undefined }
   }
   if (!requests.has(requestId)) return

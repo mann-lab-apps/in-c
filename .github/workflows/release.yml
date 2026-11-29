@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -152,6 +152,12 @@ jobs:
               case "$trial" in
                 1|4) export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=800 ;;
                 2|3) export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2000 ;;
+              esac
+            elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-lifecycle-crossover ]]; then
+              export STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2000
+              case "$trial" in
+                1|4) export STUDIO_QA_PAGE_PAINT_OBSERVATION=renderer ;;
+                2|3) export STUDIO_QA_PAGE_PAINT_OBSERVATION=lifecycle ;;
               esac
             elif [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-paint-crossover ]]; then
               case "$trial" in

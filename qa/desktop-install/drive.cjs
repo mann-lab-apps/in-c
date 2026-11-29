@@ -98,6 +98,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   const measureVisibility = Boolean(cdpPairMode) && environment.STUDIO_QA_MEASURE_VISIBILITY === '1'
   const visibilityReceiver = measureVisibility ? environment.STUDIO_QA_VISIBILITY_RECEIVER : undefined
   assert(!visibilityReceiver || (cdpPairMode === 'control' && ['poll', 'notify'].includes(visibilityReceiver)))
+  const pagePaintObservation = visibilityReceiver === 'notify' ? environment.STUDIO_QA_PAGE_PAINT_OBSERVATION : undefined
+  assert(!pagePaintObservation || ['renderer', 'lifecycle'].includes(pagePaintObservation))
   const reloadTrigger = visibilityReceiver === 'notify'
     ? environment.STUDIO_QA_RELOAD_TRIGGER ?? 'visible'
     : undefined
@@ -251,7 +253,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
-      reloadDelayMs, reloadTrigger })
+      reloadDelayMs, reloadTrigger, pagePaintObservation })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -330,6 +332,19 @@ async function connect(label, profile, action, sharedDefault = false) {
       }
     })
     await call('Page.enable')
+    if (pagePaintObservation) {
+      startup.stage = 'initial document identity'
+      if (pagePaintObservation === 'lifecycle') {
+        await call('Page.setLifecycleEventsEnabled', { enabled: true })
+      }
+      const frame = await wait(async remaining => {
+        const { frameTree } = await call('Page.getFrameTree', {}, remaining)
+        return frameTree.frame.url.includes('app.asar') && frameTree.frame
+      }, 'committed Studio document', 15000)
+      assert(frame.id && frame.loaderId)
+      mark('initial-document', { frameId: frame.id, loaderId: frame.loaderId })
+      startup.stage = 'DevTools setup'
+    }
     if (cdpPairMode) {
       mark('first-page-enabled', { unixMs: Date.now() })
       if (cdpPairMode === 'after-page-enable') requestDebugger()

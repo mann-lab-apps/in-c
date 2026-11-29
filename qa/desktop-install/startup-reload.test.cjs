@@ -121,3 +121,19 @@ test('schedules after both visibility and paint receipts in either delivery orde
     })
   }
 })
+
+test('keeps the loader and clock anchors needed to attribute a paint to its document', () => {
+  const frameId = 'main-frame'
+  const request = cdpDetail('Network.requestWillBeSent', {
+    requestId: 'navigation', type: 'Document', frameId, loaderId: 'reloaded',
+    timestamp: 20, wallTime: 1800000020, request: { url: 'file:///example/profile/index.html' },
+  }, new Set())
+  assert.equal(request.wallTime - request.timestamp, 1800000000)
+  assert.equal(request.asset, 'index.html')
+  const paint = cdpDetail('Page.lifecycleEvent', {
+    frameId, loaderId: 'initial', name: 'firstContentfulPaint', timestamp: 19,
+  }, new Set())
+  assert.equal(paint.frameId, request.frameId)
+  assert.notEqual(paint.loaderId, request.loaderId)
+  assert.equal(paint.timestamp, 19)
+})
