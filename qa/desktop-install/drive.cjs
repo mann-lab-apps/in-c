@@ -289,7 +289,7 @@ async function connect(label, profile, action, sharedDefault = false) {
           throw Error('Rosetta LLDB exited before it was ready')
         }
         return fs.existsSync(environment.STUDIO_QA_DEBUG_READY)
-      }, 'Rosetta LLDB ready', 75000)
+      }, 'Rosetta LLDB ready', environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
       mark('renderer-debugger-ready')
     }
     Object.assign(startup, { stage: 'offline reload', startScreenMs })
@@ -305,7 +305,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         while (elapsed() < deadline) await pause(Math.ceil(deadline - elapsed()))
         mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs })
       }
-      mark('offline-reload-request')
+      mark('offline-reload-request', { unixMs: Date.now() })
       await call('Page.reload', { ignoreCache: true })
       mark('offline-reload-acknowledged')
       startup.stage = 'offline image decode and visibility'

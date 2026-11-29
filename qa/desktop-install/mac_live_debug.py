@@ -34,7 +34,7 @@ def prepare(root, work, app, cache):
     return symbols, uuid
 
 
-def observe(trace, ready, root, stop):
+def observe(trace, ready, root, stop, direct=False):
     deadline = time.monotonic() + 160
     request = ready.with_suffix('.request')
     while time.monotonic() < deadline and not stop.is_set():
@@ -51,13 +51,19 @@ def observe(trace, ready, root, stop):
                     output = root / 'renderer-lldb.json'
                     command = shlex.join(['studio-snapshot', str(item['pid']), str(output)])
                     with (root / 'renderer-lldb.log').open('w') as log:
-                        completed = subprocess.run(['/usr/bin/xcrun', 'lldb', '--batch', '--no-lldbinit',
-                                        '-O', 'settings set target.preload-symbols false', '-p', str(item['pid']),
-                                        '-o', 'command script import ' + shlex.quote(str(plugin)),
-                                        '-o', 'process handle SIGTRAP -s true -n true -p true',
-                                        '-o', 'script from pathlib import Path; Path(' + repr(str(ready)) + ').touch()',
-                                        '-o', 'continue', '-k', command, '-o', command],
-                                       stdout=log, stderr=subprocess.STDOUT, timeout=195)
+                        args = ['/usr/bin/xcrun', 'lldb', '--batch', '--no-lldbinit',
+                                '-O', 'settings set target.preload-symbols false']
+                        load_command = 'command script import ' + shlex.quote(str(plugin))
+                        if direct:
+                            watch = shlex.join(['studio-observe', str(item['pid']), str(ready), str(output)])
+                            args += ['-o', load_command, '-o', watch]
+                        else:
+                            args += ['-p', str(item['pid']), '-o', load_command,
+                                     '-o', 'process handle SIGTRAP -s true -n true -p true',
+                                     '-o', 'script from pathlib import Path; Path(' + repr(str(ready)) + ').touch()',
+                                     '-o', 'continue', '-k', command, '-o', command]
+                        completed = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT,
+                                                   timeout=235 if direct else 195)
                     if not ready.exists():
                         ready.with_suffix('.failed').write_text(str(completed.returncode))
                     return
