@@ -2,7 +2,8 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
 const { cdpDetail, parseAppProcesses, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage } = require('./startup-reload.cjs')
+  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage, previouslyVisibleStartImage } =
+  require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
@@ -216,4 +217,32 @@ test('distinguishes replaced image elements, source revisions and stale decode r
   assert.equal(ready.lifecycle.settledAtMs, 3)
   assert.equal(ready.lifecycle.attemptId, 2)
   assert.equal(JSON.stringify(ready).includes('BBB'), false)
+})
+
+test('accepts captured image evidence when the same document shows the expected recent file', async () => {
+  const recentFileName = 'offline-volta.chromatics'
+  let image = {
+    complete: true, naturalWidth: 150, naturalHeight: 150, checkVisibility: () => true, decode: async () => {},
+  }
+  let buttons = []
+  const clock = { timeOrigin: 1000, now: () => 1 }
+  const observe = runInNewContext('(' + checkOfflineStartImage.toString() + ')', {
+    document: { querySelector: () => image, querySelectorAll: () => buttons },
+    performance: clock,
+  })
+  const settings = { observeElement: true, observeLifecycle: true, recentFileName }
+  assert.equal(observe(settings).state, 'decoding')
+  await Promise.resolve()
+  const ready = observe(settings)
+  assert.equal(ready.state, 'ready')
+  image = null
+  buttons = [{ textContent: 'other.chromatics', checkVisibility: () => true }]
+  assert.equal(previouslyVisibleStartImage(ready, observe(settings), true), undefined)
+  buttons[0].textContent = recentFileName
+  const hydrated = observe(settings)
+  assert.equal(hydrated.element.present, false)
+  assert.equal(previouslyVisibleStartImage(ready, hydrated, false), undefined)
+  assert.equal(previouslyVisibleStartImage(ready, hydrated, true), ready.image)
+  clock.timeOrigin = 2000
+  assert.equal(previouslyVisibleStartImage(ready, observe(settings), true), undefined)
 })

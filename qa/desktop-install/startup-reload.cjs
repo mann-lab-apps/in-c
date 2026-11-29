@@ -111,10 +111,14 @@ function paintReloadAnchor(visibilityReceiptMs, paintReceiptMs, driverNowMs) {
     observationLagMs: driverNowMs - Math.max(visibilityReceiptMs, paintReceiptMs) }
 }
 
-function checkOfflineStartImage({ requireReload, observeElement, observeLifecycle }) {
+function checkOfflineStartImage({ requireReload, observeElement, observeLifecycle, recentFileName }) {
   const lifecycle = observeLifecycle ? { documentTimeOrigin: performance.timeOrigin } : undefined
   if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending', lifecycle }
   const image = document.querySelector('.start-screen img.dd-bach')
+  if (lifecycle && recentFileName) {
+    lifecycle.recentFileVisible = [...document.querySelectorAll('.start-screen .recent-files__list button')]
+      .some(button => button.textContent.trim() === recentFileName && button.checkVisibility())
+  }
   const history = observeLifecycle ? (globalThis.__studioQaImageLifecycle ??= {
     elements: new WeakMap(), elementCount: 0, attemptCount: 0
   }) : undefined
@@ -158,6 +162,12 @@ function checkOfflineStartImage({ requireReload, observeElement, observeLifecycl
     return { state: 'decoded-hidden', element, lifecycle }
   }
   return { state: 'ready', element, lifecycle, image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
+}
+
+function previouslyVisibleStartImage(ready, current, captureOk) {
+  if (captureOk && ready?.state === 'ready' && current.element?.present === false &&
+      current.lifecycle?.recentFileVisible &&
+      current.lifecycle.documentTimeOrigin === ready.lifecycle?.documentTimeOrigin) return ready.image
 }
 
 function cdpDetail(method, params, requests) {
@@ -288,4 +298,4 @@ function createReloadTrace(file, rootPid, elapsed, architectureProbe) {
 }
 
 module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage }
+  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage, previouslyVisibleStartImage }

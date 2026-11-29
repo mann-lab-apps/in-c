@@ -7,7 +7,7 @@ const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
 const { createReloadTrace, observeStartScreen, readVisibilityNotification, startScreenReloadAnchor,
-  paintReloadAnchor, checkOfflineStartImage } = require('./startup-reload.cjs')
+  paintReloadAnchor, checkOfflineStartImage, previouslyVisibleStartImage } = require('./startup-reload.cjs')
 
 const [mode, executableArg, workArg, expectedAsar] = process.argv.slice(2)
 assert(['fresh', 'prepare', 'recover', 'distribution', 'portable-default', 'previous-read', 'startup'].includes(mode))
@@ -21,6 +21,7 @@ const fixture = {
   v2: path.join(__dirname, 'alpha43-common-v2.chromatics'),
   v3: path.join(__dirname, '../windows-save-boundaries/fixtures/repeat-independent-v3.chromatics')
 }
+const offlineFixtureName = 'offline-volta.chromatics'
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'))
 const pitch = score => score.parts[0].staves[0].measures[0].voices[0].events[0].pitch
@@ -517,6 +518,8 @@ async function connect(label, profile, action, sharedDefault = false) {
       startup.stage = 'offline image decode and visibility'
       const recordedStates = new Set()
       let captureSettled = false
+      let captureOk = false
+      let readyBeforeCapture
       let lastImageSample
       let lastImageKey
       let firstPostCaptureSample = true
@@ -529,6 +532,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         return paint
       }).then(outcome => {
         captureSettled = true
+        captureOk = outcome.ok
         if (imageLifecycle) mark('image-capture-settled', { ok: outcome.ok })
         if (imageLifecycle && holdDecodeConfirmation) {
           mark('image-decode-confirmation-released', { lastImageSample })
@@ -542,7 +546,7 @@ async function connect(label, profile, action, sharedDefault = false) {
             const captureSettledAtRequest = captureSettled
             const observed = await evaluate(checkOfflineStartImage,
               { requireReload: offlineTrial !== 'cold', observeElement: Boolean(imageCaptureMode),
-                observeLifecycle: imageLifecycle }, remaining)
+                observeLifecycle: imageLifecycle, recentFileName: imageLifecycle ? offlineFixtureName : undefined }, remaining)
             if (imageLifecycle) {
               lastImageSample = { requestedAtMs, captureSettledAtRequest, observed }
               const key = JSON.stringify(observed)
@@ -562,7 +566,19 @@ async function connect(label, profile, action, sharedDefault = false) {
               mark('offline-image-' + observed.state, { element: observed.element })
             }
             if (observed.error) throw Error('Offline start-screen image decode failed: ' + observed.error)
-            if (holdDecodeConfirmation && !(imageLifecycle ? captureSettledAtRequest : captureSettled)) return null
+            if (holdDecodeConfirmation && !(imageLifecycle ? captureSettledAtRequest : captureSettled)) {
+              if (imageLifecycle && !captureSettled && observed.image) readyBeforeCapture = observed
+              return null
+            }
+            if (imageLifecycle && holdDecodeConfirmation && !observed.image) {
+              const earlierImage = previouslyVisibleStartImage(readyBeforeCapture, observed, captureOk)
+              if (earlierImage) {
+                mark('offline-image-confirmed-before-recent-file', {
+                  before: readyBeforeCapture.lifecycle, current: observed.lifecycle,
+                })
+                return earlierImage
+              }
+            }
             return observed.image
           } catch (error) {
             if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
@@ -778,7 +794,7 @@ async function main() {
   if (mode === 'startup') {
     const profile = path.join(work, 'profile-startup')
     const offlineTrial = process.env.STUDIO_QA_OFFLINE_TRIAL
-    const fileName = 'offline-volta.chromatics'
+    const fileName = offlineFixtureName
     const source = path.join(files, fileName)
     if (offlineTrial) {
       fs.mkdirSync(profile)
