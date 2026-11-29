@@ -43,6 +43,7 @@ jobs:
           mkdir "$proof"
           git rev-parse HEAD > "$proof/qa-sha.txt"
           printf '%s\n' "$PRODUCT_SHA" > "$proof/product-sha.txt"
+          git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
           git diff --exit-code "$PRODUCT_SHA" -- src scripts package.json package-lock.json
           {
             uname -msr
@@ -97,6 +98,8 @@ jobs:
           $proof = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-windows-proof')).FullName
           git rev-parse HEAD | Set-Content (Join-Path $proof 'qa-sha.txt')
           $env:PRODUCT_SHA | Set-Content (Join-Path $proof 'product-sha.txt')
+          git fetch --no-tags --depth=1 origin $env:PRODUCT_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git diff --exit-code $env:PRODUCT_SHA -- src scripts package.json package-lock.json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & qa/packaged-smoke-platforms/ime-environment.ps1 -Evidence $proof
