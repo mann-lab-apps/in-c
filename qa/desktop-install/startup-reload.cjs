@@ -209,8 +209,8 @@ function createReloadTrace(file, rootPid, elapsed, architectureProbe) {
       timer = setInterval(() => { void sample('interval') }, 3000)
       timer.unref()
     },
-    wire(direction, id, method, ok, ignoreCache) {
-      if (active) note('wire', { direction, id, method, ok, ignoreCache })
+    wire(direction, id, method, ok, details) {
+      if (active) note('wire', { direction, id, method, ok, ...details })
     },
     closed(code) {
       if (active) note('socket-closed', { code })

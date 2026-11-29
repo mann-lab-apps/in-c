@@ -91,6 +91,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
+  const cdpOfflineMode = offlineTrial === 'reload' ? environment.STUDIO_QA_CDP_OFFLINE_MODE : undefined
+  assert(!cdpOfflineMode || ['enabled', 'disabled'].includes(cdpOfflineMode))
   const reloadCacheMode = offlineTrial === 'reload' ? environment.STUDIO_QA_RELOAD_CACHE_MODE : undefined
   assert(!reloadCacheMode || ['bypass', 'normal'].includes(reloadCacheMode))
   const saveObservation = offlineTrial === 'cold' ? environment.STUDIO_QA_NATIVE_SAVE_OBSERVATION : undefined
@@ -216,7 +218,9 @@ async function connect(label, profile, action, sharedDefault = false) {
       if (message.error) reject(Error(JSON.stringify(message.error)))
       else resolve(message.result)
     })
-    reloadTrace?.wire('send', token, method, undefined, method === 'Page.reload' ? params.ignoreCache : undefined)
+    const traceParams = method === 'Page.reload' ? { ignoreCache: params.ignoreCache }
+      : method === 'Network.emulateNetworkConditionsByRule' ? { offline: params.offline } : undefined
+    reloadTrace?.wire('send', token, method, undefined, traceParams)
     socket.send(JSON.stringify({ id: token, method, params }))
   })
   const evaluate = async (fn, value, timeoutMs, holdSaveUiReply) => {
@@ -407,10 +411,14 @@ async function connect(label, profile, action, sharedDefault = false) {
       assert.equal(httpProof.status, 502)
       assert.equal(httpsProof.success, false)
     }
-    await call('Network.emulateNetworkConditionsByRule', {
-      offline: true,
-      matchedNetworkConditions: [{ urlPattern: '', latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
-    })
+    const emulateOffline = cdpOfflineMode !== 'disabled'
+    if (emulateOffline) {
+      await call('Network.emulateNetworkConditionsByRule', {
+        offline: true,
+        matchedNetworkConditions: [{ urlPattern: '', latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
+      })
+    }
+    if (cdpOfflineMode) mark('cdp-offline-mode', { enabled: emulateOffline })
     if (reloadTrace && traceEarly) await beginReloadTrace()
     if (visibilityReceiver) {
       startup.stage = 'prepare visibility notification and offline reload'

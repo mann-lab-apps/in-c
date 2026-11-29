@@ -209,6 +209,9 @@ def verify_mac(mount):
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
     signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
     offline_trial = env.get('STUDIO_QA_OFFLINE_TRIAL')
+    cdp_offline_mode = env.get('STUDIO_QA_CDP_OFFLINE_MODE')
+    if cdp_offline_mode:
+        assert offline_trial == 'reload' and cdp_offline_mode in ('enabled', 'disabled')
     reload_cache_mode = env.get('STUDIO_QA_RELOAD_CACHE_MODE')
     if reload_cache_mode:
         assert offline_trial == 'reload' and reload_cache_mode in ('bypass', 'normal')
