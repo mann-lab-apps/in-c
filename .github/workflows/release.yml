@@ -13,7 +13,7 @@ on:
         required: true
         default: both
         type: choice
-        options: [both, linux, windows]
+        options: [both, linux, windows, ime]
 
 permissions:
   contents: read
@@ -23,7 +23,7 @@ env:
 
 jobs:
   native-linux:
-    if: github.ref == 'refs/heads/qa/studio-packaged-smoke-platforms' && inputs.tag == 'preflight' && inputs.platform != 'windows'
+    if: github.ref == 'refs/heads/qa/studio-packaged-smoke-platforms' && inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'linux')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: warn
 
   installed-windows:
-    if: github.ref == 'refs/heads/qa/studio-packaged-smoke-platforms' && inputs.tag == 'preflight' && inputs.platform != 'linux'
+    if: github.ref == 'refs/heads/qa/studio-packaged-smoke-platforms' && inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'windows')
     runs-on: windows-latest
     timeout-minutes: 35
     steps:
@@ -122,4 +122,27 @@ jobs:
         with:
           name: studio-windows-install-proof
           path: ${{ runner.temp }}/studio-windows-proof/
+          if-no-files-found: warn
+
+  korean-ime-readiness:
+    if: github.ref == 'refs/heads/qa/studio-packaged-smoke-platforms' && inputs.tag == 'preflight' && inputs.platform == 'ime'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Microsoft Korean input support in the disposable runner
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          $proof = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-windows-ime-proof')).FullName
+          git rev-parse HEAD | Set-Content (Join-Path $proof 'qa-sha.txt')
+          & qa/packaged-smoke-platforms/provision-korean-ime.ps1 -Evidence $proof
+      - name: Retain Korean capability and session evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-windows-ime-proof
+          path: ${{ runner.temp }}/studio-windows-ime-proof/
           if-no-files-found: warn
