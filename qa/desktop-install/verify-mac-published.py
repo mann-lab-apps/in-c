@@ -209,6 +209,9 @@ def verify_mac(mount):
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
     signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
     offline_trial = env.get('STUDIO_QA_OFFLINE_TRIAL')
+    reload_cache_mode = env.get('STUDIO_QA_RELOAD_CACHE_MODE')
+    if reload_cache_mode:
+        assert offline_trial == 'reload' and reload_cache_mode in ('bypass', 'normal')
     save_observation = env.get('STUDIO_QA_NATIVE_SAVE_OBSERVATION')
     if save_observation:
         assert offline_trial == 'cold' and save_observation in ('normal', 'hold-first-reply')

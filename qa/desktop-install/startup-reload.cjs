@@ -134,8 +134,10 @@ function cdpDetail(method, params, requests) {
       asset: url.protocol === 'file:' ? url.pathname.split('/').at(-1) : undefined }
   }
   if (!requests.has(requestId)) return
+  if (method === 'Network.requestServedFromCache') return { requestId }
   if (method === 'Network.responseReceived') {
-    return { requestId, timestamp, status: params.response.status, mimeType: params.response.mimeType }
+    const { status, mimeType, fromDiskCache, fromPrefetchCache, fromServiceWorker } = params.response
+    return { requestId, timestamp, status, mimeType, fromDiskCache, fromPrefetchCache, fromServiceWorker }
   }
   if (method === 'Network.loadingFailed' || method === 'Network.loadingFinished') {
     requests.delete(requestId)
@@ -207,8 +209,8 @@ function createReloadTrace(file, rootPid, elapsed, architectureProbe) {
       timer = setInterval(() => { void sample('interval') }, 3000)
       timer.unref()
     },
-    wire(direction, id, method, ok) {
-      if (active) note('wire', { direction, id, method, ok })
+    wire(direction, id, method, ok, ignoreCache) {
+      if (active) note('wire', { direction, id, method, ok, ignoreCache })
     },
     closed(code) {
       if (active) note('socket-closed', { code })

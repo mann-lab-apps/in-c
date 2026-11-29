@@ -91,6 +91,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
+  const reloadCacheMode = offlineTrial === 'reload' ? environment.STUDIO_QA_RELOAD_CACHE_MODE : undefined
+  assert(!reloadCacheMode || ['bypass', 'normal'].includes(reloadCacheMode))
   const saveObservation = offlineTrial === 'cold' ? environment.STUDIO_QA_NATIVE_SAVE_OBSERVATION : undefined
   assert(!saveObservation || ['normal', 'hold-first-reply'].includes(saveObservation))
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
@@ -214,7 +216,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       if (message.error) reject(Error(JSON.stringify(message.error)))
       else resolve(message.result)
     })
-    reloadTrace?.wire('send', token, method)
+    reloadTrace?.wire('send', token, method, undefined, method === 'Page.reload' ? params.ignoreCache : undefined)
     socket.send(JSON.stringify({ id: token, method, params }))
   })
   const evaluate = async (fn, value, timeoutMs, holdSaveUiReply) => {
@@ -480,7 +482,7 @@ async function connect(label, profile, action, sharedDefault = false) {
             ...(measureVisibility ? { anchor: anchor.source, observationLagMs: anchor.observationLagMs } : {}) })
         }
         mark('offline-reload-request', { unixMs: Date.now() })
-        await call('Page.reload', { ignoreCache: true })
+        await call('Page.reload', { ignoreCache: reloadCacheMode !== 'normal' })
         mark('offline-reload-acknowledged')
       }
       startup.stage = 'offline image decode and visibility'

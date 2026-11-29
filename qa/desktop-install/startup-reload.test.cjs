@@ -30,6 +30,14 @@ test('correlates a tracked resource without retaining query strings or full path
   assert.equal(row.loaderId, 'reload')
   assert.equal(JSON.stringify(row).includes('/example/'), false)
   assert.equal(JSON.stringify(row).includes('token'), false)
+  assert.equal(cdpDetail('Network.requestServedFromCache', { requestId: 'other' }, requests), undefined)
+  assert.deepEqual(cdpDetail('Network.requestServedFromCache', { requestId: '1' }, requests), { requestId: '1' })
+  const response = cdpDetail('Network.responseReceived', {
+    requestId: '1', response: { url: '/example/start.png', status: 200, fromDiskCache: true,
+      fromPrefetchCache: false, fromServiceWorker: false }
+  }, requests)
+  assert.deepEqual([response.fromDiskCache, response.fromPrefetchCache, response.fromServiceWorker], [true, false, false])
+  assert.equal(Object.hasOwn(response, 'url'), false)
   assert.deepEqual(cdpDetail('Network.loadingFailed', { requestId: '1', errorText: 'net::ERR_FAILED' }, requests),
     { requestId: '1', timestamp: undefined, bytes: undefined, error: 'net::ERR_FAILED' })
   assert.equal(cdpDetail('Network.loadingFinished', { requestId: '1' }, requests), undefined)
