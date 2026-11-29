@@ -3,6 +3,7 @@ const { execFileSync, spawn } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
 const { runPackagedSmoke } = require('../../scripts/verify-packaged-app.cjs')
 
 const windows = process.platform === 'win32'
@@ -117,9 +118,19 @@ async function worker() {
     }
   })
   const finishedAt = Date.now()
+  if (mountRoot) {
+    // The AppImage runtime can finish releasing its FUSE directory after Electron exits.
+    const deadline = performance.now() + 5_000
+    let entries = fs.readdirSync(mountRoot)
+    while (entries.length && performance.now() < deadline) {
+      await delay(50)
+      entries = fs.readdirSync(mountRoot)
+    }
+    diagnostics.mountCleanup = { elapsedMs: Date.now() - finishedAt, remainingEntries: entries }
+    if (!entries.length) fs.rmdirSync(mountRoot)
+  }
   log(workerName, { ...result, startedAt, finishedAt, launch, runtime, rendererLoadedAt, interruption, failure, diagnostics })
-  if (mountRoot) assert.deepEqual(fs.readdirSync(mountRoot), [])
-  if (mountRoot) fs.rmdirSync(mountRoot)
+  if (mountRoot) assert.deepEqual(diagnostics.mountCleanup.remainingEntries, [])
   assert.ok(!failure, failure)
   assert.ok(launch && runtime)
   assert.ok(!result.timedOut && !result.launchError)
