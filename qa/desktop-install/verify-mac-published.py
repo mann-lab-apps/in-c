@@ -20,6 +20,7 @@ import unicodedata
 from mac_dump import prepare as prepare_diagnostic, stack_evidence
 from mac_live_debug import observe as observe_lldb, prepare as prepare_lldb, symbolize as symbolize_lldb
 from mac_live_debug import prepare_copy as prepare_resigned_copy
+from mac_live_debug import read_entitlements
 from mac_renderer_exit import collect_exit, report_files
 from mac_smoke import run_smoke
 
@@ -212,7 +213,7 @@ def verify_mac(mount):
         assert env.get('STUDIO_QA_LIVE_DEBUG') != '1' and env.get('STUDIO_QA_LOCAL_DUMPS') != '1'
         if signing_comparison:
             assert startup_probe == 'rosetta' and not architecture_crossover
-            assert signing_comparison in ('published', 'ad-hoc')
+            assert signing_comparison in ('published', 'ad-hoc', 'ad-hoc-original-entitlements')
     elif cdp_pair_mode:
         assert cdp_pair_mode in ('control', 'after-page-enable')
         assert startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1'
@@ -240,15 +241,24 @@ def verify_mac(mount):
                 identity[name] = disk_hash(file)
                 assert identity[name] == disk_hash(app / file.relative_to(copied))
             if signing_comparison:
-                if signing_comparison == 'ad-hoc':
-                    prepare_resigned_copy(copied, mount.parent)
+                renderer_debug = signing_comparison == 'ad-hoc'
+                if signing_comparison != 'published':
+                    prepare_resigned_copy(copied, mount.parent, renderer_debug=renderer_debug)
                 run('mac-runtime-codesign', ['codesign', '--verify', '--deep', '--strict', '--verbose=2', copied])
-                expected_signature = ('Signature=adhoc' if signing_comparison == 'ad-hoc'
-                                      else 'Authority=Developer ID Application:')
+                expected_signature = ('Authority=Developer ID Application:' if signing_comparison == 'published'
+                                      else 'Signature=adhoc')
                 for name, bundle in (('app', copied), ('renderer', renderer)):
                     signature = run(f'mac-runtime-{name}-identity',
                                     ['codesign', '-dv', '--architecture', 'x86_64', '--verbose=4', bundle])
                     assert expected_signature in signature
+                    original = read_entitlements(app / bundle.relative_to(copied), 'x86_64')
+                    runtime = read_entitlements(bundle, 'x86_64')
+                    expected = dict(original)
+                    if name == 'renderer' and renderer_debug:
+                        expected['com.apple.security.get-task-allow'] = True
+                    for state, entitlements in (('original', original), ('runtime', runtime)):
+                        (root / f'mac-{state}-{name}-entitlements.plist').write_bytes(plistlib.dumps(entitlements))
+                    assert runtime == expected, f'x86_64 {name} entitlements differ from the expected signing mode'
                 assert disk_hash(copied / asar) == asar_digest
                 assert disk_hash(framework) == identity['frameworkSha256']
                 identity['runtimeSigningMode'] = signing_comparison

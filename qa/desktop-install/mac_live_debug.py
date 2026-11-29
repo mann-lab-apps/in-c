@@ -9,10 +9,15 @@ import time
 from mac_dump import framework_uuid, prepare_symbols
 
 
-def resign(bundle, work, allow_debug):
-    info = subprocess.check_output(['/usr/bin/codesign', '-d', '--entitlements', ':-', bundle],
+def read_entitlements(bundle, architecture=None):
+    select = ['--architecture', architecture] if architecture else []
+    info = subprocess.check_output(['/usr/bin/codesign', '-d', *select, '--entitlements', ':-', bundle],
                                    stderr=subprocess.DEVNULL, timeout=20)
-    entitlements = plistlib.loads(info) if info else {}
+    return plistlib.loads(info) if info else {}
+
+
+def resign(bundle, work, allow_debug):
+    entitlements = read_entitlements(bundle)
     if allow_debug:
         entitlements['com.apple.security.get-task-allow'] = True
     policy = work / ('helper-debug.plist' if allow_debug else 'app-debug.plist')
@@ -28,10 +33,10 @@ def code_hash(bundle):
     return line.removeprefix('CDHash=')
 
 
-def prepare_copy(app, work):
+def prepare_copy(app, work, *, renderer_debug=True):
     uuid = framework_uuid(app)
     helper, = app.rglob('*Helper (Renderer).app')
-    resign(helper, work, True)
+    resign(helper, work, renderer_debug)
     resign(app, work, False)
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=60)
     assert framework_uuid(app) == uuid
