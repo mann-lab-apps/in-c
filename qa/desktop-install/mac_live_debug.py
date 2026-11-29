@@ -42,6 +42,25 @@ def prepare(root, work, app, cache):
     return symbols, uuid
 
 
+def run_observer(args, log, timing, renderer_pid, timeout):
+    def mark(phase, **details):
+        with timing.open('a') as stream:
+            stream.write(json.dumps({'phase': phase, 'unixMs': time.time_ns() // 1000000,
+                                     'rendererPid': renderer_pid, **details}) + '\n')
+
+    mark('spawn-requested')
+    with subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT) as child:
+        try:
+            mark('spawned', processPid=child.pid)
+            status = child.wait(timeout=timeout)
+        except BaseException:
+            child.kill()
+            child.wait()
+            raise
+    mark('finished', exitCode=status)
+    return status
+
+
 def observe(trace, ready, root, stop, direct=False, startup_wait=False, after_page_enable=False):
     deadline = time.monotonic() + 160
     request = ready.with_suffix('.request')
@@ -80,10 +99,10 @@ def observe(trace, ready, root, stop, direct=False, startup_wait=False, after_pa
                                      '-o', 'process handle SIGTRAP -s true -n true -p true',
                                      '-o', 'script from pathlib import Path; Path(' + repr(str(ready)) + ').touch()',
                                      '-o', 'continue', '-k', command, '-o', command]
-                        completed = subprocess.run(args, stdout=log, stderr=subprocess.STDOUT,
-                                                   timeout=235 if direct else 195)
+                        status = run_observer(args, log, root / 'renderer-lldb-launch.jsonl',
+                                              item['pid'], timeout=235 if direct else 195)
                     if not ready.exists():
-                        ready.with_suffix('.failed').write_text(str(completed.returncode))
+                        ready.with_suffix('.failed').write_text(str(status))
                     return
         stop.wait(0.25)
 

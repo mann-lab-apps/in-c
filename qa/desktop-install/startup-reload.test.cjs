@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { cdpDetail, parseAppProcesses } = require('./startup-reload.cjs')
+const { runInNewContext } = require('node:vm')
+const { cdpDetail, parseAppProcesses, observeStartScreen, startScreenReloadAnchor } = require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
@@ -31,4 +32,50 @@ test('correlates a tracked resource without retaining query strings or full path
   assert.deepEqual(cdpDetail('Network.loadingFailed', { requestId: '1', errorText: 'net::ERR_FAILED' }, requests),
     { requestId: '1', timestamp: undefined, bytes: undefined, error: 'net::ERR_FAILED' })
   assert.equal(cdpDetail('Network.loadingFinished', { requestId: '1' }, requests), undefined)
+})
+
+test('uses the first visible renderer frame once and preserves time already spent receiving it', () => {
+  let element, notify, now = 10
+  let visible = false
+  let disconnected = false
+  const frames = []
+  const observation = runInNewContext('(' + observeStartScreen.toString() + ')()', {
+    document: { querySelector: () => element },
+    performance: { timeOrigin: 1000, now: () => now },
+    MutationObserver: class {
+      constructor(callback) { notify = callback }
+      observe() {}
+      disconnect() { disconnected = true }
+    },
+    requestAnimationFrame: callback => frames.push(callback),
+  })
+  assert.equal(frames.length, 0)
+  element = { checkVisibility: () => visible }
+  notify()
+  notify()
+  assert.equal(frames.length, 1)
+  frames.shift()()
+  assert.equal(observation.visibleInFrameAtUnixMs, undefined)
+  visible = true
+  now = 50
+  frames.shift()()
+  assert.equal(disconnected, true)
+  assert.equal(frames.length, 0)
+  assert.deepEqual(startScreenReloadAnchor(observation, 1100),
+    { source: 'renderer-frame', observationLagMs: 50 })
+})
+
+test('falls back to driver timing for a preexisting or invalid visibility sample', () => {
+  const preexisting = runInNewContext('(' + observeStartScreen.toString() + ')()', {
+    document: { querySelector: () => ({ checkVisibility: () => true }) },
+    performance: { timeOrigin: 1000, now: () => 10 },
+  })
+  assert.equal(preexisting.visibleOnInstall, true)
+  for (const observation of [
+    preexisting,
+    { installedAtUnixMs: 1010, visibleInFrameAtUnixMs: 1009 },
+    { installedAtUnixMs: 1010, visibleInFrameAtUnixMs: 1101 },
+  ]) {
+    assert.deepEqual(startScreenReloadAnchor(observation, 1100), { source: 'driver', observationLagMs: 0 })
+  }
 })

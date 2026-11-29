@@ -30,6 +30,43 @@ function parseAppProcesses(table, root) {
   return candidates.filter(row => app.has(row.pid))
 }
 
+// Also runs inside the isolated renderer through Runtime.evaluate.
+function observeStartScreen() {
+  const unixNow = () => performance.timeOrigin + performance.now()
+  const screen = () => document.querySelector('.start-actions')
+  const observation = { installedAtUnixMs: unixNow(), visibleOnInstall: screen()?.checkVisibility() === true }
+  globalThis.__studioQaStartScreenVisibility = observation
+  if (observation.visibleOnInstall) return observation
+
+  let pending = false
+  const schedule = () => {
+    if (pending || !screen()) return
+    pending = true
+    requestAnimationFrame(() => {
+      pending = false
+      if (screen()?.checkVisibility()) {
+        observation.visibleInFrameAtUnixMs = unixNow()
+        observer.disconnect()
+      } else {
+        schedule()
+      }
+    })
+  }
+  const observer = new MutationObserver(schedule)
+  observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden'] })
+  schedule()
+  return observation
+}
+
+function startScreenReloadAnchor(observation, receivedAtUnixMs) {
+  const frame = observation?.visibleInFrameAtUnixMs
+  if (!observation || observation.visibleOnInstall || !Number.isFinite(frame) || frame > receivedAtUnixMs ||
+      frame < observation.installedAtUnixMs) {
+    return { source: 'driver', observationLagMs: 0 }
+  }
+  return { source: 'renderer-frame', observationLagMs: receivedAtUnixMs - frame }
+}
+
 function cdpDetail(method, params, requests) {
   if (method === 'Page.frameNavigated') {
     const { id, parentId, loaderId } = params.frame
@@ -147,4 +184,4 @@ function createReloadTrace(file, rootPid, elapsed) {
   }
 }
 
-module.exports = { cdpDetail, parseAppProcesses, createReloadTrace }
+module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, startScreenReloadAnchor }

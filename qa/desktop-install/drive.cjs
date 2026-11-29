@@ -5,7 +5,7 @@ const net = require('node:net')
 const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
-const { createReloadTrace } = require('./startup-reload.cjs')
+const { createReloadTrace, observeStartScreen, startScreenReloadAnchor } = require('./startup-reload.cjs')
 
 const [mode, executableArg, workArg, expectedAsar] = process.argv.slice(2)
 assert(['fresh', 'prepare', 'recover', 'distribution', 'portable-default', 'previous-read', 'startup'].includes(mode))
@@ -94,6 +94,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const startupGate = forceRosetta && environment.STUDIO_QA_LLDB_STARTUP_GATE === '1'
   const firstSampleDebugger = forceRosetta && environment.STUDIO_QA_LLDB_FIRST_SAMPLE === '1'
   const cdpPairMode = forceRosetta ? environment.STUDIO_QA_LLDB_CDP_PAIR : undefined
+  const measureVisibility = Boolean(cdpPairMode) && environment.STUDIO_QA_MEASURE_VISIBILITY === '1'
   const observeDuringStartup = startupGate || firstSampleDebugger || Boolean(cdpPairMode)
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
@@ -228,7 +229,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   let failure
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
-      traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode })
+      traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -300,6 +301,12 @@ async function connect(label, profile, action, sharedDefault = false) {
       mark('first-page-enabled', { unixMs: Date.now() })
       if (cdpPairMode === 'after-page-enable') requestDebugger()
     }
+    if (measureVisibility) {
+      startup.stage = 'install initial screen observer'
+      const observation = await evaluate(observeStartScreen)
+      mark('start-screen-observer-installed', { unixMs: Date.now(), observation })
+      startup.stage = 'DevTools setup'
+    }
     await call('Network.enable')
     await call('Network.emulateNetworkConditionsByRule', {
       offline: true,
@@ -307,18 +314,24 @@ async function connect(label, profile, action, sharedDefault = false) {
     })
     if (reloadTrace && traceEarly) await beginReloadTrace()
     startup.stage = 'initial start screen'
-    const startScreen = await wait(remaining => evaluate(({ requireVisible, collectPaint }) => {
+    const startScreen = await wait(remaining => evaluate(({ requireVisible, collectPaint, measureVisibility }) => {
       const actions = document.querySelector('.start-actions')
       const visible = requireVisible ? actions?.checkVisibility() : Boolean(actions)
       if (!visible || !collectPaint) return visible
       const fcp = performance.getEntriesByName('first-contentful-paint')[0]
-      return fcp && { firstContentfulPaintUnixMs: performance.timeOrigin + fcp.startTime }
-    }, { requireVisible: startupOnly, collectPaint: observeDuringStartup }, startupOnly ? remaining : undefined),
+      const observation = globalThis.__studioQaStartScreenVisibility
+      if (measureVisibility && !observation?.visibleOnInstall && !observation?.visibleInFrameAtUnixMs) return false
+      return fcp && { firstContentfulPaintUnixMs: performance.timeOrigin + fcp.startTime,
+        ...(measureVisibility ? { observation } : {}) }
+    }, { requireVisible: startupOnly, collectPaint: observeDuringStartup, measureVisibility }, startupOnly ? remaining : undefined),
     'Studio start screen', startupOnly ? 45000 : undefined)
     const visibleAt = elapsed()
     const startScreenMs = Math.round(visibleAt)
-    mark('start-screen-visible', { unixMs: Date.now(),
-      ...(observeDuringStartup ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}) })
+    const visibleAtUnixMs = Date.now()
+    const anchor = startScreenReloadAnchor(measureVisibility ? startScreen.observation : undefined, visibleAtUnixMs)
+    mark('start-screen-visible', { unixMs: visibleAtUnixMs,
+      ...(observeDuringStartup ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}),
+      ...(measureVisibility ? { observation: startScreen.observation } : {}) })
     if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !observeDuringStartup) {
       requestDebugger()
       await waitForDebugger(environment.STUDIO_QA_LLDB_DIRECT === '1' ? 110000 : 75000)
@@ -330,11 +343,12 @@ async function connect(label, profile, action, sharedDefault = false) {
       // Reload after enabling offline mode so the screenshot covers a full offline document load.
       await call('Page.addScriptToEvaluateOnNewDocument', { source: 'globalThis.__studioQaOfflineReload = true' })
       if (reloadDelayMs) {
-        const deadline = visibleAt + reloadDelayMs
+        const deadline = visibleAt - anchor.observationLagMs + reloadDelayMs
         const preparationMs = elapsed() - visibleAt
         // Both trace timings use the same request deadline on the driver's monotonic clock.
         while (elapsed() < deadline) await pause(Math.ceil(deadline - elapsed()))
-        mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs })
+        mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs,
+          ...(measureVisibility ? { anchor: anchor.source, observationLagMs: anchor.observationLagMs } : {}) })
       }
       mark('offline-reload-request', { unixMs: Date.now() })
       await call('Page.reload', { ignoreCache: true })
