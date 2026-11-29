@@ -1,4 +1,6 @@
-param([int]$AppPid, [string]$Executable, [ValidateSet('Check','Switch','Hangul','G','K','Enter','Escape','S','R')][string]$Key)
+param([int]$AppPid, [string]$Executable,
+    [ValidateSet('Check','Switch','Hangul','G','K','Enter','Escape','Resize')][string]$Key,
+    [int]$Width)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Use the isolated Windows QA runner.' }
 $app = Get-Process -Id $AppPid
@@ -19,6 +21,11 @@ public static class StudioKeyboard {
     }
     [StructLayout(LayoutKind.Explicit, Size=32)] struct Payload { [FieldOffset(0)] public Key key; }
     [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Payload payload; }
+    [StructLayout(LayoutKind.Sequential)] public struct Rect {
+        public int left, top, right, bottom;
+    }
+    [DllImport("user32.dll", SetLastError=true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+    [DllImport("user32.dll", SetLastError=true)] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
@@ -26,6 +33,16 @@ public static class StudioKeyboard {
     [DllImport("user32.dll", SetLastError=true)] static extern uint SendInput(uint count, Input[] inputs, int size);
     static Input Event(ushort key, bool up) {
         return new Input { type=1, payload=new Payload { key=new Key { virtualKey=key, flags=up ? 2u : 0u } } };
+    }
+    public static Rect Resize(IntPtr hwnd, uint pid, int width) {
+        uint actual;
+        GetWindowThreadProcessId(hwnd, out actual);
+        if (actual != pid || (width != 960 && width != 1400))
+            throw new InvalidOperationException("Resize needs the owned app window and a planned width.");
+        if (!SetWindowPos(hwnd, IntPtr.Zero, 0, 0, width, 850, 0x14)) throw new Win32Exception();
+        Rect rect;
+        if (!GetWindowRect(hwnd, out rect)) throw new Win32Exception();
+        return rect;
     }
     public static string Send(IntPtr hwnd, uint pid, ushort key, bool switchLayout) {
         SetForegroundWindow(hwnd);
@@ -46,6 +63,11 @@ public static class StudioKeyboard {
     }
 }
 '@
-$code = @{Check=0; Switch=0x20; Hangul=0x15; G=0x47; K=0x4b; S=0x53; R=0x52; Enter=0x0d; Escape=0x1b}[$Key]
+if ($Key -eq 'Resize') {
+    $rect = [StudioKeyboard]::Resize($app.MainWindowHandle, $AppPid, $Width)
+    @{ owner = $AppPid; width = $rect.right - $rect.left; height = $rect.bottom - $rect.top } | ConvertTo-Json -Compress
+    return
+}
+$code = @{Check=0; Switch=0x20; Hangul=0x15; G=0x47; K=0x4b; Enter=0x0d; Escape=0x1b}[$Key]
 $layout = [StudioKeyboard]::Send($app.MainWindowHandle, $AppPid, $code, ($Key -eq 'Switch'))
 @{ owner = $AppPid; layout = $layout; key = $Key } | ConvertTo-Json -Compress

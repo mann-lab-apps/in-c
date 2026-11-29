@@ -144,8 +144,8 @@ async function ownedApp(label, action) {
   }
   const events = () => run(() => window.__qaEvents ?? [])
   const step = name => { stage = name }
-  const nativeKey = key => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive',
-    '-File', path.join(__dirname, 'send-key.ps1'), '-AppPid', String(child.pid), '-Executable', app, '-Key', key],
+  const nativeWindowCommand = (key, parameters = []) => JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive',
+    '-File', path.join(__dirname, 'send-key.ps1'), '-AppPid', String(child.pid), '-Executable', app, '-Key', key, ...parameters],
   { timeout: 10000, encoding: 'utf8' }))
   try {
     const target = await waitFor(async () => {
@@ -175,15 +175,13 @@ async function ownedApp(label, action) {
     })
     await call('Page.enable')
     await call('Page.bringToFront')
-    const { windowId } = await call('Browser.getWindowForTarget')
     async function resize(width) {
-      await call('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } })
-      await call('Browser.setWindowBounds', { windowId, bounds: { left: 0, top: 0, width, height: 850 } })
+      const bounds = nativeWindowCommand('Resize', ['-Width', String(width)])
       await paint()
-      return { requestedWidth: width, bounds: (await call('Browser.getWindowBounds', { windowId })).bounds }
+      return { requestedWidth: width, bounds }
     }
     const result = await action({
-      step, call, run, state, history, lyric, events, capture, resize, open, save, menu, click, choose, lyricEditor, nativeKey, files,
+      step, call, run, state, history, lyric, events, capture, resize, open, save, menu, click, choose, lyricEditor, nativeKey: nativeWindowCommand, files,
     })
     assert.equal(digest(source), sourceSha)
     write(path.join(files, 'result.json'), { ...result, sourceSha, appAsarSha256: expectedAsar })
