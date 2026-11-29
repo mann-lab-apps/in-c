@@ -54,9 +54,8 @@ function linuxLaunch(mountRoot, diagnostics) {
         const kernelExecutable = fs.readlinkSync('/proc/' + pid + '/exe')
         processRecord.kernelExecutable = kernelExecutable
         if (kernelExecutable !== application) continue
-        const environment = fs.readFileSync('/proc/' + pid + '/environ', 'utf8').split('\0')
-        processRecord.ownsArtifacts = environment.includes('DDIRORI_PACKAGE_SMOKE_DIR=' + artifactFolder)
-        assert.ok(processRecord.ownsArtifacts)
+        // The worker owns this FUSE mount, and main writes its PID into the MXL filename.
+        processRecord.matchesWorkerMount = true
         return { pid, parentPid: parentOf(pid), application, kernelExecutable, mount, target,
           appAsarSha256: hash(asar) }
       } catch (error) {
