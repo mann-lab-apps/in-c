@@ -5,7 +5,8 @@ const net = require('node:net')
 const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
-const { createReloadTrace, observeStartScreen, readVisibilityNotification, startScreenReloadAnchor } = require('./startup-reload.cjs')
+const { createReloadTrace, observeStartScreen, readVisibilityNotification, startScreenReloadAnchor,
+  paintReloadAnchor } = require('./startup-reload.cjs')
 
 const [mode, executableArg, workArg, expectedAsar] = process.argv.slice(2)
 assert(['fresh', 'prepare', 'recover', 'distribution', 'portable-default', 'previous-read', 'startup'].includes(mode))
@@ -97,6 +98,10 @@ async function connect(label, profile, action, sharedDefault = false) {
   const measureVisibility = Boolean(cdpPairMode) && environment.STUDIO_QA_MEASURE_VISIBILITY === '1'
   const visibilityReceiver = measureVisibility ? environment.STUDIO_QA_VISIBILITY_RECEIVER : undefined
   assert(!visibilityReceiver || (cdpPairMode === 'control' && ['poll', 'notify'].includes(visibilityReceiver)))
+  const reloadTrigger = visibilityReceiver === 'notify'
+    ? environment.STUDIO_QA_RELOAD_TRIGGER ?? 'visible'
+    : undefined
+  assert(!reloadTrigger || ['visible', 'after-paint'].includes(reloadTrigger))
   const visibilityBinding = '__studioQaReportStartScreenVisibility'
   const observeDuringStartup = startupGate || firstSampleDebugger || Boolean(cdpPairMode)
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
@@ -153,9 +158,11 @@ async function connect(label, profile, action, sharedDefault = false) {
   let captureId
   let targetId
   let resolveVisibility
+  let resolvePaint
   const visibilityReady = visibilityReceiver === 'notify'
     ? new Promise(resolve => { resolveVisibility = resolve })
     : undefined
+  const paintReady = reloadTrigger === 'after-paint' ? new Promise(resolve => { resolvePaint = resolve }) : undefined
   const call = (method, params = {}, timeoutMs = cdpTimeoutMs) => new Promise((resolve, reject) => {
     const token = ++id
     const trackCapture = startupOnly && method === 'Page.captureScreenshot'
@@ -244,7 +251,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
-      reloadDelayMs })
+      reloadDelayMs, reloadTrigger })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -295,8 +302,11 @@ async function connect(label, profile, action, sharedDefault = false) {
         const notification = readVisibilityNotification(message.params.payload)
         if (notification) {
           const unixMs = Date.now()
-          mark('renderer-visibility-notification', { unixMs, ...notification })
-          if (notification.kind === 'visible') resolveVisibility?.(notification)
+          const receivedAtMs = elapsed()
+          mark('renderer-visibility-notification', { unixMs, receivedAtMs, ...notification })
+          const receipt = { ...notification, receivedAtMs }
+          if (notification.kind === 'visible') resolveVisibility?.(receipt)
+          if (notification.kind === 'first-contentful-paint') resolvePaint?.(receipt)
         }
       }
       if (message.method === 'Inspector.targetCrashed') targetCrashed = true
@@ -354,14 +364,19 @@ async function connect(label, profile, action, sharedDefault = false) {
         ...(measureVisibility ? { observation } : {}) }
     }, { requireVisible: startupOnly, collectPaint: observeDuringStartup, measureVisibility }, startupOnly ? remaining : undefined),
     'Studio start screen', startupOnly ? 45000 : undefined)
-    let startScreen
+    let startScreen, initialPaint
     if (visibilityReceiver === 'notify') {
       let timer
       const timeout = new Promise((_, reject) => {
         timer = setTimeout(() => reject(Error('Timed out: Studio start screen notification')), 45000)
       })
       try {
-        startScreen = await Promise.race([visibilityReady, installVisibilityProbe().then(() => visibilityReady), timeout])
+        const observations = paintReady ? Promise.all([visibilityReady, paintReady]) : visibilityReady.then(visible => [visible])
+        const [visible, paint] = await Promise.race([
+          observations, installVisibilityProbe().then(() => observations), timeout,
+        ])
+        startScreen = visible
+        initialPaint = paint
       } finally {
         clearTimeout(timer)
       }
@@ -372,9 +387,13 @@ async function connect(label, profile, action, sharedDefault = false) {
     const visibleAt = elapsed()
     const startScreenMs = Math.round(visibleAt)
     const visibleAtUnixMs = Date.now()
-    const anchor = startScreenReloadAnchor(measureVisibility ? startScreen.observation : undefined, visibleAtUnixMs)
+    const anchor = initialPaint
+      ? paintReloadAnchor(startScreen.receivedAtMs, initialPaint.receivedAtMs, visibleAt)
+      : startScreenReloadAnchor(measureVisibility ? startScreen.observation : undefined, visibleAtUnixMs)
     mark('start-screen-visible', { unixMs: visibleAtUnixMs,
-      ...(observeDuringStartup ? { firstContentfulPaintUnixMs: startScreen.firstContentfulPaintUnixMs } : {}),
+      ...(observeDuringStartup ? {
+        firstContentfulPaintUnixMs: initialPaint?.firstContentfulPaintUnixMs ?? startScreen.firstContentfulPaintUnixMs,
+      } : {}),
       ...(measureVisibility ? { observation: startScreen.observation } : {}) })
     if (forceRosetta && environment.STUDIO_QA_DEBUG_READY && !observeDuringStartup) {
       requestDebugger()

@@ -106,6 +106,11 @@ function startScreenReloadAnchor(observation, receivedAtUnixMs) {
   return { source: 'renderer-frame', observationLagMs: receivedAtUnixMs - frame }
 }
 
+function paintReloadAnchor(visibilityReceiptMs, paintReceiptMs, driverNowMs) {
+  return { source: 'paint-and-visibility-received',
+    observationLagMs: driverNowMs - Math.max(visibilityReceiptMs, paintReceiptMs) }
+}
+
 function cdpDetail(method, params, requests) {
   if (method === 'Page.frameNavigated') {
     const { id, parentId, loaderId } = params.frame
@@ -224,4 +229,4 @@ function createReloadTrace(file, rootPid, elapsed) {
 }
 
 module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor }
+  startScreenReloadAnchor, paintReloadAnchor }

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
 const { cdpDetail, parseAppProcesses, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor } = require('./startup-reload.cjs')
+  startScreenReloadAnchor, paintReloadAnchor } = require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
@@ -112,4 +112,12 @@ test('sends the renderer frame as soon as the element is visible and reports lat
   assert.equal(sent[1].kind, 'first-contentful-paint')
   assert.equal(sent[1].firstContentfulPaintUnixMs, 1068)
   assert.equal(readVisibilityNotification(JSON.stringify({ ...sent[0], rendererSentAtUnixMs: 1049 })), undefined)
+})
+
+test('schedules after both visibility and paint receipts in either delivery order', () => {
+  for (const [visibleReceipt, paintReceipt] of [[100, 400], [400, 100]]) {
+    assert.deepEqual(paintReloadAnchor(visibleReceipt, paintReceipt, 427), {
+      source: 'paint-and-visibility-received', observationLagMs: 27,
+    })
+  }
 })
