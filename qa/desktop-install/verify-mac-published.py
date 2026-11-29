@@ -208,6 +208,10 @@ def verify_mac(mount):
     cdp_pair_mode = env.get('STUDIO_QA_LLDB_CDP_PAIR')
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
     signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
+    offline_trial = env.get('STUDIO_QA_OFFLINE_TRIAL')
+    if offline_trial:
+        assert offline_trial in ('cold', 'reload') and signing_comparison == 'published'
+        assert startup_probe == 'rosetta' and cdp_pair_mode == 'control'
     if architecture_crossover or signing_comparison:
         assert startup_probe in ('arm64', 'rosetta') and cdp_pair_mode == 'control'
         assert env.get('STUDIO_QA_LIVE_DEBUG') != '1' and env.get('STUDIO_QA_LOCAL_DUMPS') != '1'
@@ -330,6 +334,9 @@ def verify_mac(mount):
     assert startup['exit'] == {'code': 0, 'signal': None} and startup['forceRosetta'] == check_rosetta
     assert startup['arch'] == ('arm64' if host_cpu == 'arm64' else 'x64')
     assert startup['appAsarSha256'] == asar_digest
+    if offline_trial:
+        assert startup['details']['offlineTrial'] == offline_trial and startup['details']['nativeOpened']
+        assert (root / 'startup/startup-edited.png').stat().st_size > 1024
     image = startup['offlineStartScreen']
     assert image['alt'] and image['width'] == image['height'] == 150
     assert (root / 'startup/startup-start-screen.png').stat().st_size > 1024

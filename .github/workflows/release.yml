@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover, macos-architecture-crossover, macos-signing-crossover, macos-entitlement-crossover, macos-signing-preserved-entitlements]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover, macos-architecture-crossover, macos-signing-crossover, macos-entitlement-crossover, macos-signing-preserved-entitlements, macos-offline-startup-crossover]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,7 +78,7 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
-            macos-architecture-crossover|macos-signing-crossover|macos-entitlement-crossover|macos-signing-preserved-entitlements)
+            macos-architecture-crossover|macos-signing-crossover|macos-entitlement-crossover|macos-signing-preserved-entitlements|macos-offline-startup-crossover)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LLDB_CDP_PAIR=control STUDIO_QA_MEASURE_VISIBILITY=1
               export STUDIO_QA_VISIBILITY_RECEIVER=notify STUDIO_QA_PAGE_PAINT_OBSERVATION=lifecycle STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2000
@@ -166,6 +166,12 @@ jobs:
               case "$trial" in
                 1|4) export STUDIO_QA_SIGNING_COMPARISON=published ;;
                 2|3) export STUDIO_QA_SIGNING_COMPARISON=ad-hoc-original-entitlements ;;
+              esac
+            elif [[ "$STUDIO_STARTUP_SCENARIO" == macos-offline-startup-crossover ]]; then
+              export STUDIO_QA_SIGNING_COMPARISON=published
+              case "$trial" in
+                1|4) export STUDIO_QA_OFFLINE_TRIAL=cold ;;
+                2|3) export STUDIO_QA_OFFLINE_TRIAL=reload ;;
               esac
             fi
             if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-notify ]]; then

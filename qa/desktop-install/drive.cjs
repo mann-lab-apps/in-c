@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const net = require('node:net')
+const http = require('node:http')
 const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
@@ -89,6 +90,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     flags.push('--no-sandbox')
   }
   const startupOnly = mode === 'startup'
+  const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const architectureCrossover = startupOnly && environment.STUDIO_QA_ARCHITECTURE_CROSSOVER === '1'
   const signingComparison = startupOnly ? environment.STUDIO_QA_SIGNING_COMPARISON : undefined
@@ -125,6 +127,23 @@ async function connect(label, profile, action, sharedDefault = false) {
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
   if (forceRosetta || architectureCrossover) assert.equal(process.platform, 'darwin')
   if (!startupOnly) flags.push('--disable-gpu')
+  const proxyProbeHost = 'studio-offline-probe.invalid'
+  const proxyChecks = { http: 0, https: 0 }
+  let offlineProxy
+  if (offlineTrial) {
+    assert(forceRosetta && ['cold', 'reload'].includes(offlineTrial))
+    offlineProxy = http.createServer((request, response) => {
+      if (request.url === 'http://' + proxyProbeHost + '/') proxyChecks.http++
+      response.writeHead(502, { Connection: 'close' }).end()
+    })
+    offlineProxy.on('connect', (request, connection) => {
+      if (request.url === proxyProbeHost + ':443') proxyChecks.https++
+      connection.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+    })
+    await new Promise(resolve => offlineProxy.listen(0, '127.0.0.1', resolve))
+    offlineProxy.unref()
+    flags.push('--proxy-server=http://127.0.0.1:' + offlineProxy.address().port, '--proxy-bypass-list=<-loopback>')
+  }
   flags.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port)
   const startedAt = performance.now()
   const elapsed = () => performance.now() - startedAt
@@ -258,7 +277,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
-      reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison })
+      reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison,
+      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy) })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -337,6 +357,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       }
     })
     await call('Page.enable')
+    let initialFrame
     if (pagePaintObservation) {
       startup.stage = 'initial document identity'
       if (pagePaintObservation === 'lifecycle') {
@@ -347,6 +368,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         return frameTree.frame.url.includes('app.asar') && frameTree.frame
       }, 'committed Studio document', 15000)
       assert(frame.id && frame.loaderId)
+      initialFrame = frame.id
       mark('initial-document', { frameId: frame.id, loaderId: frame.loaderId })
       startup.stage = 'DevTools setup'
     }
@@ -360,6 +382,23 @@ async function connect(label, profile, action, sharedDefault = false) {
       startup.stage = 'DevTools setup'
     }
     await call('Network.enable')
+    if (offlineProxy) {
+      startup.stage = 'offline proxy verification'
+      const checkProxy = async scheme => {
+        const { resource } = await call('Network.loadNetworkResource', {
+          frameId: initialFrame, url: scheme + '://' + proxyProbeHost + '/',
+          options: { disableCache: true, includeCredentials: false }
+        })
+        if (resource.stream) await call('IO.close', { handle: resource.stream })
+        return { success: resource.success, status: resource.httpStatusCode, error: resource.netErrorName }
+      }
+      const httpProof = await checkProxy('http')
+      const httpsProof = await checkProxy('https')
+      mark('offline-proxy-verified', { ...proxyChecks, httpProof, httpsProof })
+      assert(proxyChecks.http >= 1 && proxyChecks.https >= 1)
+      assert.equal(httpProof.status, 502)
+      assert.equal(httpsProof.success, false)
+    }
     await call('Network.emulateNetworkConditionsByRule', {
       offline: true,
       matchedNetworkConditions: [{ urlPattern: '', latency: 0, downloadThroughput: -1, uploadThroughput: -1 }]
@@ -423,25 +462,27 @@ async function connect(label, profile, action, sharedDefault = false) {
     let offlineStartScreen
     if (startupOnly) {
       if (reloadTrace && !traceEarly) await beginReloadTrace()
-      // Reload after enabling offline mode so the screenshot covers a full offline document load.
-      if (!visibilityReceiver) await prepareOfflineMarker()
-      if (reloadDelayMs) {
-        const deadline = visibleAt - anchor.observationLagMs + reloadDelayMs
-        const preparationMs = elapsed() - visibleAt
-        // Both trace timings use the same request deadline on the driver's monotonic clock.
-        while (elapsed() < deadline) await pause(Math.ceil(deadline - elapsed()))
-        mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs,
-          ...(measureVisibility ? { anchor: anchor.source, observationLagMs: anchor.observationLagMs } : {}) })
+      if (offlineTrial !== 'cold') {
+        // Reload after enabling offline mode so the screenshot covers a full offline document load.
+        if (!visibilityReceiver) await prepareOfflineMarker()
+        if (reloadDelayMs) {
+          const deadline = visibleAt - anchor.observationLagMs + reloadDelayMs
+          const preparationMs = elapsed() - visibleAt
+          // Both trace timings use the same request deadline on the driver's monotonic clock.
+          while (elapsed() < deadline) await pause(Math.ceil(deadline - elapsed()))
+          mark('offline-reload-scheduled', { targetDelayMs: reloadDelayMs, preparationMs,
+            ...(measureVisibility ? { anchor: anchor.source, observationLagMs: anchor.observationLagMs } : {}) })
+        }
+        mark('offline-reload-request', { unixMs: Date.now() })
+        await call('Page.reload', { ignoreCache: true })
+        mark('offline-reload-acknowledged')
       }
-      mark('offline-reload-request', { unixMs: Date.now() })
-      await call('Page.reload', { ignoreCache: true })
-      mark('offline-reload-acknowledged')
       startup.stage = 'offline image decode and visibility'
       const recordedStates = new Set()
       offlineStartScreen = await wait(async remaining => {
         try {
-          const observed = await evaluate(() => {
-            if (!globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
+          const observed = await evaluate(requireReload => {
+            if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
             const image = document.querySelector('.start-screen img.dd-bach')
             if (!image?.complete) return { state: 'image-loading' }
             if (globalThis.__studioQaImageDecode?.image !== image) {
@@ -458,7 +499,7 @@ async function connect(label, profile, action, sharedDefault = false) {
               return { state: 'decoded-hidden' }
             }
             return { state: 'ready', image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
-          }, undefined, remaining)
+          }, offlineTrial !== 'cold', remaining)
           // Keep actual renderer replies independently of a still-pending image decode.
           if (!recordedStates.has(observed.state)) {
             recordedStates.add(observed.state)
@@ -538,7 +579,12 @@ async function connect(label, profile, action, sharedDefault = false) {
       return status(path.basename(file) + '로 MusicXML을 내보냈습니다')
     }
     startup.stage = 'start-screen screenshot'
-    const details = await action({ state, click, menu, open, save, status, screenshot, edit, exportMxl, importMxl })
+    const stage = phase => { startup.stage = phase; mark(phase) }
+    const details = await action({ state, click, menu, open, save, status, screenshot, edit, exportMxl, importMxl, stage })
+    if (offlineTrial) {
+      const { frameTree } = await call('Page.getFrameTree')
+      mark('offline-completed-document', { frameId: frameTree.frame.id, loaderId: frameTree.frame.loaderId })
+    }
     report = { executable, packagePath: asar, appAsarSha256, expectedAppVersion: version, profile, sharedDefault, platform: process.platform,
       arch: process.arch, mountType, deliveryMode: process.env.STUDIO_QA_DELIVERY_MODE ?? null, details }
     if (startupOnly) Object.assign(report, { forceRosetta, rendererTargetMs, startScreenMs, offlineStartScreen })
@@ -594,6 +640,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
     const closed = await Promise.race([exited, pause(10000).then(() => undefined)])
     socket?.close()
+    offlineProxy?.close()
     if (!closed) {
       if (process.platform === 'win32') {
         spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }).unref()
@@ -627,11 +674,49 @@ function checkCopy(copy, snapshot, key) {
 
 async function main() {
   if (mode === 'startup') {
-    await connect('startup', path.join(work, 'profile-startup'), async qa => {
-      const current = await qa.state()
-      assert(current.startup && !current.recent.trim())
+    const profile = path.join(work, 'profile-startup')
+    const offlineTrial = process.env.STUDIO_QA_OFFLINE_TRIAL
+    const fileName = 'offline-volta.chromatics'
+    const source = path.join(files, fileName)
+    if (offlineTrial) {
+      fs.mkdirSync(profile)
+      fs.copyFileSync(fixture.v2, source, fs.constants.COPYFILE_EXCL)
+      fs.writeFileSync(path.join(profile, 'recent-musicxml.json'), JSON.stringify([
+        { fileName, filePath: source, openedAt: '2026-11-28T00:00:00.000Z', format: 'native' }
+      ]))
+      fs.copyFileSync(source, path.join(results, fileName))
+    }
+    await connect('startup', profile, async qa => {
+      const current = offlineTrial ? await wait(async remaining => {
+        const first = await qa.state(remaining)
+        return first.recent.includes(fileName) && first
+      }, 'offline recent project on the start screen', 30000) : await qa.state()
+      assert(current.startup)
       await qa.screenshot('start-screen')
-      return { startScreen: current.startup, emptyRecents: true, userDataIsolated: true }
+      const details = { startScreen: current.startup, emptyRecents: !current.recent.trim(), userDataIsolated: true }
+      if (offlineTrial) {
+        const original = hash(source)
+        const { score } = read(source)
+        qa.stage('offline recent Native open')
+        await qa.click(fileName)
+        const opened = await qa.status(fileName + '을 열었습니다')
+        assert(!opened.startup && opened.title.includes(score.title))
+        qa.stage('offline Native pitch edit')
+        const { recovery, snapshot } = await qa.edit(pitch(score))
+        assert.equal(hash(source), original)
+        fs.copyFileSync(recovery, path.join(results, 'offline-recovery.json'))
+        const recoverySha256 = hash(recovery)
+        await qa.screenshot('edited')
+        qa.stage('offline Native save')
+        await qa.menu('프로젝트 저장')
+        await qa.status(fileName + '에 저장했습니다')
+        assert.deepEqual(pitch(read(source).score), pitch(snapshot.score))
+        fs.copyFileSync(source, path.join(results, 'offline-saved.chromatics'))
+        Object.assign(details, { offlineTrial, nativeOpened: true, title: opened.title,
+          sourceSha256: original, recoverySha256, savedSha256: hash(source),
+          originalPitch: pitch(score), editedPitch: pitch(snapshot.score) })
+      } else assert(details.emptyRecents)
+      return details
     })
     return
   }
