@@ -111,6 +111,30 @@ function paintReloadAnchor(visibilityReceiptMs, paintReceiptMs, driverNowMs) {
     observationLagMs: driverNowMs - Math.max(visibilityReceiptMs, paintReceiptMs) }
 }
 
+function checkOfflineStartImage({ requireReload, observeElement }) {
+  if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
+  const image = document.querySelector('.start-screen img.dd-bach')
+  const element = observeElement ? {
+    present: Boolean(image), complete: Boolean(image?.complete), visible: Boolean(image?.checkVisibility()),
+    width: image?.naturalWidth ?? 0, height: image?.naturalHeight ?? 0,
+  } : undefined
+  if (!image?.complete) return { state: 'image-loading', element }
+  if (globalThis.__studioQaImageDecode?.image !== image) {
+    const decode = { image, state: 'decoding' }
+    globalThis.__studioQaImageDecode = decode
+    image.decode().then(() => { decode.state = 'decoded' }, error => {
+      decode.state = 'decode-error'
+      decode.error = String(error)
+    })
+  }
+  const { state, error } = globalThis.__studioQaImageDecode
+  if (state !== 'decoded') return { state, error, element }
+  if (!image.checkVisibility() || !image.naturalWidth || !image.naturalHeight) {
+    return { state: 'decoded-hidden', element }
+  }
+  return { state: 'ready', element, image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
+}
+
 function cdpDetail(method, params, requests) {
   if (method === 'Page.frameNavigated') {
     const { id, parentId, loaderId } = params.frame
@@ -239,4 +263,4 @@ function createReloadTrace(file, rootPid, elapsed, architectureProbe) {
 }
 
 module.exports = { cdpDetail, parseAppProcesses, createReloadTrace, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor, paintReloadAnchor }
+  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage }

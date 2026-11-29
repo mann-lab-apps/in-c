@@ -7,7 +7,7 @@ const { spawn, execFileSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
 const { createReloadTrace, observeStartScreen, readVisibilityNotification, startScreenReloadAnchor,
-  paintReloadAnchor } = require('./startup-reload.cjs')
+  paintReloadAnchor, checkOfflineStartImage } = require('./startup-reload.cjs')
 
 const [mode, executableArg, workArg, expectedAsar] = process.argv.slice(2)
 assert(['fresh', 'prepare', 'recover', 'distribution', 'portable-default', 'previous-read', 'startup'].includes(mode))
@@ -91,6 +91,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
+  const imageCaptureMode = offlineTrial === 'reload' ? environment.STUDIO_QA_IMAGE_CAPTURE_MODE : undefined
+  assert(!imageCaptureMode || ['parallel', 'hold-decode-confirmation'].includes(imageCaptureMode))
   const cdpOfflineMode = offlineTrial === 'reload' ? environment.STUDIO_QA_CDP_OFFLINE_MODE : undefined
   assert(!cdpOfflineMode || ['enabled', 'disabled'].includes(cdpOfflineMode))
   const reloadCacheMode = offlineTrial === 'reload' ? environment.STUDIO_QA_RELOAD_CACHE_MODE : undefined
@@ -111,6 +113,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   assert(!visibilityReceiver || (cdpPairMode === 'control' && ['poll', 'notify'].includes(visibilityReceiver)))
   const pagePaintObservation = visibilityReceiver === 'notify' ? environment.STUDIO_QA_PAGE_PAINT_OBSERVATION : undefined
   assert(!pagePaintObservation || ['renderer', 'lifecycle'].includes(pagePaintObservation))
+  assert(!imageCaptureMode || pagePaintObservation === 'lifecycle')
   const reloadTrigger = visibilityReceiver === 'notify'
     ? environment.STUDIO_QA_RELOAD_TRIGGER ?? 'visible'
     : undefined
@@ -189,6 +192,9 @@ async function connect(label, profile, action, sharedDefault = false) {
   const cdpTimeoutMs = 15000
   let captureId
   let targetId
+  let initialDocument
+  let reloadSent = false
+  let newDocumentPaint
   let resolveVisibility
   let resolvePaint
   const visibilityReady = visibilityReceiver === 'notify'
@@ -284,13 +290,19 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark(phase, result)
     return result
   }
+  const screenshot = async name => {
+    const frame = await call('Page.captureScreenshot')
+    const png = Buffer.from(frame.data, 'base64')
+    fs.writeFileSync(path.join(results, label + '-' + name + '.png'), png)
+    mark('capture-saved', { requestId: captureId, bytes: png.length, name })
+  }
   let report
   let failure
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
       reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison,
-      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation })
+      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation, imageCaptureMode })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -337,6 +349,14 @@ async function connect(label, profile, action, sharedDefault = false) {
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data)
       reloadTrace?.event(message.method, message.params)
+      if (imageCaptureMode && reloadSent && !newDocumentPaint && message.method === 'Page.lifecycleEvent') {
+        const { name, frameId, loaderId, timestamp } = message.params
+        if (name === 'firstContentfulPaint' && frameId === initialDocument.id &&
+            loaderId && loaderId !== initialDocument.loaderId) {
+          newDocumentPaint = { frameId, loaderId, timestamp, receivedAtMs: elapsed() }
+          mark('new-document-first-contentful-paint', newDocumentPaint)
+        }
+      }
       if (visibilityReceiver && message.method === 'Runtime.bindingCalled' && message.params.name === visibilityBinding) {
         const notification = readVisibilityNotification(message.params.payload)
         if (notification) {
@@ -369,7 +389,6 @@ async function connect(label, profile, action, sharedDefault = false) {
       }
     })
     await call('Page.enable')
-    let initialFrame
     if (pagePaintObservation) {
       startup.stage = 'initial document identity'
       if (pagePaintObservation === 'lifecycle') {
@@ -380,7 +399,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         return frameTree.frame.url.includes('app.asar') && frameTree.frame
       }, 'committed Studio document', 15000)
       assert(frame.id && frame.loaderId)
-      initialFrame = frame.id
+      initialDocument = frame
       mark('initial-document', { frameId: frame.id, loaderId: frame.loaderId })
       startup.stage = 'DevTools setup'
     }
@@ -398,7 +417,7 @@ async function connect(label, profile, action, sharedDefault = false) {
       startup.stage = 'offline proxy verification'
       const checkProxy = async scheme => {
         const { resource } = await call('Network.loadNetworkResource', {
-          frameId: initialFrame, url: scheme + '://' + proxyProbeHost + '/',
+          frameId: initialDocument.id, url: scheme + '://' + proxyProbeHost + '/',
           options: { disableCache: true, includeCredentials: false }
         })
         if (resource.stream) await call('IO.close', { handle: resource.stream })
@@ -490,45 +509,44 @@ async function connect(label, profile, action, sharedDefault = false) {
             ...(measureVisibility ? { anchor: anchor.source, observationLagMs: anchor.observationLagMs } : {}) })
         }
         mark('offline-reload-request', { unixMs: Date.now() })
+        reloadSent = true
         await call('Page.reload', { ignoreCache: reloadCacheMode !== 'normal' })
         mark('offline-reload-acknowledged')
       }
       startup.stage = 'offline image decode and visibility'
       const recordedStates = new Set()
-      offlineStartScreen = await wait(async remaining => {
-        try {
-          const observed = await evaluate(requireReload => {
-            if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
-            const image = document.querySelector('.start-screen img.dd-bach')
-            if (!image?.complete) return { state: 'image-loading' }
-            if (globalThis.__studioQaImageDecode?.image !== image) {
-              const decode = { image, state: 'decoding' }
-              globalThis.__studioQaImageDecode = decode
-              image.decode().then(() => { decode.state = 'decoded' }, error => {
-                decode.state = 'decode-error'
-                decode.error = String(error)
-              })
+      let captureSettled = false
+      const holdDecodeConfirmation = imageCaptureMode === 'hold-decode-confirmation'
+      if (holdDecodeConfirmation) mark('image-decode-confirmation-gated')
+      const independentCapture = imageCaptureMode && probe('new-document-capture', 45000, async timeoutMs => {
+        const paint = await wait(() => newDocumentPaint, 'new document first contentful paint', timeoutMs)
+        mark('new-document-capture-request', paint)
+        await screenshot('new-document')
+        return paint
+      }).finally(() => { captureSettled = true })
+      try {
+        offlineStartScreen = await wait(async remaining => {
+          try {
+            const observed = await evaluate(checkOfflineStartImage,
+              { requireReload: offlineTrial !== 'cold', observeElement: Boolean(imageCaptureMode) }, remaining)
+            // Keep actual renderer replies independently of a still-pending image decode.
+            const imageState = imageCaptureMode ? JSON.stringify(observed) : observed.state
+            if (!recordedStates.has(imageState)) {
+              recordedStates.add(imageState)
+              mark('offline-image-' + observed.state, { element: observed.element })
             }
-            const { state, error } = globalThis.__studioQaImageDecode
-            if (state !== 'decoded') return { state, error }
-            if (!image.checkVisibility() || !image.naturalWidth || !image.naturalHeight) {
-              return { state: 'decoded-hidden' }
-            }
-            return { state: 'ready', image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
-          }, offlineTrial !== 'cold', remaining)
-          // Keep actual renderer replies independently of a still-pending image decode.
-          if (!recordedStates.has(observed.state)) {
-            recordedStates.add(observed.state)
-            mark('offline-image-' + observed.state)
+            if (observed.error) throw Error('Offline start-screen image decode failed: ' + observed.error)
+            if (holdDecodeConfirmation && !captureSettled) return null
+            return observed.image
+          } catch (error) {
+            if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
+            throw error
           }
-          if (observed.error) throw Error('Offline start-screen image decode failed: ' + observed.error)
-          return observed.image
-        } catch (error) {
-          if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
-          throw error
-        }
-      }, 'decoded Bach illustration on the offline Studio start screen', 45000)
-      mark('offline-image-decoded', offlineStartScreen)
+        }, 'decoded Bach illustration on the offline Studio start screen', 45000)
+        mark('offline-image-decoded', offlineStartScreen)
+      } finally {
+        if (independentCapture) await independentCapture
+      }
       if (crashRenderer) {
         startup.stage = 'controlled renderer crash'
         mark('controlled-renderer-crash')
@@ -613,12 +631,6 @@ async function connect(label, profile, action, sharedDefault = false) {
     const save = async file => {
       await chooser(() => menu('프로젝트 다른 이름으로 저장'), '띠로리 Studio 프로젝트 저장', file)
       return status(path.basename(file) + '에 저장했습니다')
-    }
-    const screenshot = async name => {
-      const frame = await call('Page.captureScreenshot')
-      const png = Buffer.from(frame.data, 'base64')
-      fs.writeFileSync(path.join(results, label + '-' + name + '.png'), png)
-      mark('capture-saved', { requestId: captureId, bytes: png.length })
     }
     const edit = async originalPitch => {
       await evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', {

@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { runInNewContext } = require('node:vm')
 const { cdpDetail, parseAppProcesses, observeStartScreen, readVisibilityNotification,
-  startScreenReloadAnchor, paintReloadAnchor } = require('./startup-reload.cjs')
+  startScreenReloadAnchor, paintReloadAnchor, checkOfflineStartImage } = require('./startup-reload.cjs')
 
 test('keeps only the launched app and its nested helpers', () => {
   const table = [
@@ -144,4 +144,33 @@ test('keeps the loader and clock anchors needed to attribute a paint to its docu
   assert.equal(paint.frameId, request.frameId)
   assert.notEqual(paint.loaderId, request.loaderId)
   assert.equal(paint.timestamp, 19)
+})
+
+test('reports a visible loaded image while its decode promise is pending', async () => {
+  let finish
+  let decodeCalls = 0
+  const image = {
+    alt: '놀란 바흐', complete: true, naturalWidth: 150, naturalHeight: 150, checkVisibility: () => true,
+    decode() {
+      decodeCalls++
+      return new Promise(resolve => { finish = resolve })
+    },
+  }
+  const page = { document: { querySelector: () => image } }
+  const observe = runInNewContext('(' + checkOfflineStartImage.toString() + ')', page)
+  const settings = { requireReload: true, observeElement: true }
+  assert.equal(observe(settings).state, 'reload-pending')
+  page.__studioQaOfflineReload = true
+  const pending = observe(settings)
+  assert.equal(pending.state, 'decoding')
+  assert.equal(pending.element.visible, true)
+  assert.equal(pending.element.complete, true)
+  assert.equal(pending.element.width, 150)
+  assert.equal(observe(settings).state, 'decoding')
+  assert.equal(decodeCalls, 1)
+  finish()
+  await Promise.resolve()
+  const decoded = observe(settings)
+  assert.equal(decoded.state, 'ready')
+  assert.equal(decoded.image.alt, image.alt)
 })
