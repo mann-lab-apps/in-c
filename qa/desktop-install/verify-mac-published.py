@@ -209,6 +209,9 @@ def verify_mac(mount):
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
     signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
     offline_trial = env.get('STUDIO_QA_OFFLINE_TRIAL')
+    save_observation = env.get('STUDIO_QA_NATIVE_SAVE_OBSERVATION')
+    if save_observation:
+        assert offline_trial == 'cold' and save_observation in ('normal', 'hold-first-reply')
     if offline_trial:
         assert offline_trial in ('cold', 'reload') and signing_comparison == 'published'
         assert startup_probe == 'rosetta' and cdp_pair_mode == 'control'
@@ -337,6 +340,9 @@ def verify_mac(mount):
     if offline_trial:
         assert startup['details']['offlineTrial'] == offline_trial and startup['details']['nativeOpened']
         assert (root / 'startup/startup-edited.png').stat().st_size > 1024
+    if save_observation:
+        save_evidence = json.loads((root / 'startup/native-save-observation.json').read_text())
+        assert save_evidence['mode'] == save_observation and save_evidence['disk']['ok'] and save_evidence['ui']['ok']
     image = startup['offlineStartScreen']
     assert image['alt'] and image['width'] == image['height'] == 150
     assert (root / 'startup/startup-start-screen.png').stat().st_size > 1024

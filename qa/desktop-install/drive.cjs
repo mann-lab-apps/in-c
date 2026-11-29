@@ -91,6 +91,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
+  const saveObservation = offlineTrial === 'cold' ? environment.STUDIO_QA_NATIVE_SAVE_OBSERVATION : undefined
+  assert(!saveObservation || ['normal', 'hold-first-reply'].includes(saveObservation))
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const architectureCrossover = startupOnly && environment.STUDIO_QA_ARCHITECTURE_CROSSOVER === '1'
   const signingComparison = startupOnly ? environment.STUDIO_QA_SIGNING_COMPARISON : undefined
@@ -189,7 +191,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     ? new Promise(resolve => { resolveVisibility = resolve })
     : undefined
   const paintReady = reloadTrigger === 'after-paint' ? new Promise(resolve => { resolvePaint = resolve }) : undefined
-  const call = (method, params = {}, timeoutMs = cdpTimeoutMs) => new Promise((resolve, reject) => {
+  const call = (method, params = {}, timeoutMs = cdpTimeoutMs, holdSaveUiReply = false) => new Promise((resolve, reject) => {
     const token = ++id
     const trackCapture = startupOnly && method === 'Page.captureScreenshot'
     if (trackCapture) {
@@ -203,19 +205,23 @@ async function connect(label, profile, action, sharedDefault = false) {
       reject(Error('CDP timed out: ' + method))
     }, timeoutMs)
     pending.set(token, message => {
-      clearTimeout(timeout)
       reloadTrace?.wire('reply', token, method, !message.error)
+      if (holdSaveUiReply && !message.error) {
+        mark('native-save-ui-reply-held', { requestId: token })
+        return
+      }
+      clearTimeout(timeout)
       if (message.error) reject(Error(JSON.stringify(message.error)))
       else resolve(message.result)
     })
     reloadTrace?.wire('send', token, method)
     socket.send(JSON.stringify({ id: token, method, params }))
   })
-  const evaluate = async (fn, value, timeoutMs) => {
+  const evaluate = async (fn, value, timeoutMs, holdSaveUiReply) => {
     const response = await call('Runtime.evaluate', {
       expression: '(' + fn.toString() + ')(' + (JSON.stringify(value) ?? '') + ')',
       awaitPromise: true, returnByValue: true, userGesture: true
-    }, timeoutMs)
+    }, timeoutMs, holdSaveUiReply)
     if (response.exceptionDetails) throw Error(JSON.stringify(response.exceptionDetails))
     return response.result.value
   }
@@ -250,7 +256,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
     if (!observeDuringStartup) await reloadTrace.watch()
   }
-  const state = timeoutMs => evaluate(() => ({
+  const state = (timeoutMs, holdSaveUiReply) => evaluate(() => ({
     startup: Boolean(document.querySelector('.start-screen')),
     title: document.querySelector('.studio-document h1')?.textContent ?? '',
     unsaved: document.querySelector('.studio-document__state')?.textContent ?? '',
@@ -258,7 +264,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     startupFeedback: document.querySelector('.studio-start__feedback')?.textContent ?? '',
     recent: document.querySelector('.recent-files__list')?.textContent ?? '',
     selected: [...document.querySelectorAll('.notation-event.is-selected')].map(event => event.dataset.eventId)
-  }), undefined, timeoutMs)
+  }), undefined, timeoutMs, holdSaveUiReply)
   const probe = async (phase, timeoutMs, request) => {
     const started = performance.now()
     let result
@@ -278,7 +284,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
       reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison,
-      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy) })
+      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -534,6 +540,52 @@ async function connect(label, profile, action, sharedDefault = false) {
       return current.status.includes(text) && current
     }, text)
     const menu = async label => { await click('파일'); await click(label) }
+    const observeNativeSave = async (file, originalSha256) => {
+      await click('파일')
+      const requestedAtMs = elapsed()
+      mark('native-save-request', { requestedAtMs })
+      const disk = wait(() => {
+        const bytes = fs.readFileSync(file)
+        const sha256 = createHash('sha256').update(bytes).digest('hex')
+        if (sha256 === originalSha256) return false
+        const observedAtMs = elapsed()
+        fs.writeFileSync(path.join(results, 'offline-saved.chromatics'), bytes)
+        mark('native-save-disk-observed', { sha256, observedAtMs })
+        return { sha256, observedAtMs, modifiedAtUnixMs: fs.statSync(file).mtimeMs }
+      }, 'Native bytes to change after save request', 45000)
+      const dispatch = click('프로젝트 저장')
+      const uiTimeouts = []
+      const ui = Promise.allSettled([dispatch]).then(() => {
+        let attempt = 0
+        return wait(async remaining => {
+          attempt++
+          let current
+          try {
+            current = await state(Math.min(cdpTimeoutMs, remaining),
+              saveObservation === 'hold-first-reply' && attempt === 1)
+          } catch (error) {
+            if (error.message !== 'CDP timed out: Runtime.evaluate') throw error
+            const timeout = { attempt, observedAtMs: elapsed(), error: error.message }
+            uiTimeouts.push(timeout)
+            mark('native-save-ui-timeout', timeout)
+            return false
+          }
+          if (current.unsaved !== '변경 없음' || !current.status.includes(path.basename(file) + '에 저장했습니다')) return false
+          const observedAtMs = elapsed()
+          mark('native-save-ui-observed', { attempt, observedAtMs })
+          return { attempt, observedAtMs, status: current.status, unsaved: current.unsaved }
+        }, 'Native save completion UI', 45000)
+      })
+      const settled = await Promise.allSettled([dispatch, disk, ui])
+      const [dispatchResult, diskResult, uiResult] = settled.map(result => result.status === 'fulfilled'
+        ? { ok: true, ...result.value } : { ok: false, error: String(result.reason) })
+      fs.writeFileSync(path.join(results, 'native-save-observation.json'), JSON.stringify({
+        mode: saveObservation, requestedAtMs, originalSha256, uiTimeouts,
+        dispatch: dispatchResult, disk: diskResult, ui: uiResult,
+      }, null, 2))
+      if (!diskResult.ok || !uiResult.ok) throw Error('Native save evidence incomplete')
+      return diskResult.sha256
+    }
     const chooser = async (clickAction, title, file) => {
       await clickAction()
       await dialog(title, file)
@@ -580,7 +632,8 @@ async function connect(label, profile, action, sharedDefault = false) {
     }
     startup.stage = 'start-screen screenshot'
     const stage = phase => { startup.stage = phase; mark(phase) }
-    const details = await action({ state, click, menu, open, save, status, screenshot, edit, exportMxl, importMxl, stage })
+    const details = await action({ state, click, menu, open, save, status, screenshot, edit, exportMxl, importMxl,
+      stage, observeNativeSave })
     if (offlineTrial) {
       const { frameTree } = await call('Page.getFrameTree')
       mark('offline-completed-document', { frameId: frameTree.frame.id, loaderId: frameTree.frame.loaderId })
@@ -708,12 +761,18 @@ async function main() {
         const recoverySha256 = hash(recovery)
         await qa.screenshot('edited')
         qa.stage('offline Native save')
-        await qa.menu('프로젝트 저장')
-        await qa.status(fileName + '에 저장했습니다')
+        let savedSha256
+        if (process.env.STUDIO_QA_NATIVE_SAVE_OBSERVATION) {
+          savedSha256 = await qa.observeNativeSave(source, original)
+        } else {
+          await qa.menu('프로젝트 저장')
+          await qa.status(fileName + '에 저장했습니다')
+          fs.copyFileSync(source, path.join(results, 'offline-saved.chromatics'))
+          savedSha256 = hash(source)
+        }
         assert.deepEqual(pitch(read(source).score), pitch(snapshot.score))
-        fs.copyFileSync(source, path.join(results, 'offline-saved.chromatics'))
         Object.assign(details, { offlineTrial, nativeOpened: true, title: opened.title,
-          sourceSha256: original, recoverySha256, savedSha256: hash(source),
+          sourceSha256: original, recoverySha256, savedSha256,
           originalPitch: pitch(score), editedPitch: pitch(snapshot.score) })
       } else assert(details.emptyRecents)
       return details
