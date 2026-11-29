@@ -93,3 +93,46 @@ jobs:
           name: studio-score-pdf-proof
           path: ${{ runner.temp }}/score-proof/
           if-no-files-found: warn
+
+  packaged-windows:
+    if: github.ref == 'refs/heads/qa/studio-windows-ime-followup' && inputs.tag == 'preflight' && inputs.task == 'package'
+    runs-on: ${{ inputs.windows_image }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - name: Check candidate and prepare the registered text service
+        shell: powershell
+        run: |
+          $proof = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-lyrics-proof')).FullName
+          git fetch --no-tags --depth=1 origin $env:PRODUCT_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code $env:PRODUCT_SHA -- src scripts package.json package-lock.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git rev-parse HEAD | Set-Content (Join-Path $proof 'qa-sha.txt')
+          $env:PRODUCT_SHA | Set-Content (Join-Path $proof 'product-sha.txt')
+          & qa/windows-lyric/ime-preflight.ps1 -Evidence $proof -Configure
+      - name: Build the pinned Windows x64 package
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run package:win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install and drive the dense lyric fixture in the packaged app
+        shell: pwsh
+        run: |
+          $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-lyrics-work')).FullName
+          & qa/windows-lyric/install-and-drive.ps1 -Work $work -Evidence (Join-Path $env:RUNNER_TEMP 'studio-lyrics-proof')
+      - name: Retain screenshots and generated lyric outputs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: studio-packaged-lyric-proof
+          path: ${{ runner.temp }}/studio-lyrics-proof/
+          if-no-files-found: warn
