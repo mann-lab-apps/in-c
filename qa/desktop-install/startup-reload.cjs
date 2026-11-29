@@ -111,28 +111,53 @@ function paintReloadAnchor(visibilityReceiptMs, paintReceiptMs, driverNowMs) {
     observationLagMs: driverNowMs - Math.max(visibilityReceiptMs, paintReceiptMs) }
 }
 
-function checkOfflineStartImage({ requireReload, observeElement }) {
-  if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending' }
+function checkOfflineStartImage({ requireReload, observeElement, observeLifecycle }) {
+  const lifecycle = observeLifecycle ? { documentTimeOrigin: performance.timeOrigin } : undefined
+  if (requireReload && !globalThis.__studioQaOfflineReload) return { state: 'reload-pending', lifecycle }
   const image = document.querySelector('.start-screen img.dd-bach')
+  const history = observeLifecycle ? (globalThis.__studioQaImageLifecycle ??= {
+    elements: new WeakMap(), elementCount: 0, attemptCount: 0
+  }) : undefined
+  if (history && image) {
+    let identity = history.elements.get(image)
+    const source = image.currentSrc
+    if (!identity) {
+      identity = { id: ++history.elementCount, source, revision: 1 }
+      history.elements.set(image, identity)
+    } else if (source !== identity.source) {
+      identity.source = source
+      identity.revision++
+    }
+    Object.assign(lifecycle, { elementId: identity.id, sourceRevision: identity.revision })
+  }
   const element = observeElement ? {
     present: Boolean(image), complete: Boolean(image?.complete), visible: Boolean(image?.checkVisibility()),
     width: image?.naturalWidth ?? 0, height: image?.naturalHeight ?? 0,
   } : undefined
-  if (!image?.complete) return { state: 'image-loading', element }
+  if (!image?.complete) return { state: 'image-loading', element, lifecycle }
   if (globalThis.__studioQaImageDecode?.image !== image) {
     const decode = { image, state: 'decoding' }
+    if (history) {
+      decode.attemptId = ++history.attemptCount
+      decode.startedAtMs = performance.now()
+    }
     globalThis.__studioQaImageDecode = decode
-    image.decode().then(() => { decode.state = 'decoded' }, error => {
+    image.decode().then(() => {
+      decode.state = 'decoded'
+      if (history) decode.settledAtMs = performance.now()
+    }, error => {
       decode.state = 'decode-error'
       decode.error = String(error)
+      if (history) decode.settledAtMs = performance.now()
     })
   }
-  const { state, error } = globalThis.__studioQaImageDecode
-  if (state !== 'decoded') return { state, error, element }
+  const { state, error, attemptId, startedAtMs, settledAtMs } = globalThis.__studioQaImageDecode
+  if (lifecycle) Object.assign(lifecycle, { attemptId, startedAtMs, settledAtMs })
+  if (state !== 'decoded') return { state, error, element, lifecycle }
   if (!image.checkVisibility() || !image.naturalWidth || !image.naturalHeight) {
-    return { state: 'decoded-hidden', element }
+    return { state: 'decoded-hidden', element, lifecycle }
   }
-  return { state: 'ready', element, image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
+  return { state: 'ready', element, lifecycle, image: { alt: image.alt, width: image.naturalWidth, height: image.naturalHeight } }
 }
 
 function cdpDetail(method, params, requests) {

@@ -174,3 +174,46 @@ test('reports a visible loaded image while its decode promise is pending', async
   assert.equal(decoded.state, 'ready')
   assert.equal(decoded.image.alt, image.alt)
 })
+
+test('distinguishes replaced image elements, source revisions and stale decode replies', async () => {
+  const completions = []
+  const makeImage = source => ({
+    currentSrc: source, complete: true, naturalWidth: 150, naturalHeight: 150, checkVisibility: () => true,
+    decode: () => new Promise(resolve => { completions.push(resolve) }),
+  })
+  const original = makeImage('data:image/png;base64,AAA')
+  let image = original
+  let time = 1
+  const observe = runInNewContext('(' + checkOfflineStartImage.toString() + ')', {
+    document: { querySelector: () => image },
+    performance: { timeOrigin: 1000, now: () => time },
+  })
+  const settings = { observeElement: true, observeLifecycle: true }
+  const { lifecycle: first } = observe(settings)
+  assert.equal(first.elementId, 1)
+  assert.equal(first.attemptId, 1)
+  assert.equal(first.startedAtMs, 1)
+  original.currentSrc = 'data:image/png;base64,BBB'
+  const { lifecycle: changed } = observe(settings)
+  assert.equal(changed.elementId, first.elementId)
+  assert.equal(changed.sourceRevision, 2)
+  assert.equal(changed.attemptId, first.attemptId)
+
+  time = 2
+  image = makeImage(original.currentSrc)
+  const { lifecycle: replacement } = observe(settings)
+  assert.equal(replacement.documentTimeOrigin, first.documentTimeOrigin)
+  assert.equal(replacement.elementId, 2)
+  assert.equal(replacement.attemptId, 2)
+  completions[0]()
+  await Promise.resolve()
+  assert.equal(observe(settings).state, 'decoding')
+  time = 3
+  completions[1]()
+  await Promise.resolve()
+  const ready = observe(settings)
+  assert.equal(ready.state, 'ready')
+  assert.equal(ready.lifecycle.settledAtMs, 3)
+  assert.equal(ready.lifecycle.attemptId, 2)
+  assert.equal(JSON.stringify(ready).includes('BBB'), false)
+})

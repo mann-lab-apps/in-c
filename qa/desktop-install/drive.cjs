@@ -93,6 +93,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const offlineTrial = startupOnly ? environment.STUDIO_QA_OFFLINE_TRIAL : undefined
   const imageCaptureMode = offlineTrial === 'reload' ? environment.STUDIO_QA_IMAGE_CAPTURE_MODE : undefined
   assert(!imageCaptureMode || ['parallel', 'hold-decode-confirmation'].includes(imageCaptureMode))
+  const imageLifecycle = Boolean(imageCaptureMode && environment.STUDIO_QA_IMAGE_LIFECYCLE === '1')
   const cdpOfflineMode = offlineTrial === 'reload' ? environment.STUDIO_QA_CDP_OFFLINE_MODE : undefined
   assert(!cdpOfflineMode || ['enabled', 'disabled'].includes(cdpOfflineMode))
   const reloadCacheMode = offlineTrial === 'reload' ? environment.STUDIO_QA_RELOAD_CACHE_MODE : undefined
@@ -302,7 +303,7 @@ async function connect(label, profile, action, sharedDefault = false) {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
       reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison,
-      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation, imageCaptureMode })
+      offlineTrial, offlineProxyAtLaunch: Boolean(offlineProxy), saveObservation, imageCaptureMode, imageLifecycle })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -516,6 +517,9 @@ async function connect(label, profile, action, sharedDefault = false) {
       startup.stage = 'offline image decode and visibility'
       const recordedStates = new Set()
       let captureSettled = false
+      let lastImageSample
+      let lastImageKey
+      let firstPostCaptureSample = true
       const holdDecodeConfirmation = imageCaptureMode === 'hold-decode-confirmation'
       if (holdDecodeConfirmation) mark('image-decode-confirmation-gated')
       const independentCapture = imageCaptureMode && probe('new-document-capture', 45000, async timeoutMs => {
@@ -523,12 +527,34 @@ async function connect(label, profile, action, sharedDefault = false) {
         mark('new-document-capture-request', paint)
         await screenshot('new-document')
         return paint
-      }).finally(() => { captureSettled = true })
+      }).then(outcome => {
+        captureSettled = true
+        if (imageLifecycle) mark('image-capture-settled', { ok: outcome.ok })
+        if (imageLifecycle && holdDecodeConfirmation) {
+          mark('image-decode-confirmation-released', { lastImageSample })
+        }
+        return outcome
+      })
       try {
         offlineStartScreen = await wait(async remaining => {
           try {
+            const requestedAtMs = elapsed()
+            const captureSettledAtRequest = captureSettled
             const observed = await evaluate(checkOfflineStartImage,
-              { requireReload: offlineTrial !== 'cold', observeElement: Boolean(imageCaptureMode) }, remaining)
+              { requireReload: offlineTrial !== 'cold', observeElement: Boolean(imageCaptureMode),
+                observeLifecycle: imageLifecycle }, remaining)
+            if (imageLifecycle) {
+              lastImageSample = { requestedAtMs, captureSettledAtRequest, observed }
+              const key = JSON.stringify(observed)
+              if (key !== lastImageKey) {
+                mark('image-lifecycle-sample', lastImageSample)
+                lastImageKey = key
+              }
+              if (captureSettledAtRequest && firstPostCaptureSample) {
+                mark('image-post-capture-observation', lastImageSample)
+                firstPostCaptureSample = false
+              }
+            }
             // Keep actual renderer replies independently of a still-pending image decode.
             const imageState = imageCaptureMode ? JSON.stringify(observed) : observed.state
             if (!recordedStates.has(imageState)) {
@@ -536,7 +562,7 @@ async function connect(label, profile, action, sharedDefault = false) {
               mark('offline-image-' + observed.state, { element: observed.element })
             }
             if (observed.error) throw Error('Offline start-screen image decode failed: ' + observed.error)
-            if (holdDecodeConfirmation && !captureSettled) return null
+            if (holdDecodeConfirmation && !(imageLifecycle ? captureSettledAtRequest : captureSettled)) return null
             return observed.image
           } catch (error) {
             if (/Execution context was destroyed|Cannot find context/.test(error.message)) return null
@@ -546,6 +572,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         mark('offline-image-decoded', offlineStartScreen)
       } finally {
         if (independentCapture) await independentCapture
+        if (imageLifecycle && lastImageSample) mark('image-lifecycle-last-sample', lastImageSample)
       }
       if (crashRenderer) {
         startup.stage = 'controlled renderer crash'
