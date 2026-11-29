@@ -91,6 +91,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const startupOnly = mode === 'startup'
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
   const architectureCrossover = startupOnly && environment.STUDIO_QA_ARCHITECTURE_CROSSOVER === '1'
+  const signingComparison = startupOnly ? environment.STUDIO_QA_SIGNING_COMPARISON : undefined
   const expectedArchitecture = forceRosetta ? 'x86_64' : 'arm64'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
@@ -147,7 +148,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const child = spawn(launch, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
   const reloadTrace = startupOnly && process.platform === 'darwin' && process.env.STUDIO_QA_TRACE_RELOAD === '1'
     ? createReloadTrace(path.join(results, label + '-reload.jsonl'), child.pid, elapsed,
-      architectureCrossover ? environment.STUDIO_QA_ARCH_PROBE : undefined)
+      architectureCrossover || signingComparison ? environment.STUDIO_QA_ARCH_PROBE : undefined)
     : undefined
   const log = fs.createWriteStream(path.join(results, label + '-process.log'))
   child.stdout.pipe(log, { end: false })
@@ -257,7 +258,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
-      reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover })
+      reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover, signingComparison })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)

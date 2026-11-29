@@ -19,6 +19,7 @@ import unicodedata
 
 from mac_dump import prepare as prepare_diagnostic, stack_evidence
 from mac_live_debug import observe as observe_lldb, prepare as prepare_lldb, symbolize as symbolize_lldb
+from mac_live_debug import prepare_copy as prepare_resigned_copy
 from mac_renderer_exit import collect_exit, report_files
 from mac_smoke import run_smoke
 
@@ -205,9 +206,13 @@ def verify_mac(mount):
     live_debug = None
     cdp_pair_mode = env.get('STUDIO_QA_LLDB_CDP_PAIR')
     architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
-    if architecture_crossover:
+    signing_comparison = env.get('STUDIO_QA_SIGNING_COMPARISON')
+    if architecture_crossover or signing_comparison:
         assert startup_probe in ('arm64', 'rosetta') and cdp_pair_mode == 'control'
         assert env.get('STUDIO_QA_LIVE_DEBUG') != '1' and env.get('STUDIO_QA_LOCAL_DUMPS') != '1'
+        if signing_comparison:
+            assert startup_probe == 'rosetta' and not architecture_crossover
+            assert signing_comparison in ('published', 'ad-hoc')
     elif cdp_pair_mode:
         assert cdp_pair_mode in ('control', 'after-page-enable')
         assert startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1'
@@ -227,13 +232,28 @@ def verify_mac(mount):
     if startup_probe:
         framework = copied / 'Contents/Frameworks/Electron Framework.framework/Electron Framework'
         run('mac-electron-framework-uuid', ['/usr/bin/xcrun', 'dwarfdump', '--uuid', framework], timeout=30)
-        if architecture_crossover:
+        if architecture_crossover or signing_comparison:
             renderer, = copied.rglob('*Helper (Renderer).app')
             renderer_info = plistlib.loads((renderer / 'Contents/Info.plist').read_bytes())
             renderer_binary = renderer / 'Contents/MacOS' / renderer_info['CFBundleExecutable']
             for name, file in (('frameworkSha256', framework), ('rendererExecutableSha256', renderer_binary)):
                 identity[name] = disk_hash(file)
                 assert identity[name] == disk_hash(app / file.relative_to(copied))
+            if signing_comparison:
+                if signing_comparison == 'ad-hoc':
+                    prepare_resigned_copy(copied, mount.parent)
+                run('mac-runtime-codesign', ['codesign', '--verify', '--deep', '--strict', '--verbose=2', copied])
+                expected_signature = ('Signature=adhoc' if signing_comparison == 'ad-hoc'
+                                      else 'Authority=Developer ID Application:')
+                for name, bundle in (('app', copied), ('renderer', renderer)):
+                    signature = run(f'mac-runtime-{name}-identity',
+                                    ['codesign', '-dv', '--architecture', 'x86_64', '--verbose=4', bundle])
+                    assert expected_signature in signature
+                assert disk_hash(copied / asar) == asar_digest
+                assert disk_hash(framework) == identity['frameworkSha256']
+                identity['runtimeSigningMode'] = signing_comparison
+                identity['runtimeExecutableSha256'] = disk_hash(copied_executable)
+                identity['runtimeRendererSha256'] = disk_hash(renderer_binary)
         arch_probe = mount.parent / 'process-architecture'
         run('mac-arch-probe-build', ['/usr/bin/xcrun', 'cc', '-Wall', '-Wextra', '-Werror',
             Path(__file__).with_name('process-architecture.c'), '-o', arch_probe], timeout=60)

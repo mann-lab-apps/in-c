@@ -28,13 +28,18 @@ def code_hash(bundle):
     return line.removeprefix('CDHash=')
 
 
-def prepare(root, work, app, cache):
+def prepare_copy(app, work):
     uuid = framework_uuid(app)
     helper, = app.rglob('*Helper (Renderer).app')
     resign(helper, work, True)
     resign(app, work, False)
     subprocess.run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app], check=True, timeout=60)
     assert framework_uuid(app) == uuid
+    return helper, uuid
+
+
+def prepare(root, work, app, cache):
+    helper, uuid = prepare_copy(app, work)
     symbols, header = prepare_symbols(cache, uuid)
     (root / 'live-debug-identity.json').write_text(json.dumps(
         {'frameworkX64Uuid': uuid, 'symbolModule': header, 'diagnosticAdHoc': True,
