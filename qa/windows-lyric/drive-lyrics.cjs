@@ -130,12 +130,12 @@ async function ownedApp(label, action) {
     await run(selector => {
       window.__qaInput = document.querySelector(selector)
       window.__qaEvents = []
-      for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'input', 'keydown']) {
+      for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'input', 'keydown', 'keyup']) {
         window.addEventListener(type, event => {
           if (!event.target?.matches(selector)) return
           window.__qaEvents.push({ type, data: event.data, key: event.key, inputType: event.inputType,
             trusted: event.isTrusted, composing: event.isComposing, time: event.timeStamp,
-            eventId: event.target.dataset.eventId })
+            eventId: event.target.dataset.eventId, code: event.code, keyCode: event.keyCode, repeat: event.repeat })
         }, true)
       }
       window.__qaInput.select()
@@ -339,7 +339,8 @@ async function verifyCase(qa, input, outcome) {
 
 async function main() {
   const readiness = read(path.join(proof, 'ime-preflight.json'))
-  const inputs = readiness.canAttemptNativeInput ? ['windows-ime', 'cdp'] : ['cdp']
+  const nativeOnly = process.env.STUDIO_QA_NATIVE_ONLY === 'true'
+  const inputs = readiness.canAttemptNativeInput ? ['windows-ime', ...(nativeOnly ? [] : ['cdp'])] : ['cdp']
   const failures = []
   for (const input of inputs) {
     for (const outcome of ['enter', 'escape']) {

@@ -13,6 +13,10 @@ on:
         required: true
         type: choice
         options: [probe, package, score]
+      native_only:
+        description: Capture only native keyboard traces for an existing package case
+        type: boolean
+        default: false
       windows_image:
         description: Windows runner for the packaged case
         type: choice
@@ -140,6 +144,8 @@ jobs:
           npm run package:win
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and drive the dense lyric fixture in the packaged app
+        env:
+          STUDIO_QA_NATIVE_ONLY: ${{ inputs.native_only }}
         shell: pwsh
         run: |
           $work = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-lyrics-work')).FullName
