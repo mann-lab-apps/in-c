@@ -102,7 +102,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
   const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
-  assert(Number.isInteger(reloadDelayMs) && reloadDelayMs >= 0 && reloadDelayMs <= 5000)
+  const maxReloadDelayMs = visibilityReceiver === 'notify' ? 6000 : 5000
+  assert(Number.isInteger(reloadDelayMs) && reloadDelayMs >= 0 && reloadDelayMs <= maxReloadDelayMs)
   if (chromiumFile) {
     flags.push('--enable-logging=file', '--log-file=' + path.join(results, label + '-chromium.log'), '--v=1')
   } else if (chromiumLogging) {
@@ -242,7 +243,8 @@ async function connect(label, profile, action, sharedDefault = false) {
   let failure
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
-      traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver })
+      traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
+      reloadDelayMs })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
