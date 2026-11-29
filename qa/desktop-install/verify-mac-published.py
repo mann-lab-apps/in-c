@@ -204,7 +204,11 @@ def verify_mac(mount):
     diagnostic = None
     live_debug = None
     cdp_pair_mode = env.get('STUDIO_QA_LLDB_CDP_PAIR')
-    if cdp_pair_mode:
+    architecture_crossover = env.get('STUDIO_QA_ARCHITECTURE_CROSSOVER') == '1'
+    if architecture_crossover:
+        assert startup_probe in ('arm64', 'rosetta') and cdp_pair_mode == 'control'
+        assert env.get('STUDIO_QA_LIVE_DEBUG') != '1' and env.get('STUDIO_QA_LOCAL_DUMPS') != '1'
+    elif cdp_pair_mode:
         assert cdp_pair_mode in ('control', 'after-page-enable')
         assert startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1'
     if startup_probe == 'rosetta' and env.get('STUDIO_QA_LIVE_DEBUG') == '1':
@@ -223,13 +227,20 @@ def verify_mac(mount):
     if startup_probe:
         framework = copied / 'Contents/Frameworks/Electron Framework.framework/Electron Framework'
         run('mac-electron-framework-uuid', ['/usr/bin/xcrun', 'dwarfdump', '--uuid', framework], timeout=30)
+        if architecture_crossover:
+            renderer, = copied.rglob('*Helper (Renderer).app')
+            renderer_info = plistlib.loads((renderer / 'Contents/Info.plist').read_bytes())
+            renderer_binary = renderer / 'Contents/MacOS' / renderer_info['CFBundleExecutable']
+            for name, file in (('frameworkSha256', framework), ('rendererExecutableSha256', renderer_binary)):
+                identity[name] = disk_hash(file)
+                assert identity[name] == disk_hash(app / file.relative_to(copied))
         arch_probe = mount.parent / 'process-architecture'
         run('mac-arch-probe-build', ['/usr/bin/xcrun', 'cc', '-Wall', '-Wextra', '-Werror',
             Path(__file__).with_name('process-architecture.c'), '-o', arch_probe], timeout=60)
         env['STUDIO_QA_ARCH_PROBE'] = str(arch_probe)
         env['STUDIO_QA_HOLD_CAPTURE_REPLY'] = '1' if startup_probe.endswith('-delay') else '0'
         (root / 'startup-package.json').write_text(json.dumps(identity, ensure_ascii=False, indent=2) + '\n')
-    capture_exit = startup_probe == 'rosetta' and env.get('STUDIO_QA_COLLECT_EXIT') == '1'
+    capture_exit = (startup_probe == 'rosetta' or architecture_crossover) and env.get('STUDIO_QA_COLLECT_EXIT') == '1'
     if capture_exit:
         baseline = report_files()
         trial_started = datetime.now(timezone.utc)

@@ -12,7 +12,7 @@ on:
         description: Startup scenario to verify
         required: true
         type: choice
-        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover]
+        options: [all, arm64, arm64-delay, rosetta, rosetta-delay, rosetta-pair, rosetta-pair-early, rosetta-pair-passive, rosetta-exit-pair, rosetta-exit-control, rosetta-exit-passive, rosetta-exit-late, rosetta-trace-crossover, rosetta-trap-log, rosetta-trap-file, rosetta-crash-dump, rosetta-live-stack, rosetta-live-natural, rosetta-live-early, rosetta-live-first-reload, rosetta-live-cdp-pair, rosetta-live-visible-pair, rosetta-live-visibility-notify, rosetta-live-visibility-delay-crossover, rosetta-live-visibility-paint-crossover, rosetta-live-visibility-intermediate-crossover, rosetta-live-visibility-lifecycle-crossover, macos-architecture-crossover]
         default: all
       trace_reload:
         description: Record CDP reload events and isolated app process samples
@@ -78,6 +78,12 @@ jobs:
           driver=qa/desktop-install/verify-mac-published.py
           trials=(1 2)
           case "$STUDIO_STARTUP_SCENARIO" in
+            macos-architecture-crossover)
+              export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
+              export STUDIO_QA_ARCHITECTURE_CROSSOVER=1 STUDIO_QA_LLDB_CDP_PAIR=control STUDIO_QA_MEASURE_VISIBILITY=1
+              export STUDIO_QA_VISIBILITY_RECEIVER=notify STUDIO_QA_PAGE_PAINT_OBSERVATION=lifecycle STUDIO_QA_OFFLINE_RELOAD_DELAY_MS=2000
+              trials=(1 2 3 4)
+              ;;
             rosetta-live-stack|rosetta-live-natural|rosetta-live-early|rosetta-live-first-reload|rosetta-live-cdp-pair|rosetta-live-visible-pair|rosetta-live-visibility-*)
               export STUDIO_QA_TRACE_RELOAD=1 STUDIO_QA_TRACE_EARLY=1 STUDIO_QA_TRACE_PASSIVE=1 STUDIO_QA_COLLECT_EXIT=1
               export STUDIO_QA_LIVE_DEBUG=1 STUDIO_QA_DIAGNOSTIC_ASSETS="$RUNNER_TEMP/studio-diagnostic-assets"
@@ -138,6 +144,12 @@ jobs:
           esac
           result=0
           for trial in "${trials[@]}"; do
+            trial_mode=rosetta
+            if [[ "$STUDIO_STARTUP_SCENARIO" == macos-architecture-crossover ]]; then
+              case "$trial" in
+                2|3) trial_mode=arm64 ;;
+              esac
+            fi
             if [[ "$STUDIO_STARTUP_SCENARIO" == rosetta-live-visibility-notify ]]; then
               case "$trial" in
                 1) export STUDIO_QA_VISIBILITY_RECEIVER=poll ;;
@@ -188,7 +200,7 @@ jobs:
             mkdir "$trial_proof"
             cp "$proof/"{release.json,tag.txt} "$trial_proof/"
             status=0
-            python3 "$driver" "$trial_proof" v0.1.0-alpha.47 --startup-only rosetta || status=$?
+            python3 "$driver" "$trial_proof" v0.1.0-alpha.47 --startup-only "$trial_mode" || status=$?
             printf '%s\t%s\n' "$trial" "$status" >> "$proof/trial-exits.tsv"
             if [[ "$status" != 0 ]]; then result="$status"; fi
           done

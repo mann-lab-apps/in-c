@@ -90,11 +90,13 @@ async function connect(label, profile, action, sharedDefault = false) {
   }
   const startupOnly = mode === 'startup'
   const forceRosetta = startupOnly && process.env.STUDIO_QA_FORCE_ROSETTA === '1'
+  const architectureCrossover = startupOnly && environment.STUDIO_QA_ARCHITECTURE_CROSSOVER === '1'
+  const expectedArchitecture = forceRosetta ? 'x86_64' : 'arm64'
   const holdCaptureReply = startupOnly && process.env.STUDIO_QA_HOLD_CAPTURE_REPLY === '1'
   const crashRenderer = forceRosetta && process.env.STUDIO_QA_CRASH_RENDERER === '1'
   const startupGate = forceRosetta && environment.STUDIO_QA_LLDB_STARTUP_GATE === '1'
   const firstSampleDebugger = forceRosetta && environment.STUDIO_QA_LLDB_FIRST_SAMPLE === '1'
-  const cdpPairMode = forceRosetta ? environment.STUDIO_QA_LLDB_CDP_PAIR : undefined
+  const cdpPairMode = forceRosetta || architectureCrossover ? environment.STUDIO_QA_LLDB_CDP_PAIR : undefined
   const measureVisibility = Boolean(cdpPairMode) && environment.STUDIO_QA_MEASURE_VISIBILITY === '1'
   const visibilityReceiver = measureVisibility ? environment.STUDIO_QA_VISIBILITY_RECEIVER : undefined
   assert(!visibilityReceiver || (cdpPairMode === 'control' && ['poll', 'notify'].includes(visibilityReceiver)))
@@ -108,7 +110,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   const observeDuringStartup = startupGate || firstSampleDebugger || Boolean(cdpPairMode)
   const chromiumFile = forceRosetta && process.env.STUDIO_QA_CHROMIUM_FILE === '1'
   const chromiumLogging = chromiumFile || (forceRosetta && process.env.STUDIO_QA_CHROMIUM_STDERR === '1')
-  const reloadDelayMs = forceRosetta ? Number(process.env.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
+  const reloadDelayMs = forceRosetta || architectureCrossover ? Number(environment.STUDIO_QA_OFFLINE_RELOAD_DELAY_MS ?? 0) : 0
   const maxReloadDelayMs = visibilityReceiver === 'notify' ? 6000 : 5000
   assert(Number.isInteger(reloadDelayMs) && reloadDelayMs >= 0 && reloadDelayMs <= maxReloadDelayMs)
   if (chromiumFile) {
@@ -120,7 +122,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   let targetCrashed = false
   const traceEarly = process.env.STUDIO_QA_TRACE_EARLY === '1'
   const tracePassive = process.env.STUDIO_QA_TRACE_PASSIVE === '1'
-  if (forceRosetta) assert.equal(process.platform, 'darwin')
+  if (forceRosetta || architectureCrossover) assert.equal(process.platform, 'darwin')
   if (!startupOnly) flags.push('--disable-gpu')
   flags.push('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port)
   const startedAt = performance.now()
@@ -136,14 +138,16 @@ async function connect(label, profile, action, sharedDefault = false) {
       console.error('Could not write startup timing:', error.message)
     }
   }
-  const launch = forceRosetta ? '/usr/bin/arch' : executable
+  const selectArchitecture = forceRosetta || architectureCrossover
+  const launch = selectArchitecture ? '/usr/bin/arch' : executable
   const diagnosticApp = forceRosetta && environment.STUDIO_QA_DIAGNOSTIC_APP
-  const args = forceRosetta
-    ? ['-x86_64', executable, ...(diagnosticApp ? [diagnosticApp] : []), ...flags]
+  const args = selectArchitecture
+    ? ['-' + expectedArchitecture, executable, ...(diagnosticApp ? [diagnosticApp] : []), ...flags]
     : flags
   const child = spawn(launch, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] })
   const reloadTrace = startupOnly && process.platform === 'darwin' && process.env.STUDIO_QA_TRACE_RELOAD === '1'
-    ? createReloadTrace(path.join(results, label + '-reload.jsonl'), child.pid, elapsed)
+    ? createReloadTrace(path.join(results, label + '-reload.jsonl'), child.pid, elapsed,
+      architectureCrossover ? environment.STUDIO_QA_ARCH_PROBE : undefined)
     : undefined
   const log = fs.createWriteStream(path.join(results, label + '-process.log'))
   child.stdout.pipe(log, { end: false })
@@ -253,7 +257,7 @@ async function connect(label, profile, action, sharedDefault = false) {
   try {
     mark('launch', { pid: child.pid, forceRosetta, holdCaptureReply, chromiumLogging, chromiumFile,
       traceEarly, tracePassive, startupGate, firstSampleDebugger, cdpPairMode, measureVisibility, visibilityReceiver,
-      reloadDelayMs, reloadTrigger, pagePaintObservation })
+      reloadDelayMs, reloadTrigger, pagePaintObservation, architectureCrossover })
     if (observeDuringStartup) {
       assert(reloadTrace && traceEarly)
       reloadTrace.start(null)
@@ -284,7 +288,7 @@ async function connect(label, profile, action, sharedDefault = false) {
         encoding: 'utf8', timeout: 5000
       }).trim()
       mark('app-process-architecture', { pid: child.pid, architecture })
-      assert.equal(architecture, forceRosetta ? 'x86_64' : 'arm64')
+      assert.equal(architecture, expectedArchitecture)
     }
     const mountType = process.env.STUDIO_QA_DELIVERY_MODE === 'appimage-fuse'
       ? execFileSync('findmnt', ['-n', '-o', 'FSTYPE', '--target', asar], { encoding: 'utf8' }).trim()

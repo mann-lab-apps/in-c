@@ -143,9 +143,10 @@ function cdpDetail(method, params, requests) {
   }
 }
 
-function createReloadTrace(file, rootPid, elapsed) {
+function createReloadTrace(file, rootPid, elapsed, architectureProbe) {
   const resources = new Set()
   const exitWatches = new Map()
+  const architectureSamples = []
   let active = false
   let writable = true
   let timer, sampling
@@ -166,6 +167,11 @@ function createReloadTrace(file, rootPid, elapsed) {
       const probe = spawn('python3', [path.join(__dirname, 'mac_renderer_exit.py'), String(pid)],
         { stdio: ['ignore', 'pipe', 'ignore'] })
       exitWatches.set(pid, probe)
+      if (architectureProbe) {
+        architectureSamples.push(run(architectureProbe, [String(pid)], { timeout: 5000 }).then(
+          ({ stdout }) => note('renderer-architecture', { pid, architecture: stdout.trim() }),
+          error => note('renderer-architecture-error', { pid, code: error.code, signal: error.signal })))
+      }
       probe.on('error', error => note('renderer-exit-watch', { pid, status: 'spawn-failed', code: error.code }))
       createInterface({ input: probe.stdout }).on('line', line => {
         try {
@@ -223,6 +229,7 @@ function createReloadTrace(file, rootPid, elapsed) {
       clearInterval(timer)
       await sampling
       await sample(outcome)
+      await Promise.all(architectureSamples)
       for (const watcher of exitWatches.values()) watcher.kill()
       note('trace-finish', { outcome, droppedEvents: Math.max(0, recordedEvents - 300) })
     }
