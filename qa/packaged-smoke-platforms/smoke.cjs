@@ -23,34 +23,34 @@ function parentOf(pid) {
   return Number(status.match(/^PPid:\s+(\d+)$/m)[1])
 }
 
-function ownsProcess(pid) {
-  while (pid > 1 && pid !== process.pid) pid = parentOf(pid)
-  return pid === process.pid
-}
-
 function linuxLaunch() {
-  for (const name of fs.readdirSync('/proc')) {
-    if (!/^\d+$/.test(name)) continue
-    try {
-      const pid = Number(name)
-      const argv = fs.readFileSync('/proc/' + name + '/cmdline', 'utf8').split('\0')
-      if (!argv.includes('--smoke-test') || argv.some(arg => arg.startsWith('--type='))) continue
-      if (!ownsProcess(pid)) continue
-      // Direct AppImage execution can preserve the bundle name in argv[0].
-      const application = fs.readlinkSync('/proc/' + name + '/exe')
-      if (!application.endsWith('/in-c') || !application.includes('/.mount_')) continue
-      const directory = path.dirname(application)
-      const asar = path.join(directory, 'resources/app.asar')
-      const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
-        { encoding: 'utf8' }).trim().split(/\s+/, 2)
-      assert.equal(mount, 'fuse.' + path.basename(command))
-      assert.equal(target, directory)
-      return { pid, parentPid: parentOf(pid), application, mount, target, appAsarSha256: hash(asar) }
-    } catch (error) {
-      if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+  for (const runtime of runtimes()) {
+    const artifactFolder = path.join(scratch, runtime, 'artifacts')
+    for (const name of fs.readdirSync(artifactFolder)) {
+      const match = name.match(/^in-c-packaged-smoke-(\d+)\.mxl$/)
+      if (!match) continue
+      const pid = Number(match[1])
+      try {
+        const environment = fs.readFileSync('/proc/' + pid + '/environ', 'utf8').split('\0')
+        if (!environment.includes('STUDIO_QA_SMOKE_WORKER=' + process.pid)) continue
+        assert.ok(environment.includes('DDIRORI_PACKAGE_SMOKE_DIR=' + artifactFolder))
+        const directory = environment.find(field => field.startsWith('APPDIR='))?.slice(7)
+        assert.ok(directory?.startsWith(path.join(scratch, '.mount_')))
+        const application = path.join(directory, 'in-c')
+        const kernelExecutable = fs.readlinkSync('/proc/' + pid + '/exe')
+        const asar = path.join(directory, 'resources/app.asar')
+        const [mount, target] = execFileSync('findmnt', ['-n', '-o', 'FSTYPE,TARGET', '--target', asar],
+          { encoding: 'utf8' }).trim().split(/\s+/, 2)
+        assert.equal(mount, 'fuse.' + path.basename(command))
+        assert.equal(target, directory)
+        return { pid, parentPid: parentOf(pid), application, kernelExecutable, mount, target,
+          appAsarSha256: hash(asar) }
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+      }
     }
   }
-  throw new Error('The launched app did not run from its own FUSE mount')
+  throw new Error('The written MXL did not identify a running app on an owned FUSE mount')
 }
 
 function windowsLaunch() {
@@ -67,19 +67,25 @@ async function worker() {
   const forced = mode === 'force'
   let launch
   let runtime
+  let rendererLoadedAt
   let interruption
   let failure
   const startedAt = Date.now()
+  process.env.STUDIO_QA_SMOKE_WORKER = String(process.pid)
   const result = await runPackagedSmoke(command, args, 90_000, line => {
     if (failure) return
     try {
-      if (!launch && line.startsWith('PACKAGED_APP_SMOKE_STAGE renderer-loaded')) {
-        launch = windows ? windowsLaunch() : linuxLaunch()
-        launch.observedAt = Date.now()
-        assert.equal(launch.appAsarSha256, process.env.QA_ASAR_SHA256)
+      if (line.startsWith('PACKAGED_APP_SMOKE_STAGE renderer-loaded')) {
+        rendererLoadedAt = Date.now()
+        if (windows) {
+          launch = windowsLaunch()
+          launch.observedAt = Date.now()
+        }
       }
       if (!line.startsWith('PACKAGED_APP_SMOKE_STAGE format-roundtrip ')) return
-      assert.ok(launch, 'The renderer stage must identify the actual packaged process')
+      if (!windows) launch = linuxLaunch()
+      assert.ok(launch, 'The launch must identify the actual packaged process')
+      assert.equal(launch.appAsarSha256, process.env.QA_ASAR_SHA256)
       runtime = runtimes().find(name => fs.existsSync(path.join(
         scratch, name, 'artifacts', 'in-c-packaged-smoke-' + launch.pid + '.mxl')))
       assert.ok(runtime, 'A written MXL must belong to the identified process')
@@ -95,7 +101,7 @@ async function worker() {
     }
   })
   const finishedAt = Date.now()
-  log(workerName, { ...result, startedAt, finishedAt, launch, runtime, interruption, failure })
+  log(workerName, { ...result, startedAt, finishedAt, launch, runtime, rendererLoadedAt, interruption, failure })
   assert.ok(!failure, failure)
   assert.ok(launch && runtime)
   assert.ok(!result.timedOut && !result.launchError)
@@ -153,7 +159,7 @@ async function main() {
   const healthy = read('mixed-healthy')
   const interrupted = read('mixed-forced')
   assert.ok(first.startedAt < second.finishedAt && second.startedAt < first.finishedAt)
-  assert.ok(healthy.launch.observedAt < interrupted.interruption.at && interrupted.interruption.at < healthy.finishedAt,
+  assert.ok(healthy.rendererLoadedAt < interrupted.interruption.at && interrupted.interruption.at < healthy.finishedAt,
     'The healthy app must already be running when the other app is killed')
 }
 
