@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 
 const repository = 'https://github.com/mann-lab-apps/in-c'
-const releases = require('./published-alpha48.json')
+const releases = require('./published-alpha49.json')
 
 function downloaded(url, file) {
   if (fs.existsSync(file)) return

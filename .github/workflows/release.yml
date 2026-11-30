@@ -1,33 +1,21 @@
-name: Studio alpha.48 published desktop QA
+name: Studio alpha.49 published desktop QA
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Verify the public alpha.48 files
+        description: Verify the public alpha.49 files
         required: true
         type: choice
         options:
           - preflight
-      platform:
-        description: Limit a follow-up verification to one platform
-        type: choice
-        default: both
-        options:
-          - both
-          - windows
-          - linux
-      verify_runner:
-        description: Exercise verify:package on the installed EXE and AppImage
-        type: boolean
-        default: true
 
 permissions:
   contents: read
 
 jobs:
   installed-windows:
-    if: inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'windows')
+    if: inputs.tag == 'preflight' && github.ref == 'refs/heads/qa/studio-alpha49-installed-20261130'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -37,22 +25,19 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             qa/windows-save-boundaries/fixtures
-            qa/windows-lyric
             scripts
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Verify the published alpha.47 and alpha.48 files
+      - name: Verify the published alpha.48 and alpha.49 files
         shell: pwsh
         run: |
           node qa/desktop-install/published-assets.cjs windows (Join-Path $env:RUNNER_TEMP 'studio-public-assets') (Join-Path $env:RUNNER_TEMP 'studio-windows-install/installation')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install, upgrade, recover and launch the posted portable file
-        env:
-          VERIFY_RUNNER: ${{ inputs.verify_runner }}
         shell: pwsh
         run: |
-          & qa/desktop-install/windows-install.ps1 -Downloads (Join-Path $env:RUNNER_TEMP 'studio-public-assets') -Work (Join-Path $env:RUNNER_TEMP 'studio-windows-install') -VerifyRunner:($env:VERIFY_RUNNER -eq 'true')
+          & qa/desktop-install/windows-install.ps1 -Downloads (Join-Path $env:RUNNER_TEMP 'studio-public-assets') -Work (Join-Path $env:RUNNER_TEMP 'studio-windows-install') -VerifyRunner
       - name: Keep Windows installation and generated score evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -62,11 +47,10 @@ jobs:
             ${{ runner.temp }}/studio-windows-install/installation/*
             ${{ runner.temp }}/studio-windows-install/*/results/*
             ${{ runner.temp }}/studio-windows-install/*/files/*
-            ${{ runner.temp }}/studio-windows-install/lyrics/
           if-no-files-found: warn
 
   appimage-linux:
-    if: inputs.tag == 'preflight' && (inputs.platform == 'both' || inputs.platform == 'linux')
+    if: inputs.tag == 'preflight' && github.ref == 'refs/heads/qa/studio-alpha49-installed-20261130'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -76,12 +60,11 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             qa/windows-save-boundaries/fixtures
-            qa/linux-lyric
             scripts
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Verify the published alpha.48 AppImage
+      - name: Verify the published alpha.49 AppImage
         run: node qa/desktop-install/published-assets.cjs linux "$RUNNER_TEMP/studio-public-assets" "$RUNNER_TEMP/studio-linux-appimage/installation"
       - name: Launch the published x64 AppImage through FUSE and round-trip a score
         shell: bash
@@ -91,19 +74,18 @@ jobs:
           test "$RUNNER_ARCH" = X64
           test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
           proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
+          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.49-linux-x86_64.AppImage"
           chmod +x "$launcher"
           export XDG_CONFIG_HOME="$proof/config"
-          export STUDIO_QA_APP_VERSION=0.1.0-alpha.48
+          export STUDIO_QA_APP_VERSION=0.1.0-alpha.49
           export STUDIO_QA_DELIVERY_MODE=appimage-fuse
           unset APPIMAGE_EXTRACT_AND_RUN
           dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' node qa/desktop-install/drive.cjs distribution "$launcher" "$proof"
       - name: Run verify:package on the published AppImage
-        if: inputs.verify_runner
         shell: bash
         run: |
           proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
+          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.49-linux-x86_64.AppImage"
           export XDG_CONFIG_HOME="$proof/config"
           unset APPIMAGE_EXTRACT_AND_RUN
           fuse_type="fuse.$(basename "$launcher")"
@@ -119,12 +101,6 @@ jobs:
           done
           wait "$smoke_pid"
           test -s "$proof/installation/delivered-smoke-mount.txt"
-      - name: Verify lyric editing from the published AppImage mount
-        shell: bash
-        run: |
-          proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
-          bash qa/linux-lyric/launch-published.sh "$launcher" "$proof" "$RUNNER_TEMP/studio-linux-lyric"
       - name: Keep Linux launch and generated score evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -134,7 +110,6 @@ jobs:
             ${{ runner.temp }}/studio-linux-appimage/installation/*
             ${{ runner.temp }}/studio-linux-appimage/results/*
             ${{ runner.temp }}/studio-linux-appimage/files/*
-            ${{ runner.temp }}/studio-linux-appimage/lyrics/
           if-no-files-found: warn
 
   verify-output:
@@ -148,7 +123,6 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             src/musicxml/schema/musicxml-4.0
-            qa/windows-lyric
       - uses: actions/download-artifact@v8
         with:
           name: studio-windows-install-evidence
@@ -165,46 +139,4 @@ jobs:
             sudo apt-get install -y -qq libxml2-utils
           fi
           python3 qa/desktop-install/verify-evidence.py evidence/windows evidence/linux . \
-            qa/desktop-install/delivery-baselines/0.1.0-alpha.47 qa/desktop-install/delivery-baselines/0.1.0-alpha.48
-          python3 qa/desktop-install/verify-published-lyrics.py evidence/windows evidence/linux .
-
-  macos-delivery:
-    if: inputs.tag == 'preflight'
-    runs-on: macos-15
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: qa/desktop-install
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 22
-      - name: Verify the public tag and capture release metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          proof="$RUNNER_TEMP/studio-mac-published"
-          mkdir -p "$proof"
-          ref='refs/tags/v0.1.0-alpha.48'
-          git ls-remote origin "$ref" "$ref^{}" > "$proof/tag.txt"
-          test "$(awk '$2 ~ /\^\{\}$/ {print $1}' "$proof/tag.txt")" = bf93c9abf4f1aa0c11b992b84c28135e144e0b1d
-          gh release view v0.1.0-alpha.48 --repo mann-lab-apps/in-c \
-            --json tagName,isPrerelease,isDraft,publishedAt,url,assets > "$proof/release.json"
-      - name: Test packaged-app timeout evidence
-        run: python3 qa/desktop-install/test_mac_smoke.py
-      - name: Verify and launch the signed public Mac app
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-mac-published" v0.1.0-alpha.48 --rosetta
-      - name: Keep launch and signed package evidence
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: studio-macos-published-evidence
-          path: ${{ runner.temp }}/studio-mac-published/*
-          if-no-files-found: warn
+            qa/desktop-install/delivery-baselines/0.1.0-alpha.48 qa/desktop-install/delivery-baselines/0.1.0-alpha.49

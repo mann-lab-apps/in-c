@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 
-windows, linux, source, release46, release47 = (Path(arg).resolve() for arg in sys.argv[1:])
+windows, linux, source, previous_release, candidate_release = (Path(arg).resolve() for arg in sys.argv[1:])
 schema = source / "src/musicxml/schema/musicxml-4.0"
 schema_env = {**os.environ, "XML_CATALOG_FILES": (schema / "catalog.xml").as_uri()}
 
@@ -72,10 +72,10 @@ def check_mxl(file, native_file, report):
                    input=xml, env=schema_env, check=True)
 
 
-published_roots = {"0.1.0-alpha.47": release46, "0.1.0-alpha.48": release47}
+published_roots = {"0.1.0-alpha.48": previous_release, "0.1.0-alpha.49": candidate_release}
 published_commits = {
-    "0.1.0-alpha.47": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
     "0.1.0-alpha.48": "bf93c9abf4f1aa0c11b992b84c28135e144e0b1d",
+    "0.1.0-alpha.49": "96e987b63d1fb8605d58472287f6d703eb489242",
 }
 
 def check_assets(root, platform, suffixes):
@@ -102,15 +102,15 @@ def check_assets(root, platform, suffixes):
 
 
 install_summary = read(unique(windows, "summary.json"))
-setup_names = ("alpha48-fresh", "alpha47-installed", "alpha48-upgrade", "alpha47-reinstalled")
+setup_names = ("alpha49-fresh", "alpha48-installed", "alpha49-upgrade", "alpha48-reinstalled")
 fresh_setup, published, upgrade, reinstalled = (read(unique(windows, name + ".json")) for name in setup_names)
-previous_version = "0.1.0-alpha.47"
-candidate_version = "0.1.0-alpha.48"
+previous_version = "0.1.0-alpha.48"
+candidate_version = "0.1.0-alpha.49"
 windows_assets = check_assets(windows, "windows", (
     (previous_version, "windows-x64-setup.exe"), (candidate_version, "windows-x64-setup.exe"),
     (candidate_version, "windows-x64-portable.exe"),
 ))
-check_assets(linux, "linux", ((candidate_version, "linux-x86_64.AppImage"),))
+linux_assets = check_assets(linux, "linux", ((candidate_version, "linux-x86_64.AppImage"),))
 assert install_summary["arch"] == "X64" and install_summary["filesystem"] == "NTFS"
 assert install_summary["portableSha256"] == windows_assets[candidate_version, "windows-x64-portable.exe"]
 assert install_summary["appId"] == "com.mannlab.inc"
@@ -135,7 +135,7 @@ fresh_app = read(unique(windows, "fresh.json"))
 assert fresh_app["appAsarSha256"] == fresh_setup["appAsarSha256"]
 assert fresh_app["details"]["autosaveVersion"] == candidate_version
 check_native(unique(windows, "fresh.chromatics"), fresh_app["details"], 3)
-print("PASS Windows fresh installed published alpha.48, saved and reopened v3")
+print("PASS Windows fresh installed published alpha.49, saved and reopened v3")
 
 for version in (2, 3):
     key = f"v{version}"
@@ -160,16 +160,16 @@ for version in (2, 3):
     assert old_snapshot["score"] == new_snapshot["score"]
     recovered = unique(windows, f"recovered-{key}.chromatics")
     check_native(recovered, new["details"], version, old_snapshot)
-    print("PASS Windows alpha.47 to alpha.48 upgrade, recovery and reopen", key)
+    print("PASS Windows alpha.48 to alpha.49 upgrade, recovery and reopen", key)
 
     old_reader = read(unique(windows, f"previous-read-{key}.json"))
     assert old_reader["appAsarSha256"] == published["appAsarSha256"]
     assert old_reader["expectedAppVersion"] == previous_version and old_reader["profile"] != new["profile"]
     assert old_reader["details"]["original"] == digest(recovered)
-    roundtrip = unique(windows, f"alpha47-roundtrip-{key}.chromatics")
+    roundtrip = unique(windows, f"alpha48-roundtrip-{key}.chromatics")
     check_native(roundtrip, old_reader["details"], version, read(recovered))
     assert read(roundtrip)["score"].get("hairpins") == read(recovered)["score"].get("hairpins")
-    print("PASS published alpha.47 opens and round-trips alpha.48 Native", key)
+    print("PASS published alpha.48 opens and round-trips alpha.49 Native", key)
 
 for root, expected_platform in ((windows, "win32"), (linux, "linux")):
     delivery = read(unique(root, "distribution.json"))
@@ -209,3 +209,21 @@ assert portable_default["details"]["recentFromInstalled"] and portable_default["
 installed_file = unique(windows, portable_default["details"]["installedFile"])
 assert digest(installed_file) == portable_default["details"]["sha256"] == installed_default["details"]["savedSha256"]
 print("PASS Windows portable default profile sees and reopens the installed application's recent score")
+
+for root, expected_platform, executable_hash in (
+    (windows, "win32", fresh_setup["executableSha256"]),
+    (linux, "linux", linux_assets[candidate_version, "linux-x86_64.AppImage"]),
+):
+    smoke = read(unique(root, "delivered-smoke.json"))
+    assert smoke["platform"] == expected_platform and smoke["arch"] == "x64"
+    assert smoke["executableSha256"] == executable_hash
+    assert smoke["exitCode"] == 0 and smoke["signal"] is None
+    assert smoke["lastStage"] == "backup-viewports"
+    assert smoke["remainingProfileEntries"] == smoke["unexpectedTemporaryEntries"] == []
+    for check in ("hasNativeProjectRoundTrip", "hasNativeRecoveryRoundTrip",
+                  "hasNativeBackupUiRecovery", "hasMxlRoundTrip", "hasPartViewPdfFileWrite"):
+        assert smoke["certificate"][check] is True, check
+    print("PASS verify:package on verified published executable", expected_platform)
+mount_line = unique(linux, "delivered-smoke-mount.txt").read_text().strip()
+assert mount_line.startswith(f"fuse.Ddirori-Studio-{candidate_version}-linux-x86_64.AppImage "), mount_line
+print("PASS Linux FUSE mount also witnessed during verify:package")
