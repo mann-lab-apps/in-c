@@ -369,7 +369,12 @@ async function verifyCase(qa, input, outcome) {
   if (composing) {
     if (outcome === 'enter') await insert(text)
     else await compose('')
-    await waitFor(async () => !(await qa.state()).composing, 'composition finishes')
+    // The score redraw can briefly remove the input. Observe the replacement
+    // on the same lyric with restored focus before issuing a fresh key.
+    await waitFor(async () => {
+      const editor = await qa.state()
+      return editor.event === pos && editor.focused && !editor.composing
+    }, 'focused lyric after composition and score redraw')
     assert.ok((await qa.events()).some(event => event.type === 'compositionend'))
   }
   const firstKey = await qa.state()
