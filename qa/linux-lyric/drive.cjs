@@ -180,11 +180,16 @@ async function ownedApp(label, action) {
     await paint()
   }
   const events = () => run(() => window.__qaEvents ?? [])
-  const step = name => { stage = name }
+  const step = name => {
+    stage = name
+    console.log(label + ': ' + stage)
+    write(path.join(files, 'stage.json'), { stage })
+  }
   let mount
   let launch
   let finished
   try {
+    step('connect to the mounted application')
     const target = await waitFor(async () => {
       try {
         const targets = await (await fetch('http://127.0.0.1:' + port + '/json/list',
@@ -230,10 +235,8 @@ async function ownedApp(label, action) {
       mount, appAsarSha256: digest(asar), executableSha256: digest(application) }
     write(path.join(files, 'launch.json'), launch)
     socket = new WebSocket(target.webSocketDebuggerUrl)
-    await new Promise((resolve, reject) => {
-      socket.addEventListener('open', resolve, { once: true })
-      socket.addEventListener('error', reject, { once: true })
-    })
+    socket.addEventListener('error', event => console.error(label, event.message))
+    await waitFor(() => socket.readyState === WebSocket.OPEN, 'owned renderer WebSocket', 8000)
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data)
       const handler = pending.get(message.id)
@@ -274,20 +277,38 @@ async function ownedApp(label, action) {
   } finally {
     if (socket?.readyState === WebSocket.OPEN) {
       await Promise.race([call('Browser.close').catch(() => undefined), delay(1500)])
-      socket.close()
     }
+    socket?.close()
     let outcome = await Promise.race([exit, delay(3000).then(() => undefined)])
+    let forced = false
     if (!outcome) {
-      child.kill()
-      outcome = await exit
+      forced = true
+      step('terminate owned app after close deadline')
+      if (appPid && appPid !== child.pid) {
+        const kernelExecutable = '/proc/' + appPid + '/exe'
+        if (fs.existsSync(kernelExecutable) && fs.readlinkSync(kernelExecutable) === launch.kernelExecutable) {
+          process.kill(appPid, 'SIGKILL')
+        }
+      } else {
+        child.kill('SIGKILL')
+      }
+      outcome = await Promise.race([exit, delay(6000).then(() => undefined)])
+      if (!outcome) {
+        child.kill('SIGKILL')
+        outcome = await Promise.race([exit, delay(3000).then(() => undefined)])
+      }
     }
+    assert.ok(outcome, 'AppImage process exited before the cleanup deadline')
     if (mode === 'fuse') {
       await waitFor(() => !fs.readFileSync('/proc/self/mountinfo', 'utf8').includes(scratch + '/.mount_'),
         'AppImage FUSE mount released', 6000)
     }
     fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 })
-    write(path.join(files, 'cleanup.json'), { outcome, scratchRemoved: !fs.existsSync(scratch), mountReleased: mode === 'fuse' })
-    if (finished) assert.equal(outcome.code, 0, 'The packaged app exits normally')
+    write(path.join(files, 'cleanup.json'), { outcome, forced, scratchRemoved: !fs.existsSync(scratch), mountReleased: mode === 'fuse' })
+    if (finished) {
+      assert.equal(forced, false, 'The packaged app exits without force')
+      assert.equal(outcome.code, 0, 'The packaged app exits normally')
+    }
   }
 }
 

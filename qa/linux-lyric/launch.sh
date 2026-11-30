@@ -22,4 +22,4 @@ if [[ "$fuse" != true ]]; then
   mode=extracted
 fi
 printf '%s\n' "$mode" > "$proof/launch-mode.txt"
-dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1050x24' node qa/linux-lyric/drive.cjs "$command" "$work" "$proof" "$(sha256sum "$asar" | cut -d ' ' -f 1)" "$mode"
+timeout --kill-after=10s 6m dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1050x24' node qa/linux-lyric/drive.cjs "$command" "$work" "$proof" "$(sha256sum "$asar" | cut -d ' ' -f 1)" "$mode"
