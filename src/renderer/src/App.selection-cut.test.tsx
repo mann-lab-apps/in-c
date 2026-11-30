@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import {fireEvent,render,screen,waitFor} from '@testing-library/react'
+import {fireEvent,render,screen,waitFor,within} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
 import {mkdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
@@ -12,6 +12,13 @@ import {serializeMidi} from './midi/serialize-midi'
 import {chooseSelectionFilter,chooseSpanReference,openStudioWorkspace,playbackMockState,registerAppTestHooks} from './App.test-harness'
 registerAppTestHooks()
 const label='선택 음표·쉼표 잘라내기'
+
+const appMenu = () => within(screen.getByRole('navigation', { name: '앱 메뉴' }))
+function selectNote(id: string, options?: { shiftKey: boolean }) {
+  const preview = within(screen.getByTestId('notation-preview'))
+  fireEvent.click(preview.getByRole('button', { name: id + ' 선택' }), options)
+}
+
 async function setup(range=false,variant:'base'|'tie'|'full-rest'|'octave'|'span'|'notes-filter'|'rests-filter'|'slur-endpoint'='base'){
  window.history.replaceState({},'','/?fixture=release-test')
  const score=createPracticeLoopFixture(),first=score.parts[0].staves[0].measures[0].voices[0].events[0]
@@ -25,21 +32,26 @@ async function setup(range=false,variant:'base'|'tie'|'full-rest'|'octave'|'span
  if(variant==='slur-endpoint')score.slurs=[{id:'cut-affected-slur',startEventId:'upper-note-0',endEventId:'upper-note-2',engraving:{offsetY:0,height:4}},{id:'cut-neighbor-slur',startEventId:'upper-note-2',endEventId:'upper-note-3',engraving:{offsetY:-2,height:2}}]
  const project=decodeNativeProject(encodeNativeProject(createNativeProject(score)))
  vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/fixture/cut.chromatics',fileName:'cut.chromatics',contents:encodeNativeProject(project)})
- const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score))
- fireEvent.click(screen.getByRole('button',{name:'upper-note-0 선택'}));if(range)fireEvent.click(screen.getByRole('button',{name:'upper-note-1 선택'}),{shiftKey:true})
+ const {App}=await import('./App')
+ render(<App/>)
+ openStudioWorkspace('파일')
+ const fileActions = within(screen.getByRole('group', { name: '파일 작업' }))
+ fireEvent.click(fileActions.getByRole('button', { name: '프로젝트 열기' }))
+ await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score))
+ selectNote('upper-note-0');if(range)selectNote('upper-note-1', { shiftKey: true })
  const selection:EditorSelection=range?{type:'range',eventIds:['upper-note-0','upper-note-1'],anchorEventId:'upper-note-0',focusEventId:'upper-note-1'}:{type:'event',eventId:'upper-note-0'}
  return{project,selection}
 }
 for(const range of[false,true])it.each(['control','command','menu','toolbar'] as const)(`cuts ${range?'a simple range':'one note'} via %s and restores exactly with one undo`,async action=>{
  const {project,selection}=await setup(range),expected=applyScoreCommand(project.score,buildFilteredDeleteCommand(project.score,selection,{eventTypes:'notes-and-rests'})!).score
- if(action==='menu'){fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:label}))}
- else if(action==='toolbar'){openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:label}))}
+ if(action==='menu'){fireEvent.click(appMenu().getByRole('button',{name:'편집'}));fireEvent.click(appMenu().getByRole('menuitem',{name:label}))}
+ else if(action==='toolbar'){openStudioWorkspace('파일');fireEvent.click(within(screen.getByRole('group', { name: '선택 편집' })).getByRole('button', { name: label }))}
  else fireEvent.keyDown(window,{key:'x',code:'KeyX',ctrlKey:action==='control',metaKey:action==='command'})
  expect(playbackMockState.lastScore).toEqual(expected);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(expected)
  // Clipboard is a snapshot of the source, not the now-cleared selection.
- fireEvent.click(screen.getByRole('button',{name:'lower-note-4 선택'}));if(range)fireEvent.click(screen.getByRole('button',{name:'lower-note-5 선택'}),{shiftKey:true})
+ selectNote('lower-note-4');if(range)selectNote('lower-note-5', { shiftKey: true })
  fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
  const pastedScore=structuredClone(playbackMockState.lastScore!)
  const pasted=playbackMockState.lastScore!.parts[1].staves[0].measures[1].voices[0].events
@@ -56,16 +68,16 @@ for(const range of[false,true])it.each(['control','command','menu','toolbar'] as
 })
 it.each(['notes-filter','rests-filter','slur-endpoint'] as const)('composes existing %s copy/clear and preserves the exact one-undo contract',async kind=>{
  const {project}=await setup(true,kind),filter=kind==='notes-filter'?'notes':kind==='rests-filter'?'rests':'notes-and-rests',sourceIds=kind==='slur-endpoint'?['upper-note-0','upper-note-1']:['upper-note-0','upper-note-1','upper-note-2','upper-note-3']
- if(sourceIds.length===4)fireEvent.click(screen.getByRole('button',{name:'upper-note-3 선택'}),{shiftKey:true})
+ if(sourceIds.length===4)selectNote('upper-note-3', { shiftKey: true })
  const selection:EditorSelection={type:'range',eventIds:sourceIds,anchorEventId:sourceIds[0],focusEventId:sourceIds.at(-1)!}
  const cleared=applyScoreCommand(project.score,buildFilteredDeleteCommand(project.score,selection,{eventTypes:filter})!).score
  openStudioWorkspace('파일');chooseSelectionFilter('선택 필터',filter)
- fireEvent.click(screen.getByRole('button',{name:'편집'}));expect(screen.getByRole('menuitem',{name:label})).toBeEnabled();fireEvent.click(screen.getByRole('menuitem',{name:label}))
+ fireEvent.click(appMenu().getByRole('button',{name:'편집'}));expect(appMenu().getByRole('menuitem',{name:label})).toBeEnabled();fireEvent.click(appMenu().getByRole('menuitem',{name:label}))
  expect(playbackMockState.lastScore).toEqual(cleared);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
  if(kind==='slur-endpoint')expect(cleared.slurs).toEqual([project.score.slurs![1]])
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score)
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(cleared)
- fireEvent.click(screen.getByRole('button',{name:'lower-note-4 선택'}));fireEvent.click(screen.getByRole('button',{name:'lower-note-5 선택'}),{shiftKey:true})
+ selectNote('lower-note-4');selectNote('lower-note-5', { shiftKey: true })
  if(kind==='rests-filter'){
   fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(cleared);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
   openStudioWorkspace('파일');chooseSelectionFilter('선택 필터','notes-and-rests')
@@ -86,19 +98,19 @@ it('keeps modified, composition and textbox X out of score editing',async()=>{
 })
 it.each(['tie','full-rest','octave','span','cross-measure','input','object-filter','event-filter'] as const)('keeps the prior clipboard and exact score/undo when %s cannot be cut',async kind=>{
  const {project}=await setup(false,['tie','full-rest','octave','span'].includes(kind)?kind as 'tie'|'full-rest'|'octave'|'span':'base')
- fireEvent.click(screen.getByRole('button',{name:'lower-note-0 선택'}));fireEvent.keyDown(window,{key:'c',code:'KeyC',ctrlKey:true})
- fireEvent.click(screen.getByRole('button',{name:'upper-note-0 선택'}))
+ selectNote('lower-note-0');fireEvent.keyDown(window,{key:'c',code:'KeyC',ctrlKey:true})
+ selectNote('upper-note-0')
  if(kind==='span')chooseSpanReference('slur:cut-slur')
- if(kind==='cross-measure')fireEvent.click(screen.getByRole('button',{name:'upper-note-4 선택'}),{shiftKey:true})
+ if(kind==='cross-measure')selectNote('upper-note-4', { shiftKey: true })
  if(kind==='input')fireEvent.keyDown(window,{key:'n',code:'KeyN'})
  if(kind==='object-filter'){openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','dynamics')}
  if(kind==='event-filter'){openStudioWorkspace('파일');chooseSelectionFilter('선택 필터','rests')}
- fireEvent.click(screen.getByRole('button',{name:'편집'}));expect(screen.getByRole('menuitem',{name:label})).toBeDisabled();fireEvent.keyDown(screen.getByRole('menuitem',{name:label}),{key:'Escape',code:'Escape'})
+ fireEvent.click(appMenu().getByRole('button',{name:'편집'}));expect(appMenu().getByRole('menuitem',{name:label})).toBeDisabled();fireEvent.keyDown(appMenu().getByRole('menuitem',{name:label}),{key:'Escape',code:'Escape'})
  fireEvent.keyDown(window,{key:'x',code:'KeyX',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
  if(kind==='input')fireEvent.keyDown(window,{key:'Escape',code:'Escape'})
  if(kind==='object-filter'){openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','none')}
  if(kind==='event-filter'){openStudioWorkspace('파일');chooseSelectionFilter('선택 필터','notes-and-rests')}
- fireEvent.click(screen.getByRole('button',{name:'upper-note-4 선택'}));fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
+ selectNote('upper-note-4');fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
  const pasted=playbackMockState.lastScore!.parts[0].staves[0].measures[1].voices[0].events[0]
  expect(pasted).toMatchObject({type:'note',pitch:{step:'E',octave:4}});expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
  const guardPasted=structuredClone(playbackMockState.lastScore!)
