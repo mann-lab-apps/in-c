@@ -1,5 +1,5 @@
-name: Release (macOS articulation QA)
-run-name: macOS articulation QA / ${{ inputs.scope }}
+name: Release (macOS articulation candidate QA)
+run-name: macOS articulation candidate QA / ${{ inputs.scope }}
 
 on:
   workflow_dispatch:
@@ -16,8 +16,6 @@ on:
         options:
           - shard
           - file
-          - staccato
-          - accent
 
 permissions:
   contents: read
@@ -27,30 +25,45 @@ jobs:
     if: inputs.tag == 'preflight' && github.ref == 'refs/heads/qa/studio-macos-articulation-timing-20261130'
     runs-on: macos-15
     timeout-minutes: 55
+    env:
+      CANDIDATE_SHA: a9c6807ac21b28bf76a6330758dd04b699661a06
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 2
+          path: qa-source
           persist-credentials: false
-      - name: Verify checked-out source
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          path: candidate
+          persist-credentials: false
+      - name: Verify the candidate and apply test-only phase markers
+        working-directory: candidate
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git rev-parse HEAD^)" = bf93c9abf4f1aa0c11b992b84c28135e144e0b1d
+          test "$(git -C ../qa-source rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git diff --exit-code
+          git apply ../qa-source/qa/macos-articulation-timing/candidate-phases.patch
+          git diff --check
+          test "$(git diff --name-only)" = src/renderer/src/App.articulation-palette-drag.test.tsx
       - uses: actions/setup-node@v6
         with:
           node-version: 22.23.5
           cache: npm
+          cache-dependency-path: candidate/package-lock.json
       - run: npm ci
+        working-directory: candidate
       - name: Run with phase and case timing
         shell: bash
+        working-directory: candidate
         env:
           TEST_SCOPE: ${{ inputs.scope }}
-        run: bash qa/macos-articulation-timing/run.sh "$TEST_SCOPE" "$RUNNER_TEMP/studio-articulation-timing"
+        run: bash ../qa-source/qa/macos-articulation-timing/run.sh "$TEST_SCOPE" "$RUNNER_TEMP/studio-articulation-timing"
       - name: Upload test and timeout diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: studio-articulation-timing-macos-${{ inputs.scope }}
+          name: studio-articulation-timing-macos-candidate-${{ inputs.scope }}
           path: ${{ runner.temp }}/studio-articulation-timing/*
           if-no-files-found: warn

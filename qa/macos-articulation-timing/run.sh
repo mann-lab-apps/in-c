@@ -24,6 +24,7 @@ export STUDIO_CI_CASE_FILE="$evidence/cases.jsonl"
 args+=(--reporter=default "--reporter=$PWD/qa/macos-release-timing/case-timings.mjs")
 {
   printf 'source_sha=%s\nscope=%s\n' "$(git rev-parse HEAD)" "$scope"
+  printf 'qa_sha=%s\ntest_blob=%s\n' "${GITHUB_SHA:-local}" "$(git hash-object "$target")"
   printf 'node=%s\nnpm=%s\n' "$(node -v)" "$(npm -v)"
   printf 'runner=%s\nimage_version=%s\nrun_id=%s\nattempt=%s\n' \
     "${ImageOS:-local}" "${ImageVersion:-local}" "${GITHUB_RUN_ID:-local}" "${GITHUB_RUN_ATTEMPT:-local}"
