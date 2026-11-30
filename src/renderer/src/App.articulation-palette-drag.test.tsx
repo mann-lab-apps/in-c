@@ -9,10 +9,11 @@ import {createNativeProject,decodeNativeProject,encodeNativeProject} from '../..
 import {serializeMidi} from './midi/serialize-midi'
 import {playbackMockState,registerAppTestHooks,chooseSpanReference,chooseScoreView} from './App.test-harness'
 import {createRest,type Articulation} from '../../score-core'
+import {createPhaseTrace} from './metadata-ci-phase-probe'
 registerAppTestHooks()
 const names={staccato:'스타카토',accent:'악센트',tenuto:'테누토',marcato:'마르카토'} as const
 function transfer(){const values:Record<string,string>={};return{effectAllowed:'none',dropEffect:'none',get types(){return Object.keys(values)},setData:vi.fn((type:string,value:string)=>{values[type]=value}),getData:(type:string)=>values[type]??''}}
-async function setup(value:Articulation='staccato',already=false,attached=false){
+async function setup(value:Articulation='staccato',already=false,attached=false,trace?:(phase:string)=>void){
  window.history.replaceState({},'','/?fixture=release-test');const score=createPracticeLoopFixture();score.title='표현 기호 끌기 '+value
  const first=score.parts[0].staves[0].measures[0].voices[0].events[0],bar=score.parts[1].staves[0].measures[1],target=bar.voices[0].events[0]
  if(first.type!=='note'||target.type!=='note')throw Error('Note fixture required')
@@ -22,17 +23,41 @@ async function setup(value:Articulation='staccato',already=false,attached=false)
  const voice=score.parts[0].staves[0].measures[0].voices[0],rest=voice.events[3];voice.events[3]=createRest({id:rest.id,position:rest.position,duration:rest.duration})
  const project=decodeNativeProject(encodeNativeProject(createNativeProject(score)))
  vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'articulation.chromatics',filePath:'/fixture/articulation.chromatics',contents:encodeNativeProject(project)})
- const{App}=await import('./App');render(<App/>);fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score));fireEvent.click(screen.getByRole('button',{name:first.id+' 선택'}));fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}));fireEvent.click(screen.getByRole('button',{name:'표현 기호'}))
+ trace?.('fixture ready')
+ const{App}=await import('./App')
+ trace?.('app imported')
+ render(<App/>)
+ trace?.('app rendered')
+ fireEvent.click(screen.getByRole('button',{name:'파일'}))
+ fireEvent.click(screen.getByRole('menuitem',{name:'프로젝트 열기'}))
+ trace?.('project open requested')
+ await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score))
+ trace?.('project open verified')
+ fireEvent.click(screen.getByRole('button',{name:first.id+' 선택'}))
+ fireEvent.click(screen.getByRole('button',{name:'추가'}))
+ fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}))
+ fireEvent.click(screen.getByRole('button',{name:'표현 기호'}))
  const tile=screen.getByRole('button',{name:names[value]+' 적용 또는 해제'}),node=document.createElementNS('http://www.w3.org/2000/svg','g');node.classList.add('notation-event','vf-stavenote');node.dataset.eventId=target.id;node.dataset.measureId=bar.id;node.getBoundingClientRect=()=>({x:100,y:200,left:100,top:200,right:120,bottom:240,width:20,height:40,toJSON(){}});screen.getByTestId('notation-preview').append(node)
  return{project,first,target,bar,tile,node,value}
 }
 function writeCase(value:Articulation,project:ReturnType<typeof createNativeProject>,changed:typeof project.score,meta:object){const dir=process.env.STUDIO_ARTICULATION_DRAG_QA_DIR;if(!dir)return;mkdirSync(dir,{recursive:true});for(const[id,score]of[['source',project.score],['expected',changed]]as const)writeFileSync(join(dir,value+'-'+id+'.chromatics'),encodeNativeProject({...project,score}),{flag:'wx'});writeFileSync(join(dir,value+'.json'),JSON.stringify(meta,null,2),{flag:'wx'});writeFileSync(join(dir,value+'.mid'),Buffer.from(serializeMidi(changed)),{flag:'wx'})}
 it.each(['staccato','accent','tenuto','marcato']as const)('adds %s only to the dropped event and preserves source, other marks and one undo',async value=>{
- const{project,first,target,bar,tile,node}=await setup(value),data=transfer();expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.dragOver(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);expect(screen.getByLabelText('표현 기호 끌기 안내')).toHaveTextContent('2마디');expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument()
+ const trace=createPhaseTrace('articulation-'+value)
+ trace('start')
+ const{project,first,target,bar,tile,node}=await setup(value,false,false,trace),data=transfer();
+ trace('palette ready')
+ expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.dragOver(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);expect(screen.getByLabelText('표현 기호 끌기 안내')).toHaveTextContent('2마디');expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument()
+ trace('drag start and hover verified')
  fireEvent.drop(node,{dataTransfer:data});const changed=structuredClone(playbackMockState.lastScore!),expected=structuredClone(project.score),event=expected.parts[1].staves[0].measures[1].voices[0].events[0];if(event.type!=='note')throw Error('Note');event.articulations=[...event.articulations!,value];expect(changed).toEqual(expected);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',target.id);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정');expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument();expect(decodeNativeProject(encodeNativeProject({...project,score:changed})).score).toEqual(changed)
+ trace('drop and persistence verified')
  const again=transfer();fireEvent.dragStart(tile,{dataTransfer:again});fireEvent.drop(node,{dataTransfer:again});expect(playbackMockState.lastScore).toEqual(changed);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
- fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',first.id);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(changed);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',target.id)
+ trace('duplicate drop verified')
+ fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',first.id)
+ trace('undo verified')
+ fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(changed);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',target.id)
+ trace('redo verified')
  writeCase(value,project,changed,{value,label:names[value],firstEventId:first.id,targetEventId:target.id,targetMeasureId:bar.id})
+ trace('complete')
 })
 it('does not remove an existing dropped mark or create an empty undo',async()=>{
  const{project,tile,node,target}=await setup('staccato',true),data=transfer();expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',target.id)
