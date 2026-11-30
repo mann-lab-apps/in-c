@@ -199,17 +199,26 @@ async function ownedApp(label, action) {
     assert.equal(digest(asar), expectedAsar)
     const appDir = path.dirname(path.dirname(asar))
     const application = path.join(appDir, 'in-c')
-    appPid = Number(fs.readdirSync('/proc').find(pid => {
-      if (!/^\d+$/.test(pid)) return false
+    const window = await waitFor(() => {
+      let visible
       try {
-        const argv = fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0')
-        return argv.includes('--remote-debugging-port=' + port) && !argv.some(arg => arg.startsWith('--type=')) &&
-          fs.readlinkSync('/proc/' + pid + '/exe') === application
-      } catch {
-        return false
+        visible = xdotool('search', '--onlyvisible', '--name', '.').trim().split('\n')
+      } catch (error) {
+        if (error.status !== 1) throw error
+        return undefined
       }
-    }))
-    assert.ok(appPid, 'Find the app process of the owned debug session')
+      for (const id of visible) {
+        try {
+          const pid = Number(xdotool('getwindowpid', id).trim())
+          const kernelExecutable = fs.readlinkSync('/proc/' + pid + '/exe')
+          if (kernelExecutable === fs.realpathSync(application)) return { id, pid, kernelExecutable }
+        } catch (error) {
+          if (error.status !== 1 && error.code !== 'ENOENT' && error.code !== 'ESRCH') throw error
+        }
+      }
+      return undefined
+    }, 'X11 window of the app in the verified package mount')
+    appPid = window.pid
     if (mode === 'fuse') {
       assert.equal(path.dirname(appDir), scratch)
       mount = fs.readFileSync('/proc/self/mountinfo', 'utf8').split('\n').find(line => line.includes(' ' + appDir + ' '))
@@ -217,7 +226,8 @@ async function ownedApp(label, action) {
     } else {
       assert.equal(appDir, path.dirname(app))
     }
-    launch = { mode, application, appPid, mount, appAsarSha256: digest(asar), executableSha256: digest(application) }
+    launch = { mode, application, appPid, windowId: window.id, kernelExecutable: window.kernelExecutable,
+      mount, appAsarSha256: digest(asar), executableSha256: digest(application) }
     write(path.join(files, 'launch.json'), launch)
     socket = new WebSocket(target.webSocketDebuggerUrl)
     await new Promise((resolve, reject) => {
