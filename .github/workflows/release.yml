@@ -28,11 +28,11 @@ permissions:
 
 env:
   BASE_SHA: 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
-  PRODUCT_SHA: 22b103318f370acdfce7e0b97eb9ddff2431099a
+  PRODUCT_SHA: 2968a4218396f41d7c7b961a642fc427d9013fca
 
 jobs:
   input-method-inventory:
-    if: github.ref == 'refs/heads/qa/studio-windows-ime-followup' && inputs.tag == 'preflight' && inputs.task == 'probe'
+    if: github.ref == 'refs/heads/qa/studio-windows-ime-fixed-20261130' && inputs.tag == 'preflight' && inputs.task == 'probe'
     runs-on: ${{ matrix.image }}
     timeout-minutes: 8
     strategy:
@@ -57,7 +57,7 @@ jobs:
           if-no-files-found: warn
 
   score-pdf:
-    if: github.ref == 'refs/heads/qa/studio-windows-ime-followup' && inputs.tag == 'preflight' && inputs.task != 'package'
+    if: github.ref == 'refs/heads/qa/studio-windows-ime-fixed-20261130' && inputs.tag == 'preflight' && inputs.task != 'package'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -114,7 +114,7 @@ jobs:
           if-no-files-found: warn
 
   packaged-windows:
-    if: github.ref == 'refs/heads/qa/studio-windows-ime-followup' && inputs.tag == 'preflight' && inputs.task == 'package'
+    if: github.ref == 'refs/heads/qa/studio-windows-ime-fixed-20261130' && inputs.tag == 'preflight' && inputs.task == 'package'
     runs-on: ${{ inputs.windows_image }}
     timeout-minutes: 30
     steps:
@@ -131,7 +131,9 @@ jobs:
           $proof = (New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'studio-lyrics-proof')).FullName
           git fetch --no-tags --depth=1 origin $env:PRODUCT_SHA
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code $env:PRODUCT_SHA -- src scripts package.json package-lock.json
+          git diff --exit-code $env:PRODUCT_SHA HEAD -- . ':(exclude).github/workflows/release.yml' ':(exclude)qa/windows-lyric'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git rev-parse "${env:PRODUCT_SHA}^{tree}" | Set-Content (Join-Path $proof 'product-tree.txt')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           git rev-parse HEAD | Set-Content (Join-Path $proof 'qa-sha.txt')
           $env:PRODUCT_SHA | Set-Content (Join-Path $proof 'product-sha.txt')

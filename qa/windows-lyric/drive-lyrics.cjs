@@ -280,19 +280,19 @@ async function verifyCase(qa, input, outcome) {
   qa.step('handle the composition boundary')
   const key = outcome === 'enter' ? 'Enter' : 'Escape'
   let firstKey
+  let firstHistory
   if (input === 'windows-ime') {
     send(key)
     await delay(250)
     firstKey = await qa.state()
-    assert.equal(firstKey.event, pos)
-    assert.equal(await qa.history(), '0회 수정')
-    if (firstKey.composing) {
-      // Different Microsoft IME modes can keep marked text after the first key.
-      send(key)
-      await delay(220)
-    }
-    await waitFor(async () => !(await qa.state()).composing, 'native composition finishes')
-    if (outcome === 'enter') assert.equal((await qa.state()).value, '하')
+    firstHistory = await qa.history()
+    write(path.join(qa.files, 'first-key.json'), { state: firstKey, history: firstHistory, events: await qa.events() })
+    await qa.capture('first-key')
+    requireVisible(firstKey)
+    assert.equal(firstHistory, '0회 수정')
+    assert.equal(firstKey.composing, false, 'The first physical key finishes the Microsoft composition')
+    assert.equal(firstKey.retained, true, 'The same editor remains focused')
+    if (outcome === 'enter') assert.equal(firstKey.value, '하')
     send(key)
   } else {
     if (outcome === 'enter') await qa.call('Input.insertText', { text: '하' })
@@ -317,7 +317,7 @@ async function verifyCase(qa, input, outcome) {
   const final = await qa.state()
   await qa.capture('after-command')
 
-  qa.step('save and reopen Native and export MusicXML')
+  qa.step('save and reopen Native')
   const score = read(fixture).score
   const notes = score.parts[0].staves[0].measures[0].voices[0].events
   assert.deepEqual(notes.slice(0, 3).map(n => n.lyrics[0].text), ['저', '에', '서'])
@@ -329,11 +329,31 @@ async function verifyCase(qa, input, outcome) {
   assert.equal(await qa.history(), '0회 수정')
   await qa.save('reopened.chromatics')
   assert.deepEqual(read(path.join(qa.files, 'reopened.chromatics')).score, score)
+  const formats = ['musicxml', 'mxl']
+  qa.step('export MusicXML and MXL')
   await qa.menu('내보내기 설정')
-  await qa.click('MusicXML 내보내기')
-  qa.choose('MusicXML 내보내기', 'lyrics.musicxml')
-  assert.ok(await waitFor(() => fs.existsSync(path.join(qa.files, 'lyrics.musicxml')), 'MusicXML export'))
-  return { input, outcome, status: 'passed', narrowWindow, widerWindow, plain, composing, resized, firstKey, final,
+  for (const format of formats) {
+    const name = 'lyrics.' + format
+    await qa.click('MusicXML 내보내기')
+    qa.choose('MusicXML 내보내기', name)
+    await waitFor(async () => (await qa.run(() => document.querySelector('.editor-status')?.textContent ?? ''))
+      .includes(name + '로 MusicXML을 내보냈습니다'), name + ' export')
+    assert.ok(fs.statSync(path.join(qa.files, name)).size > 0)
+  }
+  qa.step('reopen MusicXML and MXL')
+  const imported = {}
+  for (const format of formats) {
+    const name = 'lyrics.' + format
+    await qa.menu('MusicXML 가져오기')
+    qa.choose('MusicXML 가져오기', name)
+    await waitFor(async () => (await qa.run(() => document.querySelector('.editor-status')?.textContent ?? ''))
+      .includes(name + '을 가져왔습니다'), name + ' import')
+    imported[format] = await qa.run(() => [...document.querySelectorAll('.notation-lyric[data-lyric-number="1"]')]
+      .map(node => node.textContent))
+    assert.deepEqual(imported[format], ['저', committed, '서'])
+    assert.equal(await qa.history(), '0회 수정')
+  }
+  return { input, outcome, status: 'passed', narrowWindow, widerWindow, plain, composing, resized, firstKey, firstHistory, final, imported,
     events: await qa.events(), nativeKeys: messages }
 }
 
@@ -341,13 +361,16 @@ async function main() {
   const readiness = read(path.join(proof, 'ime-preflight.json'))
   const nativeOnly = process.env.STUDIO_QA_NATIVE_ONLY === 'true'
   const inputs = readiness.canAttemptNativeInput ? ['windows-ime', ...(nativeOnly ? [] : ['cdp'])] : ['cdp']
-  const failures = []
+  const failures = readiness.canAttemptNativeInput ? [] : ['Native Microsoft Korean input is unavailable']
   for (const input of inputs) {
     for (const outcome of ['enter', 'escape']) {
       const label = input + '-' + outcome
       try {
         await ownedApp(label, qa => verifyCase(qa, input, outcome))
-        if (read(path.join(proof, label, 'result.json')).status !== 'passed') break
+        if (read(path.join(proof, label, 'result.json')).status !== 'passed') {
+          failures.push(label + ': Microsoft Korean composition was not acquired')
+          break
+        }
       } catch (error) {
         failures.push(label + ': ' + String(error))
       }
