@@ -158,6 +158,11 @@ async function ownedApp(label, action) {
       bounds, other, overlaps, content: { width: innerWidth, height: innerHeight, devicePixelRatio } }
   }, selector)
   async function lyricEditor() {
+    const window = await waitFor(() => windowByName(), 'owned Studio window after the GTK chooser')
+    // Bare Xvfb leaves native focus on the root after the chooser closes.
+    // Restore the app's focus before creating a draft that can commit on blur.
+    await focus(window)
+    await waitFor(() => run(() => document.hasFocus()), 'active Studio document')
     await run(id => {
       const note = document.querySelector(`.notation-lyric[data-event-id="${id}"][data-lyric-number="1"]`)
       note.scrollIntoView({ block: 'center', inline: 'nearest' })
@@ -259,9 +264,11 @@ async function ownedApp(label, action) {
     async function press(key) {
       const window = await waitFor(() => windowByName(), 'owned Studio window for keyboard')
       const focusedWindow = xdotool('getwindowfocus').trim()
-      const before = { window, focusedWindow, editor: await state(), history: await history() }
+      const before = { window, focusedWindow, editor: await state(), history: await history(),
+        documentFocused: await run(() => document.hasFocus()) }
       write(path.join(files, 'before-command.json'), before)
       assert.equal(focusedWindow, window, 'The app already owns X11 keyboard focus')
+      assert.ok(before.documentFocused, 'The Studio document still owns keyboard focus')
       assert.ok(before.editor.focused, 'The lyric editor already owns DOM focus')
       assert.equal(before.history, '0회 수정')
       xdotool('key', '--clearmodifiers', key === 'Enter' ? 'Return' : 'Escape')
