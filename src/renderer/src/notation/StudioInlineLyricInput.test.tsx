@@ -124,6 +124,60 @@ it.each(['Escape', 'Enter'] as const)('handles a single macOS %s press in the IM
   }
 })
 
+it.each(['Escape', 'Enter'] as const)(
+  'leaves the Windows %s key that ended composition to the IME and accepts the next press',
+  key => {
+    const { editor, input, canvas } = setup()
+    const send = (event: Event, timeStamp: number) => {
+      Object.defineProperty(event, 'timeStamp', { value: timeStamp })
+      fireEvent(input, event)
+      return event
+    }
+    const keydown = (value: string, timeStamp: number, isComposing = false) =>
+      send(new KeyboardEvent('keydown', { key: value, code: '', keyCode: isComposing ? 229 : key === 'Enter' ? 13 : 27,
+        isComposing, bubbles: true, cancelable: true }), timeStamp)
+
+    fireEvent.compositionStart(input)
+    fireEvent.input(input, { target: { value: '하' } })
+    keydown('Process', 10, true)
+    send(new CompositionEvent('compositionend', { data: '하', bubbles: true }), 11.4)
+    const replay = keydown(key, 10.6)
+    expect(replay.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('하')
+    expect(editor.onCommit).not.toHaveBeenCalled()
+
+    keydown(key, 12)
+    if (key === 'Enter') {
+      expect(editor.onCommit).toHaveBeenCalledExactlyOnceWith('하', {
+        syllabic: 'single', extend: undefined, moveNext: true,
+      })
+    } else {
+      expect(input.value).toBe('기존')
+      expect(document.activeElement).toBe(canvas)
+      expect(editor.onCommit).not.toHaveBeenCalled()
+    }
+  },
+)
+
+it('accepts a fresh command after composition when Windows never replays the IME key', () => {
+  const { editor, input } = setup()
+  fireEvent.compositionStart(input)
+  fireEvent.input(input, { target: { value: '하' } })
+  const imeKey = new KeyboardEvent('keydown', { key: 'Process', code: '', keyCode: 229, isComposing: true })
+  Object.defineProperty(imeKey, 'timeStamp', { value: 10 })
+  fireEvent(input, imeKey)
+  const end = new CompositionEvent('compositionend', { data: '하' })
+  Object.defineProperty(end, 'timeStamp', { value: 11 })
+  fireEvent(input, end)
+  const next = new KeyboardEvent('keydown', { key: 'Enter', code: '', keyCode: 13, cancelable: true })
+  Object.defineProperty(next, 'timeStamp', { value: 11.1 })
+  fireEvent(input, next)
+  expect(editor.onCommit).toHaveBeenCalledExactlyOnceWith('하', {
+    syllabic: 'single', extend: undefined, moveNext: true,
+  })
+})
+
 it('restores draft and caret and isolates an unmounted document from late native events', () => {
   const { editor, unmount } = setup({ defer: false, focus: true,
     draft: { value: '한글 초안', start: 1, end: 3, direction: 'backward' } })

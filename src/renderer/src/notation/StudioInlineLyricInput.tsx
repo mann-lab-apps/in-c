@@ -139,6 +139,7 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
     delete input.dataset.editorReplacing
     let composing = false, commitAfterComposition = false, suppressNextBlur = false
     let imeCommand: KeyboardEvent | undefined
+    let compositionEndedAt: number | undefined
     const stop = (event: Event) => { event.stopPropagation(); event.stopImmediatePropagation() }
     const commit = (options?: Parameters<InlineLyricEditor['onCommit']>[1]) => {
       if (input.dataset.editorReplacing === 'true') return
@@ -147,9 +148,14 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
     const listeners: [string, EventListener][] = []
     const bind = (type: string, handler: EventListener) => { input.addEventListener(type, handler); listeners.push([type, handler]) }
     bind('beforeinput', stop); bind('input', stop)
-    bind('compositionstart', event => { stop(event); composing = true; input.dataset.editorComposing = 'true' })
+    bind('compositionstart', event => {
+      stop(event); composing = true; input.dataset.editorComposing = 'true'
+      imeCommand = undefined
+      compositionEndedAt = undefined
+    })
     bind('compositionend', event => {
       stop(event); composing = false; input.dataset.editorComposing = 'false'
+      compositionEndedAt = event.timeStamp
       if (commitAfterComposition) { commitAfterComposition = false; commit() }
     })
     bind('blur', () => {
@@ -162,12 +168,20 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
       stop(event)
       const key = event as KeyboardEvent
       if (key.isComposing || composing || key.key === 'Process' || key.keyCode === 229) {
-        imeCommand = key.code && (key.key === 'Enter' || key.key === 'Escape') ? key : undefined
+        const commandCode = key.code === 'Enter' || key.code === 'NumpadEnter' || key.code === 'Escape'
+        // Microsoft IME can report a Process key with no physical code.
+        const anonymousImeKey = composing && key.key === 'Process' && key.keyCode === 229 && !key.code
+        imeCommand = commandCode || anonymousImeKey ? key : undefined
         return
       }
-      // macOS can redispatch the command after compositionend with the first press's timestamp.
-      const replayedImeCommand = imeCommand?.timeStamp === key.timeStamp &&
-        imeCommand.code === key.code && imeCommand.key === key.key
+      // The IME can deliver the same press after compositionend. Its timestamp
+      // either matches the first delivery or still falls within the composition.
+      const replayedImeCommand = imeCommand !== undefined && imeCommand.code === key.code &&
+        (key.key === 'Enter' || key.key === 'Escape') &&
+        ((imeCommand.code !== '' && imeCommand.timeStamp === key.timeStamp) || (
+          compositionEndedAt !== undefined &&
+          key.timeStamp >= imeCommand.timeStamp && key.timeStamp <= compositionEndedAt
+        ))
       imeCommand = undefined
       if (replayedImeCommand) {
         key.preventDefault()
