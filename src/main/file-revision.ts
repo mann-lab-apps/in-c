@@ -18,10 +18,12 @@ export async function readSaveTarget(filePath: string): Promise<BigIntStats | un
 export async function assertSaveTargetUnchanged(
   filePath: string, before: BigIntStats | undefined, conflictMessage: string
 ): Promise<void> {
-  const current = await readSaveTarget(filePath)
-  if (current?.dev !== before?.dev || current?.ino !== before?.ino ||
-      current?.size !== before?.size || current?.mtimeNs !== before?.mtimeNs ||
-      current?.ctimeNs !== before?.ctimeNs) {
+  if (!sameFileStat(await readSaveTarget(filePath), before)) {
     throw new Error(conflictMessage)
   }
+}
+
+export function sameFileStat(first: BigIntStats | undefined, second: BigIntStats | undefined): boolean {
+  return first?.dev === second?.dev && first?.ino === second?.ino &&
+    first?.size === second?.size && first?.mtimeNs === second?.mtimeNs && first?.ctimeNs === second?.ctimeNs
 }

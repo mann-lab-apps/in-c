@@ -1,9 +1,38 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { Banner, Dialog, IconButton, Item, Text } from '@ddirori/ui'
 import { StudioWarningTechnicalDetails } from './StudioWarningReport'
 import './studio-backups.css'
 import type { NativeBackupEntry } from '../../project/backups'
+
+const generatedBackupPrefix = /^\d+-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-(?=.+\.chromatics$)/is
+
+function describeBackupRows(entries: NativeBackupEntry[]) {
+  const timeCounts = new Map<string, number>()
+  const matchingRows = new Map<string, number>()
+  const rows = entries.map(entry => {
+    const title = entry.title ?? '읽을 수 없는 백업'
+    const fileName = entry.fileName.replace(generatedBackupPrefix, '')
+    const date = entry.updatedAt ? new Date(entry.updatedAt) : undefined
+    const time = date?.toLocaleString() ?? ''
+    const match = JSON.stringify([title, fileName, time, date?.getMilliseconds()])
+    const number = (matchingRows.get(match) ?? 0) + 1
+    matchingRows.set(match, number)
+    if (time) timeCounts.set(time, (timeCounts.get(time) ?? 0) + 1)
+    return { entry, title, fileName, date, time, match, number }
+  })
+  return rows.map(({ entry, title, fileName, date, time, match, number }) => {
+    const total = matchingRows.get(match) ?? 1
+    const preciseTime = date && (timeCounts.get(time) ?? 0) > 1
+      ? date.toLocaleString(undefined, {
+        year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
+        second: 'numeric', fractionalSecondDigits: 3
+      })
+      : time
+    return { entry, title, fileName, time: preciseTime,
+      position: time && total > 1 ? `같은 시각 ${number}/${total}` : undefined }
+  })
+}
 
 export function NativeBackupsDialog({ theme, onClose, onRestore }: {
   theme: 'light' | 'dark'
@@ -14,6 +43,7 @@ export function NativeBackupsDialog({ theme, onClose, onRestore }: {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const rowIdPrefix = useId()
   const pending = useRef(false)
   const alive = useRef(true)
   const root = useRef<HTMLDivElement>(null)
@@ -65,6 +95,8 @@ export function NativeBackupsDialog({ theme, onClose, onRestore }: {
     } finally { pending.current = false; if (alive.current) setBusy(false) }
   }
 
+  const rows = useMemo(() => describeBackupRows(entries), [entries])
+
   // Closing during restore cancels App's request. Dialog busy must not lock this exit.
   return <div ref={root} className="studio-backups ddirori" data-theme={theme} data-density="compact"
     onFocusCapture={() => { focusVersion.current += 1 }}
@@ -81,20 +113,27 @@ export function NativeBackupsDialog({ theme, onClose, onRestore }: {
         <Text as="p">백업을 확인하지 못했습니다. 창을 다시 열거나 다른 백업을 선택해 주세요.</Text>
         <StudioWarningTechnicalDetails warning={{message:error}} meta="프로젝트 백업"/>
       </Banner> : null}
-      <ul className="studio-backup-list">{entries.map(entry => <li key={entry.id} data-backup-id={entry.id}>
-        <Item flat title={entry.title ?? '읽을 수 없는 백업'} subtitle={entry.fileName}
-          trailing={<IconButton disabled={busy || Boolean(entry.error)}
-            onClick={() => { void restore(entry.id) }} label={`${entry.title ?? entry.fileName} 복구`} title="백업 복구">
-            <RotateCcw size={18} strokeWidth={1.75} aria-hidden="true"/>
-          </IconButton>}
-          actions={<>
-            <time dateTime={entry.updatedAt || undefined}><Text as="span" variant="caption">{entry.updatedAt ? new Date(entry.updatedAt).toLocaleString() : ''}</Text></time>
-            {entry.error ? <div className="studio-backup-entry-warning" role="group" aria-label={`${entry.fileName} 백업 검사`}>
-              <Text as="p" variant="description">이 백업을 읽을 수 없습니다. 다른 백업을 선택해 주세요.</Text>
-              <StudioWarningTechnicalDetails warning={{ message: entry.error }} meta={`백업 검사 · ${entry.fileName}`} />
-            </div> : null}
-          </>}/>
-      </li>)}</ul>
+      <ul className="studio-backup-list">{rows.map(({ entry, title, fileName, time, position }, index) => {
+        const rowId = `${rowIdPrefix}-${index}`
+        const description = [`${rowId}-file`, `${rowId}-time`]
+        if (position) description.push(`${rowId}-position`)
+        return <li key={entry.id} data-backup-id={entry.id}>
+          <Item flat title={title} subtitle={fileName}
+            trailing={<IconButton disabled={busy || Boolean(entry.error)} aria-describedby={description.join(' ')}
+              onClick={() => { void restore(entry.id) }} label={`${entry.title ?? fileName} 복구`} title="백업 복구">
+              <RotateCcw size={18} strokeWidth={1.75} aria-hidden="true"/>
+            </IconButton>}
+            actions={<>
+              <span id={`${rowId}-file`} hidden>파일 {fileName}</span>
+              <Text as="span" variant="caption"><time id={`${rowId}-time`} dateTime={entry.updatedAt || undefined}>{time}</time></Text>
+              {position ? <Text id={`${rowId}-position`} as="span" variant="caption">{position}</Text> : null}
+              {entry.error ? <div className="studio-backup-entry-warning" role="group" aria-label={`${fileName} 백업 검사`}>
+                <Text as="p" variant="description">이 백업을 읽을 수 없습니다. 다른 백업을 선택해 주세요.</Text>
+                <StudioWarningTechnicalDetails warning={{ message: entry.error }} meta={`백업 검사 · ${entry.fileName}`} />
+              </div> : null}
+            </>}/>
+        </li>
+      })}</ul>
     </Dialog>
   </div>
 }

@@ -1,4 +1,28 @@
 .studio-backups { min-width: 0; }
-.studio-backup-list { list-style: none; margin: 0; padding: 0; display: grid; min-width: 0; }
+.studio-backups .dd-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.studio-backups .dd-dialog-body {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+.studio-backups .dd-dialog-body > .dd-banner {
+  flex: none;
+  max-block-size: 40dvh;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+}
+.studio-backup-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+}
 .studio-backup-list > li { min-width: 0; }
 .studio-backup-entry-warning { display: grid; gap: var(--dd-spacing-xs); min-width: 0; width: 100%; }
