@@ -15,8 +15,8 @@ function Unique-Asset($Directory, $Pattern) {
     return $files[0].FullName
 }
 
-$candidateVersion = '0.1.0-alpha.47'
-$publishedVersion = '0.1.0-alpha.46'
+$candidateVersion = '0.1.0-alpha.48'
+$publishedVersion = '0.1.0-alpha.47'
 $candidateSetup = Unique-Asset $Downloads "Ddirori-Studio-$candidateVersion-windows-x64-setup.exe"
 $portable = Unique-Asset $Downloads "Ddirori-Studio-$candidateVersion-windows-x64-portable.exe"
 $publicSetup = Unique-Asset $Downloads "Ddirori-Studio-$publishedVersion-windows-x64-setup.exe"
@@ -68,8 +68,8 @@ function Remove-Setup {
     if ($removed.ExitCode -ne 0 -or (Test-Path $app) -or (Test-Path $registryLocation)) { throw 'Isolated installation cleanup failed.' }
 }
 
-Start-Setup $candidateSetup 'alpha47-fresh' $candidateVersion
-$asar = (Get-Content (Join-Path $evidence 'alpha47-fresh.json') -Raw | ConvertFrom-Json).appAsarSha256
+Start-Setup $candidateSetup 'alpha48-fresh' $candidateVersion
+$asar = (Get-Content (Join-Path $evidence 'alpha48-fresh.json') -Raw | ConvertFrom-Json).appAsarSha256
 $runnerStatus = 0
 if ($VerifyRunner) {
     node (Join-Path $PSScriptRoot 'run-delivered-smoke.cjs') $app $evidence
@@ -78,11 +78,20 @@ if ($VerifyRunner) {
 Run-App 'fresh' $app (Join-Path $Work 'fresh') $asar $candidateVersion
 Remove-Setup
 
-Start-Setup $publicSetup 'alpha46-installed' $publishedVersion
+Start-Setup $publicSetup 'alpha47-installed' $publishedVersion
 $publicAsar = (Get-FileHash (Join-Path $install 'resources/app.asar') -Algorithm SHA256).Hash.ToLowerInvariant()
 Run-App 'prepare' $app (Join-Path $Work 'transition') $publicAsar $publishedVersion
-Start-Setup $candidateSetup 'alpha47-upgrade' $candidateVersion
+Start-Setup $candidateSetup 'alpha48-upgrade' $candidateVersion
 Run-App 'recover' $app (Join-Path $Work 'transition') $asar $candidateVersion
+
+$lyricProof = (New-Item -ItemType Directory (Join-Path $Work 'lyrics')).FullName
+$lyricWork = (New-Item -ItemType Directory (Join-Path $Work 'lyric-work')).FullName
+$lyricTools = Join-Path $PSScriptRoot '../windows-lyric'
+& (Join-Path $lyricTools 'ime-preflight.ps1') -Evidence $lyricProof -Configure
+$env:STUDIO_QA_NATIVE_ONLY = 'true'
+node (Join-Path $lyricTools 'drive-lyrics.cjs') $app $lyricWork $lyricProof $asar
+if ($LASTEXITCODE -ne 0) { throw "Published installation lyric QA exited $LASTEXITCODE." }
+Remove-Item Env:STUDIO_QA_NATIVE_ONLY
 
 $env:STUDIO_QA_DELIVERY_MODE = 'portable-exe'
 Run-App 'distribution' $portable (Join-Path $Work 'portable') $asar $candidateVersion
@@ -90,8 +99,9 @@ Run-App 'portable-default' $portable (Join-Path $Work 'transition') $asar $candi
 Remove-Item Env:STUDIO_QA_DELIVERY_MODE
 
 Remove-Setup
-Start-Setup $publicSetup 'alpha46-reinstalled' $publishedVersion
+Start-Setup $publicSetup 'alpha47-reinstalled' $publishedVersion
 Run-App 'previous-read' $app (Join-Path $Work 'transition') $publicAsar $publishedVersion
+Remove-Setup
 
 @{ arch = $env:RUNNER_ARCH; filesystem = $drive.DriveFormat; candidateAsarSha256 = $asar
     portableSha256 = (Get-FileHash $portable -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -1,10 +1,10 @@
-name: Studio alpha.47 published desktop QA
+name: Studio alpha.48 published desktop QA
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Verify the public alpha.47 files
+        description: Verify the public alpha.48 files
         required: true
         type: choice
         options:
@@ -37,11 +37,12 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             qa/windows-save-boundaries/fixtures
+            qa/windows-lyric
             scripts
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Verify the published alpha.46 and alpha.47 files
+      - name: Verify the published alpha.47 and alpha.48 files
         shell: pwsh
         run: |
           node qa/desktop-install/published-assets.cjs windows (Join-Path $env:RUNNER_TEMP 'studio-public-assets') (Join-Path $env:RUNNER_TEMP 'studio-windows-install/installation')
@@ -61,6 +62,7 @@ jobs:
             ${{ runner.temp }}/studio-windows-install/installation/*
             ${{ runner.temp }}/studio-windows-install/*/results/*
             ${{ runner.temp }}/studio-windows-install/*/files/*
+            ${{ runner.temp }}/studio-windows-install/lyrics/
           if-no-files-found: warn
 
   appimage-linux:
@@ -74,24 +76,25 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             qa/windows-save-boundaries/fixtures
+            qa/linux-lyric
             scripts
       - uses: actions/setup-node@v6
         with:
           node-version: 22
-      - name: Verify the published alpha.47 AppImage
+      - name: Verify the published alpha.48 AppImage
         run: node qa/desktop-install/published-assets.cjs linux "$RUNNER_TEMP/studio-public-assets" "$RUNNER_TEMP/studio-linux-appimage/installation"
       - name: Launch the published x64 AppImage through FUSE and round-trip a score
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xauth xvfb xdotool x11-apps libfuse2t64
+          sudo apt-get install -y -qq xauth xvfb xdotool x11-apps libfuse2t64 fonts-noto-cjk
           test "$RUNNER_ARCH" = X64
           test -c /dev/fuse && test -r /dev/fuse && test -w /dev/fuse
           proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage"
+          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
           chmod +x "$launcher"
           export XDG_CONFIG_HOME="$proof/config"
-          export STUDIO_QA_APP_VERSION=0.1.0-alpha.47
+          export STUDIO_QA_APP_VERSION=0.1.0-alpha.48
           export STUDIO_QA_DELIVERY_MODE=appimage-fuse
           unset APPIMAGE_EXTRACT_AND_RUN
           dbus-run-session -- xvfb-run -a -s '-screen 0 1440x1000x24' node qa/desktop-install/drive.cjs distribution "$launcher" "$proof"
@@ -100,7 +103,7 @@ jobs:
         shell: bash
         run: |
           proof="$RUNNER_TEMP/studio-linux-appimage"
-          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.47-linux-x86_64.AppImage"
+          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
           export XDG_CONFIG_HOME="$proof/config"
           unset APPIMAGE_EXTRACT_AND_RUN
           fuse_type="fuse.$(basename "$launcher")"
@@ -116,6 +119,12 @@ jobs:
           done
           wait "$smoke_pid"
           test -s "$proof/installation/delivered-smoke-mount.txt"
+      - name: Verify lyric editing from the published AppImage mount
+        shell: bash
+        run: |
+          proof="$RUNNER_TEMP/studio-linux-appimage"
+          launcher="$RUNNER_TEMP/studio-public-assets/Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage"
+          bash qa/linux-lyric/launch-published.sh "$launcher" "$proof" "$RUNNER_TEMP/studio-linux-lyric"
       - name: Keep Linux launch and generated score evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -125,6 +134,7 @@ jobs:
             ${{ runner.temp }}/studio-linux-appimage/installation/*
             ${{ runner.temp }}/studio-linux-appimage/results/*
             ${{ runner.temp }}/studio-linux-appimage/files/*
+            ${{ runner.temp }}/studio-linux-appimage/lyrics/
           if-no-files-found: warn
 
   verify-output:
@@ -138,6 +148,7 @@ jobs:
           sparse-checkout: |
             qa/desktop-install
             src/musicxml/schema/musicxml-4.0
+            qa/windows-lyric
       - uses: actions/download-artifact@v8
         with:
           name: studio-windows-install-evidence
@@ -154,7 +165,8 @@ jobs:
             sudo apt-get install -y -qq libxml2-utils
           fi
           python3 qa/desktop-install/verify-evidence.py evidence/windows evidence/linux . \
-            qa/desktop-install/delivery-baselines/0.1.0-alpha.46 qa/desktop-install/delivery-baselines/0.1.0-alpha.47
+            qa/desktop-install/delivery-baselines/0.1.0-alpha.47 qa/desktop-install/delivery-baselines/0.1.0-alpha.48
+          python3 qa/desktop-install/verify-published-lyrics.py evidence/windows evidence/linux .
 
   macos-delivery:
     if: inputs.tag == 'preflight'
@@ -176,10 +188,10 @@ jobs:
           set -euo pipefail
           proof="$RUNNER_TEMP/studio-mac-published"
           mkdir -p "$proof"
-          ref='refs/tags/v0.1.0-alpha.47'
+          ref='refs/tags/v0.1.0-alpha.48'
           git ls-remote origin "$ref" "$ref^{}" > "$proof/tag.txt"
-          test "$(awk '$2 ~ /\^\{\}$/ {print $1}' "$proof/tag.txt")" = 5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5
-          gh release view v0.1.0-alpha.47 --repo mann-lab-apps/in-c \
+          test "$(awk '$2 ~ /\^\{\}$/ {print $1}' "$proof/tag.txt")" = bf93c9abf4f1aa0c11b992b84c28135e144e0b1d
+          gh release view v0.1.0-alpha.48 --repo mann-lab-apps/in-c \
             --json tagName,isPrerelease,isDraft,publishedAt,url,assets > "$proof/release.json"
       - name: Test packaged-app timeout evidence
         run: python3 qa/desktop-install/test_mac_smoke.py
@@ -188,7 +200,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
-          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-mac-published" v0.1.0-alpha.47 --rosetta
+          python3 qa/desktop-install/verify-mac-published.py "$RUNNER_TEMP/studio-mac-published" v0.1.0-alpha.48 --rosetta
       - name: Keep launch and signed package evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

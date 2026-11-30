@@ -1,0 +1,5 @@
+19b077accaee62cbcfe99d20d21f37243ae3731eb00c0d4f78a74874f57d0dbd  Ddirori-Studio-0.1.0-alpha.48-linux-x86_64.AppImage
+9aa3d39f213d97d238340c3e357375e4d8169e18d4a74911a8da78f6f1822c3e  Ddirori-Studio-0.1.0-alpha.48-mac-universal.dmg
+40c737d41e8523b3a5706f5ecbcd62544c5441fd8b1b99ec6ea7680f88445e49  Ddirori-Studio-0.1.0-alpha.48-mac-universal.zip
+e46850ba04d198abc68621caee831bcbbbebe6b03b6c12dabcaf33802d838e25  Ddirori-Studio-0.1.0-alpha.48-windows-x64-portable.exe
+00d3b1eeb3e117780b44673ab38a6b60fdd3281bb63c0002734c3c724f03d964  Ddirori-Studio-0.1.0-alpha.48-windows-x64-setup.exe

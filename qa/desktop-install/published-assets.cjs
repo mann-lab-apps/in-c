@@ -5,24 +5,7 @@ const { spawnSync } = require('node:child_process')
 const { createHash } = require('node:crypto')
 
 const repository = 'https://github.com/mann-lab-apps/in-c'
-const releases = {
-  "0.1.0-alpha.46": {
-    "commit": "2a14068892434d0c76d619c16f831a6dfaed1c1a",
-    "checksums": "f82e964d6ab9ed07407513b39bc01c795b02b2a0e74505de659dbd9e5758eb6b",
-    "files": {
-      "windows-x64-setup.exe": "48d61ceba2ec2819d8be4b554aa1ebffe370deeec501d1853b468159ded6b3a3"
-    }
-  },
-  "0.1.0-alpha.47": {
-    "commit": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
-    "checksums": "40b3ebe3a22a1eeb91e32bd993ae5e84ddee16e9fb82df5a3c942c0499b43397",
-    "files": {
-      "windows-x64-setup.exe": "a8688729f9dba2e1009435dd468fdd553c6d12f192e8142d6afdf334c3e97341",
-      "windows-x64-portable.exe": "513371d9080a9aa74fe5f367c1793d57e2f6c59f7bc07e08bbb5e468ba2475cf",
-      "linux-x86_64.AppImage": "7b427f0accd4a5132152eecfa8e399f1dbe075ec76cceb6154428ee0cd08b2b5"
-    }
-  }
-}
+const releases = require('./published-alpha48.json')
 
 function downloaded(url, file) {
   if (fs.existsSync(file)) return

@@ -72,10 +72,10 @@ def check_mxl(file, native_file, report):
                    input=xml, env=schema_env, check=True)
 
 
-published_roots = {"0.1.0-alpha.46": release46, "0.1.0-alpha.47": release47}
+published_roots = {"0.1.0-alpha.47": release46, "0.1.0-alpha.48": release47}
 published_commits = {
-    "0.1.0-alpha.46": "2a14068892434d0c76d619c16f831a6dfaed1c1a",
     "0.1.0-alpha.47": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
+    "0.1.0-alpha.48": "bf93c9abf4f1aa0c11b992b84c28135e144e0b1d",
 }
 
 def check_assets(root, platform, suffixes):
@@ -102,10 +102,10 @@ def check_assets(root, platform, suffixes):
 
 
 install_summary = read(unique(windows, "summary.json"))
-setup_names = ("alpha47-fresh", "alpha46-installed", "alpha47-upgrade", "alpha46-reinstalled")
+setup_names = ("alpha48-fresh", "alpha47-installed", "alpha48-upgrade", "alpha47-reinstalled")
 fresh_setup, published, upgrade, reinstalled = (read(unique(windows, name + ".json")) for name in setup_names)
-previous_version = "0.1.0-alpha.46"
-candidate_version = "0.1.0-alpha.47"
+previous_version = "0.1.0-alpha.47"
+candidate_version = "0.1.0-alpha.48"
 windows_assets = check_assets(windows, "windows", (
     (previous_version, "windows-x64-setup.exe"), (candidate_version, "windows-x64-setup.exe"),
     (candidate_version, "windows-x64-portable.exe"),
@@ -135,7 +135,7 @@ fresh_app = read(unique(windows, "fresh.json"))
 assert fresh_app["appAsarSha256"] == fresh_setup["appAsarSha256"]
 assert fresh_app["details"]["autosaveVersion"] == candidate_version
 check_native(unique(windows, "fresh.chromatics"), fresh_app["details"], 3)
-print("PASS Windows fresh installed published alpha.47, saved and reopened v3")
+print("PASS Windows fresh installed published alpha.48, saved and reopened v3")
 
 for version in (2, 3):
     key = f"v{version}"
@@ -160,16 +160,16 @@ for version in (2, 3):
     assert old_snapshot["score"] == new_snapshot["score"]
     recovered = unique(windows, f"recovered-{key}.chromatics")
     check_native(recovered, new["details"], version, old_snapshot)
-    print("PASS Windows alpha.46 to alpha.47 upgrade, recovery and reopen", key)
+    print("PASS Windows alpha.47 to alpha.48 upgrade, recovery and reopen", key)
 
     old_reader = read(unique(windows, f"previous-read-{key}.json"))
     assert old_reader["appAsarSha256"] == published["appAsarSha256"]
     assert old_reader["expectedAppVersion"] == previous_version and old_reader["profile"] != new["profile"]
     assert old_reader["details"]["original"] == digest(recovered)
-    roundtrip = unique(windows, f"alpha46-roundtrip-{key}.chromatics")
+    roundtrip = unique(windows, f"alpha47-roundtrip-{key}.chromatics")
     check_native(roundtrip, old_reader["details"], version, read(recovered))
     assert read(roundtrip)["score"].get("hairpins") == read(recovered)["score"].get("hairpins")
-    print("PASS published alpha.46 opens and round-trips alpha.47 Native", key)
+    print("PASS published alpha.47 opens and round-trips alpha.48 Native", key)
 
 for root, expected_platform in ((windows, "win32"), (linux, "linux")):
     delivery = read(unique(root, "distribution.json"))

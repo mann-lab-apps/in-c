@@ -1,0 +1,18 @@
+{
+  "0.1.0-alpha.47": {
+    "commit": "5609c90a90b9e2ae4253c42a04ccd05a6ac5a3e5",
+    "checksums": "40b3ebe3a22a1eeb91e32bd993ae5e84ddee16e9fb82df5a3c942c0499b43397",
+    "files": {
+      "windows-x64-setup.exe": "a8688729f9dba2e1009435dd468fdd553c6d12f192e8142d6afdf334c3e97341"
+    }
+  },
+  "0.1.0-alpha.48": {
+    "commit": "bf93c9abf4f1aa0c11b992b84c28135e144e0b1d",
+    "checksums": "9767231461a2e80c989fe622ceefae2a78fa63d6338b9d7ff75da11f80b1a70e",
+    "files": {
+      "windows-x64-setup.exe": "00d3b1eeb3e117780b44673ab38a6b60fdd3281bb63c0002734c3c724f03d964",
+      "windows-x64-portable.exe": "e46850ba04d198abc68621caee831bcbbbebe6b03b6c12dabcaf33802d838e25",
+      "linux-x86_64.AppImage": "19b077accaee62cbcfe99d20d21f37243ae3731eb00c0d4f78a74874f57d0dbd"
+    }
+  }
+}

@@ -21,7 +21,7 @@ root = Path(sys.argv[1]).resolve()
 release = json.loads((root / 'release.json').read_text())
 tag = sys.argv[2]
 check_rosetta = sys.argv[3:] == ['--rosetta']
-assert (len(sys.argv) == 3 or check_rosetta) and tag == 'v0.1.0-alpha.47'
+assert (len(sys.argv) == 3 or check_rosetta) and tag == 'v0.1.0-alpha.48'
 version = tag.removeprefix('v')
 prefix = f'Ddirori-Studio-{version}-'
 repository = 'https://github.com/mann-lab-apps/in-c'
@@ -44,7 +44,7 @@ curl = ['curl', '-fLsS', '--proto', '=https', '--proto-redir', '=https',
         '--connect-timeout', '15', '--max-time', '300']
 checksums = root / 'SHA256SUMS.txt'
 subprocess.run([*curl, '--retry', '3', '-o', str(checksums), assets[checksums.name]['url']], check=True)
-assert checksums.read_bytes() == Path(__file__).with_name('alpha47-SHA256SUMS.txt').read_bytes()
+assert checksums.read_bytes() == Path(__file__).with_name('alpha48-SHA256SUMS.txt').read_bytes()
 expected_digests = {}
 for line in checksums.read_text().splitlines():
     digest, name = line.split(maxsplit=1)
@@ -244,7 +244,7 @@ def verify_mac(mount):
     }, hashes
 
 receipts = [verify_receipt(checksums.name, checksums.stat().st_size, disk_hash(checksums))]
-with TemporaryDirectory(prefix='studio-alpha47-published-', dir=root) as directory:
+with TemporaryDirectory(prefix='studio-alpha48-published-', dir=root) as directory:
     work = Path(directory)
     artifact = (root / mac_dmg) if (root / mac_dmg).is_file() else (work / mac_dmg)
     receipt, _ = receive(mac_dmg, artifact)
