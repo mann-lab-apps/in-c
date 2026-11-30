@@ -167,12 +167,14 @@ async function ownedApp(label, action) {
     await run(selector => {
       window.__qaInput = document.querySelector(selector)
       window.__qaEvents = []
-      for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'input', 'keydown', 'keyup']) {
+      for (const type of ['compositionstart', 'compositionupdate', 'compositionend', 'input', 'keydown', 'keyup', 'focus', 'blur']) {
         window.addEventListener(type, event => {
           if (!event.target?.matches(selector)) return
           window.__qaEvents.push({ type, data: event.data, key: event.key, inputType: event.inputType,
             trusted: event.isTrusted, composing: event.isComposing, time: event.timeStamp,
-            eventId: event.target.dataset.eventId, code: event.code, keyCode: event.keyCode, repeat: event.repeat })
+            eventId: event.target.dataset.eventId, sourceValue: event.target.dataset.sourceValue,
+            value: event.target.value, focused: document.activeElement === event.target,
+            code: event.code, keyCode: event.keyCode, repeat: event.repeat })
         }, true)
       }
       window.__qaInput.select()
@@ -256,7 +258,12 @@ async function ownedApp(label, action) {
     }
     async function press(key) {
       const window = await waitFor(() => windowByName(), 'owned Studio window for keyboard')
-      await focus(window)
+      const focusedWindow = xdotool('getwindowfocus').trim()
+      const before = { window, focusedWindow, editor: await state(), history: await history() }
+      write(path.join(files, 'before-command.json'), before)
+      assert.equal(focusedWindow, window, 'The app already owns X11 keyboard focus')
+      assert.ok(before.editor.focused, 'The lyric editor already owns DOM focus')
+      assert.equal(before.history, '0회 수정')
       xdotool('key', '--clearmodifiers', key === 'Enter' ? 'Return' : 'Escape')
     }
     const result = await action({
