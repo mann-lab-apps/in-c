@@ -117,6 +117,7 @@ async function ownedApp(label, action) {
     const overlaps = bounds && other.filter(l => l.rect && l.rect.left < bounds.right && l.rect.right > bounds.left &&
       l.rect.top < bounds.bottom && l.rect.bottom > bounds.top).map(l => l.id)
     return { value: input?.value, event: input?.dataset.eventId, composing: input?.dataset.editorComposing === 'true',
+      selection: input && [input.selectionStart, input.selectionEnd],
       focused: !!input && document.activeElement === input, retained: window.__qaInput === input,
       bounds, other, overlaps, content: { width: innerWidth, height: innerHeight, devicePixelRatio } }
   }, selector)
@@ -213,7 +214,7 @@ function requireVisible(snapshot) {
   assert.deepEqual(snapshot.overlaps, [])
 }
 
-async function verifyCase(qa, input, outcome) {
+async function verifyCase(qa, input, outcome, repeatComposition = false) {
   qa.step('open the dense lyric fixture')
   const narrowWindow = await qa.resize(960)
   await qa.open('source.chromatics', true)
@@ -281,18 +282,39 @@ async function verifyCase(qa, input, outcome) {
   const key = outcome === 'enter' ? 'Enter' : 'Escape'
   let firstKey
   let firstHistory
+  let recomposition
+  let expectedLyric = outcome === 'enter' ? '하' : '에'
   if (input === 'windows-ime') {
-    send(key)
-    await delay(250)
-    firstKey = await qa.state()
-    firstHistory = await qa.history()
-    write(path.join(qa.files, 'first-key.json'), { state: firstKey, history: firstHistory, events: await qa.events() })
-    await qa.capture('first-key')
-    requireVisible(firstKey)
-    assert.equal(firstHistory, '0회 수정')
-    assert.equal(firstKey.composing, false, 'The first physical key finishes the Microsoft composition')
-    assert.equal(firstKey.retained, true, 'The same editor remains focused')
-    if (outcome === 'enter') assert.equal(firstKey.value, '하')
+    async function finishComposition(label, expectedDraft) {
+      send(key)
+      await delay(250)
+      const receipt = { state: await qa.state(), history: await qa.history(), events: await qa.events() }
+      write(path.join(qa.files, label + '.json'), receipt)
+      await qa.capture(label)
+      requireVisible(receipt.state)
+      assert.equal(receipt.history, '0회 수정')
+      assert.equal(receipt.state.composing, false, 'The first physical key finishes the Microsoft composition')
+      if (outcome === 'enter') assert.equal(receipt.state.value, expectedDraft)
+      return receipt
+    }
+    const first = await finishComposition('first-key', '하')
+    firstKey = first.state
+    firstHistory = first.history
+    if (repeatComposition) {
+      qa.step('compose a second syllable in the focused editor')
+      assert.deepEqual(firstKey.selection, [1, 1], 'The caret is restored after the first syllable')
+      send('G')
+      await waitFor(async () => (await qa.state()).value === '하ㅎ', 'second Hangul initial')
+      send('K')
+      await waitFor(async () => (await qa.state()).value === '하하', 'second Hangul syllable')
+      const secondDraft = await qa.state()
+      requireVisible(secondDraft)
+      assert.ok(secondDraft.composing)
+      assert.equal(await qa.history(), '0회 수정')
+      await qa.capture('recomposing')
+      recomposition = { composing: secondDraft, boundary: await finishComposition('recomposed-key', '하하') }
+      expectedLyric = '하하'
+    }
     send(key)
   } else {
     if (outcome === 'enter') await qa.call('Input.insertText', { text: '하' })
@@ -312,7 +334,7 @@ async function verifyCase(qa, input, outcome) {
     await waitFor(async () => !(await qa.state()).focused, 'cancel returns focus')
     assert.equal(await qa.history(), '0회 수정')
   }
-  const committed = outcome === 'enter' ? '하' : '에'
+  const committed = expectedLyric
   assert.equal(await qa.lyric(pos), committed)
   const final = await qa.state()
   await qa.capture('after-command')
@@ -353,7 +375,8 @@ async function verifyCase(qa, input, outcome) {
     assert.deepEqual(imported[format], ['저', committed, '서'])
     assert.equal(await qa.history(), '0회 수정')
   }
-  return { input, outcome, status: 'passed', narrowWindow, widerWindow, plain, composing, resized, firstKey, firstHistory, final, imported,
+  return { input, outcome, status: 'passed', narrowWindow, widerWindow, plain, composing, resized, firstKey, firstHistory,
+    final, imported, expectedLyric, recomposition,
     events: await qa.events(), nativeKeys: messages }
 }
 
@@ -374,6 +397,17 @@ async function main() {
       } catch (error) {
         failures.push(label + ': ' + String(error))
       }
+    }
+  }
+  if (readiness.canAttemptNativeInput) {
+    const label = 'windows-ime-recompose'
+    try {
+      await ownedApp(label, qa => verifyCase(qa, 'windows-ime', 'enter', true))
+      if (read(path.join(proof, label, 'result.json')).status !== 'passed') {
+        failures.push(label + ': Microsoft Korean composition was not acquired')
+      }
+    } catch (error) {
+      failures.push(label + ': ' + String(error))
     }
   }
   assert.deepEqual(failures, [])
