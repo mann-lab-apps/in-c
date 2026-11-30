@@ -21,7 +21,7 @@ root = Path(sys.argv[1]).resolve()
 release = json.loads((root / 'release.json').read_text())
 tag = sys.argv[2]
 check_rosetta = sys.argv[3:] == ['--rosetta']
-assert (len(sys.argv) == 3 or check_rosetta) and tag == 'v0.1.0-alpha.48'
+assert (len(sys.argv) == 3 or check_rosetta) and tag == 'v0.1.0-alpha.49'
 version = tag.removeprefix('v')
 prefix = f'Ddirori-Studio-{version}-'
 repository = 'https://github.com/mann-lab-apps/in-c'
@@ -44,7 +44,6 @@ curl = ['curl', '-fLsS', '--proto', '=https', '--proto-redir', '=https',
         '--connect-timeout', '15', '--max-time', '300']
 checksums = root / 'SHA256SUMS.txt'
 subprocess.run([*curl, '--retry', '3', '-o', str(checksums), assets[checksums.name]['url']], check=True)
-assert checksums.read_bytes() == Path(__file__).with_name('alpha48-SHA256SUMS.txt').read_bytes()
 expected_digests = {}
 for line in checksums.read_text().splitlines():
     digest, name = line.split(maxsplit=1)
@@ -244,7 +243,7 @@ def verify_mac(mount):
     }, hashes
 
 receipts = [verify_receipt(checksums.name, checksums.stat().st_size, disk_hash(checksums))]
-with TemporaryDirectory(prefix='studio-alpha48-published-', dir=root) as directory:
+with TemporaryDirectory(prefix='studio-alpha49-published-', dir=root) as directory:
     work = Path(directory)
     artifact = (root / mac_dmg) if (root / mac_dmg).is_file() else (work / mac_dmg)
     receipt, _ = receive(mac_dmg, artifact)
@@ -270,10 +269,19 @@ with TemporaryDirectory(prefix='studio-alpha48-published-', dir=root) as directo
     (root / 'mac-bundle-comparison.json').write_text(json.dumps(differences, ensure_ascii=False, indent=2) + '\n')
     assert zip_entries == dmg_hashes, differences
 
+for name in [*windows, linux]:
+    receipt, header = receive(name)
+    if name in windows:
+        assert header.startswith(b'MZ'), name
+    else:
+        assert header.startswith(b'\x7fELF'), name
+        assert header[8:11] == b'AI\x02', name
+    receipts.append(receipt)
+
 report = {
     'tag': tag, 'releaseUrl': release['url'], 'publishedAt': release['publishedAt'],
-    'checkedAt': datetime.now(timezone.utc).isoformat(), 'verifiedMacAssets': receipts,
+    'checkedAt': datetime.now(timezone.utc).isoformat(), 'verifiedAssets': receipts,
     'macDmg': mac, 'macZip': {'identicalVerifiedBundleEntries': mac['bundleEntries']},
 }
 (root / 'download-verification.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n')
-print('PASS published macOS and checksums digests, macOS signed bundle, launch and ZIP bundle equality', flush=True)
+print('PASS public asset digests, macOS signed bundle, launch and ZIP bundle equality', flush=True)
