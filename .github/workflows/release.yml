@@ -14,6 +14,11 @@ on:
         default: linux
         type: choice
         options: [linux]
+      task:
+        description: Native package smoke or interactive lyrics
+        default: smoke
+        type: choice
+        options: [smoke, lyrics]
 
 permissions:
   contents: read
@@ -45,7 +50,7 @@ jobs:
           printf '%s\n' "$PRODUCT_SHA" > "$proof/product-sha.txt"
           git fetch --no-tags --depth=1 origin "$PRODUCT_SHA"
           git rev-parse "$PRODUCT_SHA^{tree}" > "$proof/product-tree.txt"
-          git diff --exit-code "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/release.yml' ':(exclude)qa/packaged-smoke-platforms'
+          git diff --exit-code "$PRODUCT_SHA" HEAD -- . ':(exclude).github/workflows/release.yml' ':(exclude)qa/packaged-smoke-platforms' ':(exclude)qa/linux-lyric'
           {
             uname -msr
             lscpu
@@ -57,23 +62,26 @@ jobs:
           else
             printf 'available=false\n' >> "$GITHUB_OUTPUT"
             printf 'FUSE needs a native Linux x64 runner with an accessible /dev/fuse.\n' > "$proof/fuse-availability.txt"
-            exit 1
           fi
       - name: Prepare FUSE and virtual desktop
-        if: steps.fuse.outputs.available == 'true'
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libfuse2t64 xvfb xauth
-          dpkg-query -W libfuse2t64 xvfb xauth > "$RUNNER_TEMP/studio-linux-proof/runtime-packages.txt"
+          sudo apt-get install -y -qq libfuse2t64 xvfb xauth xdotool fonts-noto-cjk
+          dpkg-query -W libfuse2t64 xvfb xauth xdotool fonts-noto-cjk > "$RUNNER_TEMP/studio-linux-proof/runtime-packages.txt"
+          fc-match ':lang=ko' > "$RUNNER_TEMP/studio-linux-proof/korean-font.txt"
       - name: Build the x64 AppImage from the pinned source
-        if: steps.fuse.outputs.available == 'true'
         run: |
           npm ci
           npm run package:linux
       - name: Direct FUSE launch and concurrent smoke
-        if: steps.fuse.outputs.available == 'true'
-        run: bash qa/packaged-smoke-platforms/launch-linux.sh "$RUNNER_TEMP/studio-linux-work" "$RUNNER_TEMP/studio-linux-proof"
+        if: inputs.task == 'smoke'
+        run: |
+          test "${{ steps.fuse.outputs.available }}" = true
+          bash qa/packaged-smoke-platforms/launch-linux.sh "$RUNNER_TEMP/studio-linux-work" "$RUNNER_TEMP/studio-linux-proof"
+      - name: Edit lyrics and round trip native files from the AppImage
+        if: inputs.task == 'lyrics'
+        run: bash qa/linux-lyric/launch.sh "$RUNNER_TEMP/studio-linux-work" "$RUNNER_TEMP/studio-linux-proof" "${{ steps.fuse.outputs.available }}"
       - name: Retain the generated Linux evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
