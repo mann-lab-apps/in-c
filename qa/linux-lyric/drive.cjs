@@ -369,11 +369,11 @@ async function verifyCase(qa, input, outcome) {
   if (composing) {
     if (outcome === 'enter') await insert(text)
     else await compose('')
-    // The score redraw can briefly remove the input. Observe the replacement
-    // on the same lyric with restored focus before issuing a fresh key.
+    // The deferred resize redraw starts on the frame after compositionend.
+    // Require the replacement, since the old input can still look focused.
     await waitFor(async () => {
       const editor = await qa.state()
-      return editor.event === pos && editor.focused && !editor.composing
+      return editor.event === pos && editor.focused && !editor.composing && !editor.retained
     }, 'focused lyric after composition and score redraw')
     assert.ok((await qa.events()).some(event => event.type === 'compositionend'))
   }
