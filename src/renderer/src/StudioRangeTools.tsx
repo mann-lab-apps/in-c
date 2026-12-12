@@ -12,6 +12,7 @@ export function StudioRangeTools(props: {
   canHairpin: boolean
   canSlur: boolean
   canOctave: boolean
+  tremolo?: { active: boolean; onToggle: () => void }
   onHairpin: (type: 'crescendo' | 'diminuendo') => void
   onSlur: () => void
   onOctave: (type: OctaveShiftType) => void
@@ -30,6 +31,7 @@ export function StudioRangeTools(props: {
       </IconButton></Tooltip>
     </Group>
     <Button kind="secondary" aria-label="슬러 추가 또는 해제, 단축키 S" selected={props.slur} disabled={!props.canSlur} onClick={props.onSlur}>슬러 (S)</Button>
+    {props.tremolo ? <Button kind="secondary" selected={props.tremolo.active} onClick={props.tremolo.onToggle}>교대 트레몰로</Button> : null}
     <Group label="옥타브">
       {octaves.map(type => <Tooltip key={type} text={`${type} 옥타브 표시`}>
         <Button kind="secondary" selected={props.octave === type} disabled={!props.canOctave} onClick={() => props.onOctave(type)}>{type}</Button>

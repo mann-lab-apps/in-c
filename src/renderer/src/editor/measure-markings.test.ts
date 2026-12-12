@@ -73,7 +73,7 @@ describe('measure marking clipboard', () => {
   it.each(['dynamics','harmonies'] as const)('preserves %s paste history/native/XML and changes only its intended playback behavior',kind=>{
     const score=fixture(),first=score.parts[0].staves[0].measures[0].id
     score.dynamics=[{id:'dyn-source',measureId:first,value:'pp'},...score.dynamics!,{id:'dyn-neighbor',measureId:'neighbor',value:'ff'}]
-    score.harmonies=[{id:'h-source-0',measureId:first,tick:0,text:'C7'},{id:'h-source-2',measureId:first,tick:26880,text:'G7'},
+    score.harmonies=[{id:'h-source-0',measureId:first,tick:0,text:'C7'},{id:'h-source-2',measureId:first,tick:2*TICKS_PER_QUARTER,text:'G7'},
       {id:'h-old-target',measureId:'target',tick:0,text:'F'},{id:'h-neighbor',measureId:'neighbor',tick:0,text:'Dm'}]
     const before=structuredClone(score),clipboard=buildMeasureMarkingClipboard(score,first,kind)!
     let id=0
@@ -85,7 +85,7 @@ describe('measure marking clipboard', () => {
     const reopened=parseMusicXml(serializeMusicXml(result.score))
     const target=reopened.parts[0].staves[0].measures[1].id
     if(kind==='harmonies'){
-      expect(reopened.harmonies?.filter(h=>h.measureId===target).map(h=>[h.text,h.tick])).toEqual([['C7',0],['G7',26880]])
+      expect(reopened.harmonies?.filter(h=>h.measureId===target).map(h=>[h.text,h.tick])).toEqual([['C7',0],['G7',2*TICKS_PER_QUARTER]])
       expect(serializeMidi(result.score)).toEqual(serializeMidi(score))
     }else{
       expect(reopened.dynamics?.find(d=>d.measureId===target)?.value).toBe('pp')

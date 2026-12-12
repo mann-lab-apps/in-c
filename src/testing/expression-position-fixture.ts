@@ -1,3 +1,4 @@
+import { TICKS_PER_QUARTER } from '../score-core'
 import { createWordsPositionFixture } from './words-position-fixture'
 export const expressionPositionCases = ['implicit-mid', 'offset-start', 'divisions4', 'relative-negative', 'fractional', 'backup-forward', 'cancel-relative', 'inherited-divisions', 'origin-control', 'studio-divisions-control', 'repeat-mid'] as const
 export type ExpressionPositionCase = typeof expressionPositionCases[number]
@@ -19,5 +20,5 @@ export function createExpressionPositionFixture(kind: ExpressionPositionCase) {
     xml = xml.replace('<measure number="7">' + attrs, `<measure number="6">${attrs}<note><rest/><duration>16</duration><type>whole</type></note></measure><measure number="7">`)
   }
   if (kind === 'repeat-mid') xml = xml.replace('</attributes>', '</attributes><barline location="left"><repeat direction="forward"/></barline>').replace('</measure>', '<barline location="right"><repeat direction="backward" times="2"/></barline></measure>')
-  return { kind, xml, beat, tick: beat * 13440, text: 'dolce' }
+  return { kind, xml, beat, tick: beat * TICKS_PER_QUARTER, text: 'dolce' }
 }

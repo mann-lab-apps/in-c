@@ -1217,6 +1217,26 @@ h2:not(.dd-text) {
   text-anchor: middle;
 }
 
+@media screen {
+  [data-event-mark-key] { cursor: pointer; }
+  [data-event-mark-key].is-selected { fill: var(--studio-paper-focus); }
+  [data-event-mark-key]:focus-visible {
+    outline: var(--studio-paper-focus-width) solid var(--studio-paper-focus);
+    outline-offset: var(--studio-paper-focus-offset);
+  }
+  .notation-ornament > .has-ornament-hit:focus-visible { outline: none; }
+  .notation-ornament-hit {
+    fill: transparent;
+    stroke: none;
+    pointer-events: all;
+    cursor: pointer;
+  }
+  .notation-ornament-hit.is-keyboard-focus {
+    stroke: var(--studio-paper-focus);
+    stroke-width: var(--studio-paper-focus-width);
+  }
+}
+
 .notation-fermata {
   fill: #111827;
   font-family: Georgia, 'Times New Roman', serif;

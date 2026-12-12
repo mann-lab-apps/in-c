@@ -4,13 +4,14 @@ import { fireEvent,render,screen,waitFor } from '@testing-library/react'
 import { expect,it,vi } from 'vitest'
 import { createExpressionOwnerFixture } from '../../testing/expression-owner-fixture'
 import { parseMusicXml } from '../../musicxml'
+import { TICKS_PER_QUARTER } from '../../score-core'
 import { decodeNativeProject } from '../../project/schema'
 import { chooseScoreView,openStudioWorkspace,playbackMockState,registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
 it.each(['grand-staff','ensemble'] as const)('edits only the source lower-staff expression in %s score and linked part',async kind=>{
  window.history.replaceState({},'','/?fixture=release-test')
  const {xml,pianoId}=createExpressionOwnerFixture(kind),score=parseMusicXml(xml),part=score.parts.find(p=>p.id===pianoId)!,measure=part.staves[1].measures[0],target=score.expressionTexts!.find(t=>t.measureId===measure.id)!
- expect(target.tick).toBe(33600)
+ expect(target.tick).toBe(2.5 * TICKS_PER_QUARTER)
  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({filePath:'/fixture/owners.musicxml',fileName:'owners.musicxml',contents:xml})
  const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'MusicXML 가져오기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(score))
  for(const view of ['score','part'] as const){
@@ -29,7 +30,7 @@ it.each(['grand-staff','ensemble'] as const)('edits only the source lower-staff 
  openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button',{name:'MusicXML 내보내기'}));await waitFor(()=>expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
  const copy=parseMusicXml(vi.mocked(window.inC.musicXml.exportCopy).mock.calls[0][0].contents)
  expect(copy.parts.map(p=>p.id)).toEqual([pianoId]);expect(copy.expressionTexts).toHaveLength(2)
- expect(copy.expressionTexts?.map(t=>t.tick).sort((a,b)=>a-b)).toEqual([0,33600])
+ expect(copy.expressionTexts?.map(t=>t.tick).sort((a,b)=>a-b)).toEqual([0,2.5 * TICKS_PER_QUARTER])
  expect(playbackMockState.lastScore).toEqual(score)
  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)

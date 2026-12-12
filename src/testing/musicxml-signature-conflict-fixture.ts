@@ -19,6 +19,10 @@ export function musicXmlSignatureConflictFixture(kind:'system'|'mixed'|'broad'){
   otherMeasure.voices[0].events=[createNote({id:'signature-other-note',pitch:{step:'G',octave:5},duration:createDuration('whole')})]
   score.parts.push(other)
   score.systemTexts=[{id:'legacy-other-system',measureId:otherMeasure.id,text:'원본 시스템 텍스트'}]
-  if(kind==='broad')score.tempoEvents=[{id:'legacy-other-tempo',measureId:otherMeasure.id,tick:TICKS_PER_QUARTER,bpm:72,beatUnit:'quarter',dots:0,text:'Other rit'}]
+  if(kind==='broad'){
+    otherMeasure.timeSignature={beats:3,beatType:4}
+    otherMeasure.voices[0].events=[createNote({id:'signature-other-note',pitch:{step:'G',octave:5},duration:createDuration('half',1)})]
+    score.tempoEvents=[{id:'legacy-other-tempo',measureId:otherMeasure.id,tick:TICKS_PER_QUARTER,bpm:72,beatUnit:'quarter',dots:0,text:'Other rit'}]
+  }
   return score
 }

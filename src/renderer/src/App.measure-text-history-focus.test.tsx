@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { singleHarmonyFixture } from '../../testing/single-harmony-fixture'
@@ -48,7 +49,7 @@ it.each([true, false])('does not replay an old property-focus request after Tab 
   expect(serializeMidi(edited)).toEqual(serializeMidi(source))
   openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
   expect(encodeNativeProject(createNativeProject(source))).toBe(native)
 })
 
@@ -83,5 +84,5 @@ it('keeps Tab note focus when redo restores an older explicit field-entry reques
   expect(serializeMidi(edited)).toEqual(serializeMidi(source))
   openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
 })

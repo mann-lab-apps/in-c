@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { TICKS_PER_QUARTER } from '../../../score-core'
 import { parseMusicXml } from '../../../musicxml'
 import { createLoopPianoCommands, createPianoCommands } from './piano-transport'
 import { createPlaybackTimeline, type PlaybackTimeline } from './timeline'
@@ -22,7 +23,7 @@ const held = (timeline: PlaybackTimeline, from = 0) =>
 it.each([['crescendo', .24], ['diminuendo', .08]] as const)(
   'changes the held sample until the exact imported end for %s', (type, target) => {
     const score = fixture(type)
-    expect(score.hairpins?.[0].endTime?.tick).toBe(20160)
+    expect(score.hairpins?.[0].endTime?.tick).toBe(1.5 * TICKS_PER_QUARTER)
     const timeline = createPlaybackTimeline(score)
     const [on, off] = held(timeline)
     expect([on.type, on.time, on.offset, off.type, off.time]).toEqual(['on', .5, 0, 'off', 1])

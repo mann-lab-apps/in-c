@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {act,cleanup,renderHook,waitFor} from '@testing-library/react'
 import {afterEach,expect,it,vi} from 'vitest'
-import {createNote,createScore} from '../../../score-core'
+import {createNote,createScore,TICKS_PER_QUARTER} from '../../../score-core'
 import {minimumLyricScoreWidths,supportsAutomaticLyricSpacing,useLyricWidths,useHarmonyWidths} from './use-lyric-layout'
 vi.mock('./NotationPreview',()=>({createStaveNote:vi.fn()}))
 const originalFonts=Object.getOwnPropertyDescriptor(document,'fonts')
@@ -68,8 +68,8 @@ it('measures chord text with its own style and discards a late previous-view mea
  Object.defineProperty(document,'fonts',{configurable:true,get:()=>({ready})})
  const score=scoreWith('합주'),measure=score.parts[0].staves[0].measures[0]
  measure.voices[0].events[0].duration={value:'half',dots:0}
- measure.voices[0].events.push(createNote({id:'second',position:{tick:26880},duration:{value:'half',dots:0},pitch:{step:'D',octave:4}}))
- score.harmonies=[{id:'h0',measureId:measure.id,tick:0,text:'C7'},{id:'h2',measureId:measure.id,tick:26880,text:'G7'}]
+ measure.voices[0].events.push(createNote({id:'second',position:{tick:2*TICKS_PER_QUARTER},duration:{value:'half',dots:0},pitch:{step:'D',octave:4}}))
+ score.harmonies=[{id:'h0',measureId:measure.id,tick:0,text:'C7'},{id:'h2',measureId:measure.id,tick:2*TICKS_PER_QUARTER,text:'G7'}]
  const {result,rerender}=renderHook(({score,context})=>useHarmonyWidths(score,context),{initialProps:{score,context:'score'}})
  expect(result.current.ready).toBe(false)
  ready=Promise.resolve();const next=structuredClone(score);next.harmonies!.forEach(h=>h.text='Fmaj7/Gb')

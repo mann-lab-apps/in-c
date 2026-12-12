@@ -9,7 +9,7 @@ import {createRepeatTieFixture,type RepeatTieCase} from '../testing/repeat-tie-f
 import {createRepeatTempoStateFixture} from '../testing/repeat-tempo-state-fixture'
 import {secondaryRepeatFixture} from '../testing/secondary-repeat-fixture'
 import {createNativeProject,encodeNativeProject} from '../project/schema'
-import {validateTieRelations} from '../score-core'
+import {TICKS_PER_QUARTER, validateTieRelations} from '../score-core'
 
 const equivalent=(score:ReturnType<typeof createRepeatTempoStateFixture>,label?:string)=>{
  const before=structuredClone(score),native=encodeNativeProject(createNativeProject(score)),ordinary=serializeMusicXml(score)
@@ -35,6 +35,35 @@ it('restores implicit tempo with unchanged sounding pitches, attacks and source 
  const expanded=equivalent(createRepeatTempoStateFixture(),'tempo'),timeline=createPlaybackTimeline(expanded)
  expect(timeline.events.map(e=>beatDeltaToSeconds(timeline,0,e.startBeat,120))).toEqual([0,.5,1.5,2,3,3.5,4.5])
 })
+
+it('positions the change after the opening tempo on every expanded repeat visit', () => {
+  const score = createRepeatTempoStateFixture()
+  score.tempoEvents!.push({
+    id: 'opening-fast', measureId: 'implicit-repeat', tick: 0, bpm: 96, beatUnit: 'quarter'
+  })
+  const expanded = equivalent(score)
+  const xml = serializeMusicXml(expanded)
+  const visits = xml.match(/<measure number="[1-3]">[\s\S]*?<\/measure>/g) ?? []
+  expect(visits).toHaveLength(3)
+  for (const visit of visits) {
+    expect(visit).toMatch(/<sound tempo="96"\/>[\s\S]*?<forward>[\s\S]*?<sound tempo="60"\/>[\s\S]*?<backup>/)
+  }
+  expect(parseMusicXml(xml).tempoEvents?.map(({tick,bpm}) => [tick,bpm]))
+    .toEqual(Array.from({length:3}, () => [[0,96],[TICKS_PER_QUARTER,60]]).flat())
+})
+it('positions both interior tempos when the first expanded visit has no opening tempo event', () => {
+  const score = createRepeatTempoStateFixture()
+  score.tempoEvents!.push({
+    id: 'upbeat-tempo', measureId: 'implicit-repeat', tick: TICKS_PER_QUARTER / 2, bpm: 84, beatUnit: 'quarter'
+  })
+
+  const xml = serializeMusicXml(equivalent(score))
+  const firstVisit = xml.match(/<measure number="1">[\s\S]*?<\/measure>/)?.[0]
+  expect(firstVisit).toMatch(
+    /<forward>\s*<duration>6720<\/duration>\s*<\/forward>[\s\S]*?<sound tempo="84"\/>[\s\S]*?<backup>[\s\S]*?<forward>\s*<duration>13440<\/duration>\s*<\/forward>[\s\S]*?<sound tempo="60"\/>/
+  )
+})
+
 it('duplicates source key/clef/time/transposition and measure marks on their original owners',()=>{
  const {score}=secondaryRepeatFixture('lower','repeat')
  for(const part of score.parts)for(const staff of part.staves){staff.measures[1].keySignature={fifths:4};staff.measures[1].clef={sign:'C',line:3};staff.measures[1].transposition={chromatic:-2}}

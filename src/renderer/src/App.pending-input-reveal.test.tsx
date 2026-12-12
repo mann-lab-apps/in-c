@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import {act,cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
-import {createScore} from '../../score-core'
+import {createScore,TICKS_PER_QUARTER} from '../../score-core'
 import {createNativeProject,encodeNativeProject} from '../../project/schema'
 import {playbackMockState,registerAppTestHooks} from './App.test-harness'
 
@@ -19,7 +19,7 @@ it.each(['first','second','rest','redrawn-origin','foreign-redrawn','manual-whee
   const canvas=screen.getByLabelText('악보 캔버스'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
   const nodes=[0,1,2].map(i=>{
     const node=document.createElementNS(svg.namespaceURI,'g')as SVGGElement
-    node.classList.add('notation-event','is-preview');Object.assign(node.dataset,{partId:part.id,staffId:staff.id,measureId:measure.id,voiceId:voice.id,eventTick:String(i*4480)})
+    node.classList.add('notation-event','is-preview');Object.assign(node.dataset,{partId:part.id,staffId:staff.id,measureId:measure.id,voiceId:voice.id,eventTick:String(i*TICKS_PER_QUARTER/3)})
     node.getBoundingClientRect=()=>new DOMRect(980+i*30,200,20,34);node.scrollIntoView=vi.fn();svg.append(node);return node
   });canvas.append(svg)
   const frames=new Map<number,FrameRequestCallback>();let id=0

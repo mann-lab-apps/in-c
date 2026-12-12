@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 import type { Score } from '../../../score-core'
 import { applyExpressionProfile, createScoreRequest } from './expression-profile'
@@ -45,6 +46,8 @@ const MAX_TEMPO = 240
 const DEFAULT_TEMPO = 120
 const EMPTY_PART_MIXER: PlaybackPartMixerMap = {}
 const TRILL_BEAT_INTERVAL = 0.125
+const MIN_NOTATION_LOOKAHEAD_SECONDS = 1.5
+const MAX_NOTATION_LOOKAHEAD_SECONDS = 4
 
 export function useScorePlayback(
   score: Score,
@@ -76,6 +79,7 @@ export function useScorePlayback(
     catch { return basic }
   }, [score, expressionProfile, pianoTimeline])
   const [status, setStatus] = useState<PlaybackStatus>('stopped')
+  const [preparingLoopNotation, setPreparingLoopNotation] = useState(false)
   // The authoring range applies to the marked beat, not its quarter-note rate.
   const scoreTempo = score.tempo
     ? tempoMarkingToQuarterBpm(score.tempo)
@@ -331,6 +335,16 @@ export function useScorePlayback(
     } catch(error) { failMetronome(error, initial) }
   }, [failMetronome])
 
+  const reservePracticeAudioForLayout = useCallback((previousLayoutSeconds = 0) => {
+    if (statusRef.current !== 'playing' || !runningLoopClockRef.current || audioContextRef.current?.state !== 'running') return
+    // A resize can take more than twice the preceding paint. Leave room for
+    // that variation without extending the ordinary pump or queuing indefinitely.
+    const lookahead = Math.min(MAX_NOTATION_LOOKAHEAD_SECONDS,
+      Math.max(MIN_NOTATION_LOOKAHEAD_SECONDS, previousLayoutSeconds * 2 + 0.5))
+    transportRef.current?.reservePracticeLoop(lookahead)
+    metronomeRef.current?.reservePracticeLoop(lookahead)
+  }, [])
+
   const startTicker = useCallback(() => {
     const tick = () => {
       const beat = readCurrentBeat()
@@ -428,6 +442,11 @@ export function useScorePlayback(
       transportRef.current = transport
       try {
         const loop=practiceLoopRef.current
+        if (loop && !live) {
+          // Switch the notation layer before a full SVG paint can delay loop scheduling.
+          flushSync(() => setPreparingLoopNotation(true))
+          if (generation !== generationRef.current) return
+        }
         const clock=loop?createPracticeLoopClock(timelineRef.current,loop,requested,bpm):undefined
         runningLoopClockRef.current=clock;startBeatRef.current=clock?.fromBeat??requested
         const pausedSustain = continuation === 'paused' ? pausedSustainRef.current : undefined
@@ -446,6 +465,8 @@ export function useScorePlayback(
         setAudioState('error')
         setAudioError(error instanceof Error ? error.message : '피아노 재생을 준비하지 못했습니다.')
         return
+      } finally {
+        if (!live) setPreparingLoopNotation(false)
       }
       setStatus('playing')
       statusRef.current = 'playing'
@@ -623,6 +644,8 @@ export function useScorePlayback(
 
   return {
     status,
+    preparingLoopNotation,
+    reservePracticeAudioForLayout,
     tempo,
     setTempo,
     positionBeat,

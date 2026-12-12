@@ -11,6 +11,7 @@ export interface PerformedPedalEntry {
   occurrence: number
   measureIndex: number
   sourceId?: string
+  edge?: 'end'
 }
 
 export function createPerformedPedalPlan(score: Score, plan?: RepeatPlaybackPlan): PerformedPedalEntry[] {
@@ -31,11 +32,12 @@ export function createPerformedPedalPlan(score: Score, plan?: RepeatPlaybackPlan
           startBeat: entry.outputBeat, value: 0, occurrence, measureIndex: entry.measureIndex })
       }
       for (const pedal of pedals) {
-        const staff = part.staves.find(staff => staff.id === pedal.staffId)
-        if (staff?.measures[entry.measureIndex]?.id !== pedal.measureId) continue
+        const measure = part.staves.find(staff => staff.id === pedal.staffId)?.measures[entry.measureIndex]
+        if (measure?.id !== pedal.measureId) continue
         result.push({ id: `${pedal.id}-${occurrence}`, partId: part.id,
           startBeat: entry.outputBeat + pedal.tick / TICKS_PER_QUARTER, value: pedal.value,
-          occurrence, measureIndex: entry.measureIndex, sourceId: pedal.id })
+          occurrence, measureIndex: entry.measureIndex, sourceId: pedal.id,
+          edge: pedal.tick === measureDurationTicks(measure) ? 'end' : undefined })
       }
     })
   }

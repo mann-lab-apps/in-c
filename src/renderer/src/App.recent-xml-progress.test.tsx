@@ -14,6 +14,65 @@ const entries = [
   { fileName: 'native.chromatics', filePath: '/fixture/native.chromatics', openedAt: '2026-11-11T00:00:00Z', format: 'native' as const }
 ]
 type File = { filePath: string; fileName: string; contents: string }
+
+it('distinguishes same-named recent files by folder and removes only the chosen missing path', async () => {
+  const first = { ...entries[2], filePath: '/scores/concert/native.chromatics' }
+  const second = { ...entries[2], filePath: 'C:\\rehearsal\\native.chromatics' }
+  const unrelated = entries[0]
+  vi.mocked(window.inC.recentMusicXml.list).mockResolvedValue([first, second, unrelated])
+  vi.mocked(window.inC.recentMusicXml.open).mockRejectedValueOnce(Error('최근 파일을 찾을 수 없습니다'))
+  vi.mocked(window.inC.recentMusicXml.remove).mockResolvedValue([second, unrelated])
+  const { App } = await import('./App')
+  render(<App />)
+
+  const concert = await screen.findByRole('button', { name: 'native.chromatics · /scores/concert/' })
+  const rehearsal = screen.getByRole('button', { name: 'native.chromatics · C:\\rehearsal\\' })
+  expect(screen.getByRole('button', { name: unrelated.fileName })).toBeVisible()
+  fireEvent.click(concert)
+  expect(window.inC.recentMusicXml.open).toHaveBeenCalledWith({ filePath: first.filePath })
+  const remove = await screen.findByRole('button', { name: '목록에서 지우기' })
+  expect(within(concert.closest('article')!).getByText('파일을 찾을 수 없음')).toBeVisible()
+  expect(within(rehearsal.closest('article')!).queryByText('파일을 찾을 수 없음')).not.toBeInTheDocument()
+
+  fireEvent.click(remove)
+  expect(window.inC.recentMusicXml.remove).toHaveBeenCalledWith({ filePath: first.filePath })
+  expect(await screen.findByRole('button', { name: second.fileName })).toBe(rehearsal)
+  expect(screen.queryByRole('button', { name: /scores\/concert/ })).not.toBeInTheDocument()
+})
+
+it('preserves the distinguishing folders below a shared directory, including its direct child file', async () => {
+  const paths = [
+    '/scores/concert/native.chromatics',
+    '/scores/concert/April/score/native.chromatics',
+    '/scores/concert/April rehearsal/score/native.chromatics'
+  ]
+  vi.mocked(window.inC.recentMusicXml.list).mockResolvedValue(paths.map(filePath => ({ ...entries[2], filePath })))
+  const { App } = await import('./App')
+  render(<App />)
+
+  expect(await screen.findByRole('button', { name: 'native.chromatics · /scores/concert/' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'native.chromatics · April/score/' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'native.chromatics · April rehearsal/score/' })).toBeVisible()
+})
+
+it('distinguishes composed and decomposed Hangul names without changing the path selected for opening', async () => {
+  const composed = '합주.chromatics'
+  const decomposed = composed.normalize('NFD')
+  const concert = { ...entries[2], fileName: composed, filePath: '/scores/공연/' + composed }
+  const rehearsal = { ...entries[2], fileName: decomposed, filePath: '/scores/연습/' + decomposed }
+  vi.mocked(window.inC.recentMusicXml.list).mockResolvedValue([concert, rehearsal])
+  const project = createPartSpanResetFixture()
+  vi.mocked(window.inC.recentMusicXml.open).mockResolvedValue({ ...rehearsal, contents: encodeNativeProject(project) })
+  const { App } = await import('./App')
+  render(<App />)
+
+  expect(await screen.findByRole('button', { name: composed + ' · 공연/' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: decomposed + ' · 연습/' }))
+  expect(window.inC.recentMusicXml.open).toHaveBeenCalledWith({ filePath: rehearsal.filePath })
+  await screen.findByRole('navigation', { name: '앱 메뉴' })
+  expect(playbackMockState.lastScore).toEqual(project.score)
+})
+
 async function setup() {
   window.history.replaceState({}, '', '/')
   vi.mocked(window.inC.recentMusicXml.list).mockResolvedValue(entries)

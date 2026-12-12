@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { createScore } from '../../score-core'
+import { createScore, TICKS_PER_QUARTER } from '../../score-core'
 import { createNativeProject, encodeNativeProject } from '../../project/schema'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
 import {restoreNotationFocus} from './notation/focus-viewport'
@@ -10,6 +10,7 @@ import {restoreNotationFocus} from './notation/focus-viewport'
 registerAppTestHooks()
 it.each(['footer', 'shell', 'manual-wheel', 'newer-focus', 'unmount', 'left-clip', 'right-clip', 'manual-horizontal', 'dock-edge', 'dock-inside', 'dock-contained', 'dock-short-contained', 'dock-short-auto', 'dock-fractional-bottom', 'dock-bottom-room', 'touch-fractional-bottom', 'touch-bottom-room', 'touch-short-contained', 'touch-short-auto', 'dock-edge-return', 'dock-edge-redraw', 'target-focus-wheel', 'touch-edge', 'touch-inside', 'touch-contained', 'overlay-drag', 'overlay-click'] as const)(
   'keeps the next input cursor exposed across layout feedback: %s', async kind => {
+    const inputTick = String(2 * TICKS_PER_QUARTER)
     const originalObserver = globalThis.ResizeObserver
     const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
     vi.stubGlobal('ResizeObserver', class {
@@ -38,13 +39,13 @@ it.each(['footer', 'shell', 'manual-wheel', 'newer-focus', 'unmount', 'left-clip
       fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
       fireEvent.keyDown(window, { key: 'd', code: 'KeyD' })
       fireEvent.keyDown(window, { key: 'e', code: 'KeyE' })
-      expect(preview).toHaveAttribute('data-input-tick', '26880')
+      expect(preview).toHaveAttribute('data-input-tick', inputTick)
       const current = structuredClone(playbackMockState.lastScore!)
       const selection = preview.getAttribute('data-selected-event-id')
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       const cursor = document.createElementNS(svg.namespaceURI, 'g') as SVGGElement
       cursor.classList.add('notation-note-input-cursor')
-      Object.assign(cursor.dataset, { partId, staffId, measureId, voiceId, tick: '26880' })
+      Object.assign(cursor.dataset, { partId, staffId, measureId, voiceId, tick: inputTick })
       cursor.scrollIntoView = vi.fn()
       // A next-position cue, not the selected note at the preceding tick.
       let top = 400, left = 400
@@ -139,7 +140,7 @@ it.each(['footer', 'shell', 'manual-wheel', 'newer-focus', 'unmount', 'left-clip
         expect(kind === 'newer-focus' ? other : redrawnTarget ?? canvas).toHaveFocus()
         if (redrawnTarget) expect(redrawnTarget.scrollIntoView).not.toHaveBeenCalled()
         expect(preview).toHaveAttribute('data-selected-event-id', selection!)
-        expect(preview).toHaveAttribute('data-input-tick', '26880')
+        expect(preview).toHaveAttribute('data-input-tick', inputTick)
         expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
       }
       expect(playbackMockState.lastScore).toEqual(current)

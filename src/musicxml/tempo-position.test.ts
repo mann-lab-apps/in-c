@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { XMLParser } from 'fast-xml-parser'
-import { TICKS_PER_QUARTER } from '../score-core'
+import { LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER } from '../score-core'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { parseMusicXml } from './parse'
@@ -26,7 +26,7 @@ describe('MusicXML tempo direction positions',()=>{
     const positioned=measures.flatMap(measure=>Array.isArray(measure.direction)?measure.direction:[measure.direction]).filter(direction=>direction.offset!==undefined)
     expect(positioned).toHaveLength(2)
     expect(positioned.map(item=>typeof item.offset==='object'?item.offset['@_sound']:undefined)).toEqual(['yes','yes'])
-    expect(positioned.map(item=>Number(typeof item.offset==='object'?item.offset['#text']:item.offset))).toEqual([TICKS_PER_QUARTER,TICKS_PER_QUARTER*2])
+    expect(positioned.map(item=>Number(typeof item.offset==='object'?item.offset['#text']:item.offset))).toEqual([LEGACY_TICKS_PER_QUARTER,LEGACY_TICKS_PER_QUARTER*2])
     expect(serializeMidi(parseMusicXml(xml))).toEqual(serializeMidi(score));expect(score).toEqual(before)
   })
 

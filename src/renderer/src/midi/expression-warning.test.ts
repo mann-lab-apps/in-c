@@ -14,6 +14,7 @@ function unadorned(score: ReturnType<typeof createMidiExpressionFixture>) {
     }
   return copy
 }
+const expands = (kind: MidiExpressionKind) => kind === 'trill' || kind.startsWith('tremolo-')
 const kinds: MidiExpressionKind[] = ['trill', 'tremolo-1', 'tremolo-2', 'tremolo-3', 'both', 'mixed']
 beforeAll(() => {
   const root = process.env.STUDIO_MIDI_EXPRESSION_QA_DIR
@@ -23,17 +24,25 @@ beforeAll(() => {
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'source.chromatics'), encodeNativeProject(createNativeProject(score)))
     writeFileSync(join(dir, 'source.musicxml'), serializeMusicXml(score))
-    writeFileSync(join(dir, 'expected.mid'), serializeMidi(unadorned(score)))
+    writeFileSync(join(dir, 'expected.mid'), expands(kind) ? serializeMidi(score) : serializeMidi(unadorned(score)))
     writeFileSync(join(dir, 'warnings.json'), JSON.stringify(serializeMidiWithReport(score).warnings, null, 2))
   }
 })
-it.each(kinds)('reports %s written expression omissions without changing the existing MIDI or source', kind => {
+it.each(kinds)('exports supported trill and tremolo pulses and diagnoses other written expressions for %s', kind => {
   const score = createMidiExpressionFixture(kind), before = structuredClone(score), project = createNativeProject(score), native = encodeNativeProject(project)
   const report = serializeMidiWithReport(score), expressions = report.warnings.filter(w => w.code !== 'unsupported-midi-grace')
+  if (expands(kind)) {
+    expect(report.warnings).toEqual([])
+    expect(report.bytes).not.toEqual(serializeMidi(unadorned(score)))
+    expect(serializeMidi(parseMusicXml(serializeMusicXml(score)))).toEqual(report.bytes)
+    expect(score).toEqual(before)
+    expect(encodeNativeProject(project)).toBe(native)
+    return
+  }
   expect(expressions).toHaveLength(kind === 'both' ? 2 : 1)
   expect(expressions.every(w => w.code === 'unsupported-midi-expression' && w.measureNumber === 10)).toBe(true)
   const base = 'part[1].staff[1].measure[1].voice[1].event[1].'
-  expect(expressions.map(w => w.path)).toEqual(kind === 'both' ? [base + 'ornaments', base + 'tremolo'] : [base + (kind.startsWith('tremolo-') ? 'tremolo' : 'ornaments')])
+  expect(expressions.map(w => w.path)).toEqual(kind === 'both' ? [base + 'ornaments', base + 'tremolo'] : [base + 'ornaments'])
   if (kind === 'mixed') expect(report.warnings.map(w => w.code)).toEqual(['unsupported-midi-grace', 'unsupported-midi-expression'])
   expect(report.bytes).toEqual(serializeMidi(unadorned(score)))
   expect(serializeMidi(parseMusicXml(serializeMusicXml(score)))).toEqual(report.bytes)

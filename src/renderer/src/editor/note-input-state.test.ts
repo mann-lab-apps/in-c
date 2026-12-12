@@ -34,6 +34,57 @@ const target = {
 }
 
 describe('note input state', () => {
+  it.each([
+    { source: 'rest', mode: 'note', breathMark: 'breath' },
+    { source: 'note', mode: 'rest', breathMark: 'caesura' },
+    { source: 'note', mode: 'note', breathMark: 'caesura' }
+  ] as const)('preserves score marks for same-span input from $source to $mode', ({ source, mode, breathMark }) => {
+    const marks = { fermata: true, breathMark }
+    const duration = createDuration('quarter')
+    const selected = source === 'rest'
+      ? createRest({ id: 'marked', duration, ...marks })
+      : createNote({ id: 'marked', duration, pitch: { step: 'F', octave: 4 }, ...marks })
+    const score = scoreWithEvents([
+      selected,
+      createNote({ id: 'after', position: createTimePosition(quarter), pitch: { step: 'G', octave: 4 } }),
+      createRest({ id: 'tail', position: createTimePosition(2 * quarter), duration: createDuration('half') })
+    ])
+    const measure = score.parts[0].staves[0].measures[0]
+    const peer = createVoice({ id: 'voice-2', events: [createFullMeasureRest({ id: 'peer' })] })
+    measure.voices.push(peer)
+    const original = structuredClone(score)
+    const state = createNoteInputState({ target, tick: 0, duration, mode })
+    const input = buildSequentialInput(score, state, mode === 'note' ? 'E' : undefined, idSequence())!
+    const edit = applyScoreCommand(score, input.command)
+    const edited = edit.score.parts[0].staves[0].measures[0]
+
+    expect(edited.voices[0].events[0]).toMatchObject({
+      id: selected.id, type: mode, position: selected.position, duration, ...marks
+    })
+    expect(edited.voices[0].events.slice(1)).toEqual(measure.voices[0].events.slice(1))
+    expect(edited.voices[1]).toEqual(peer)
+    expect(input.nextState.tick).toBe(quarter)
+    const undo = applyScoreCommand(edit.score, edit.undo)
+    expect(undo.score).toEqual(original)
+    expect(applyScoreCommand(undo.score, undo.undo).score).toEqual(edit.score)
+  })
+
+  it('keeps the existing mark replacement behavior when the input shortens a rest', () => {
+    const score = scoreWithEvents([
+      createRest({ id: 'marked', duration: createDuration('half'), fermata: true, breathMark: 'breath' }),
+      createNote({ id: 'after', position: createTimePosition(2 * quarter), pitch: { step: 'F', octave: 4 }, duration: createDuration('half') })
+    ])
+    const state = createNoteInputState({ target, tick: 0, duration: createDuration('quarter'), mode: 'note' })
+    const input = buildSequentialInput(score, state, 'E', idSequence())!
+    const { score: edited } = applyScoreCommand(score, input.command)
+    const events = edited.parts[0].staves[0].measures[0].voices[0].events
+
+    expect(events[0]).toMatchObject({ id: 'marked', type: 'note', duration: createDuration('quarter') })
+    expect(events[0].fermata).toBeUndefined()
+    expect(events[0].breathMark).toBeUndefined()
+    expect(events.at(-1)?.position.tick).toBe(2 * quarter)
+  })
+
   it('[note-input.empty-long] splits the original dotted-whole request into an existing following bar',()=>{
     const score=twoMeasureScore();score.parts[0].staves[0].measures[0].voices[0].events=[]
     const input=buildSequentialInput(score,createNoteInputState({target,tick:0,duration:createDuration('whole',1),mode:'note'}),'C',idSequence())!
@@ -379,6 +430,65 @@ describe('note input state', () => {
       tick: 0
     })
     expect(input!.command.type).toBe('voice-events.replace')
+  })
+
+  it('returns the edited address when an input begins at the previous barline', () => {
+    const original = twoMeasureScore()
+    const measures = original.parts[0].staves[0].measures
+    for (const measure of measures) {
+      measure.voices.push(createVoice({ id: 'voice-2',
+        events: [createFullMeasureRest({ id: measure.id + '-lower' })] }))
+    }
+    const state = createNoteInputState({
+      target: { ...target, voiceId: 'voice-2' },
+      tick: 4 * quarter,
+      duration: createDuration('whole'),
+      mode: 'note'
+    })
+    const input = buildSequentialInput(original, state, 'G', (kind) => 'qa-next-' + kind)!
+    expect(input).toMatchObject({
+      eventId: 'measure-2-lower',
+      eventAddress: { ...target, measureId: 'measure-2', voiceId: 'voice-2' },
+      nextState: { target: { measureId: 'qa-next-measure', voiceId: 'voice-2' }, tick: 0 }
+    })
+    const edited = applyScoreCommand(original, input.command)
+    expect(edited.score.parts[0].staves[0].measures[1].voices[0]).toEqual(measures[1].voices[0])
+    expect(applyScoreCommand(edited.score, edited.undo).score).toEqual(original)
+  })
+
+  it.each([
+    [3, 'quarter', false],
+    [4, 'quarter', true],
+    [3, 'half', true]
+  ] as const)('keeps voice 2 when the next measure lacks it (beat %i, %s)', (beat, value, entersNext) => {
+    const original = twoMeasureScore()
+    const measures = original.parts[0].staves[0].measures
+    measures[0].voices.push(createVoice({ id: 'voice-2', events: [
+      createRest({ id: 'lower-open', duration: createDuration('half', 1) }),
+      createRest({ id: 'lower-tail', position: createTimePosition(3 * quarter), duration: createDuration('quarter') })
+    ] }))
+    measures[1].voices[0].events = [createNote({
+      id: 'protected-lead', pitch: { step: 'E', octave: 4 }, duration: createDuration('whole')
+    })]
+    const state = createNoteInputState({
+      target: { ...target, voiceId: 'voice-2' },
+      tick: beat * quarter,
+      duration: createDuration(value),
+      mode: 'note'
+    })
+    let serial = 0
+    const input = buildSequentialInput(original, state, 'G', kind => 'barline-' + kind + ++serial)!
+    expect(input.nextState.target).toMatchObject({ measureId: 'measure-2', voiceId: 'voice-2' })
+    const edited = applyScoreCommand(original, input.command)
+    const [first, next] = edited.score.parts[0].staves[0].measures
+    expect(next.voices[0]).toEqual(measures[1].voices[0])
+    expect(first.voices.find(voice => voice.id === 'voice-2')!.events.at(-1)?.type).toBe(beat === 3 ? 'note' : 'rest')
+    expect(next.voices.find(voice => voice.id === 'voice-2')!.events[0].type).toBe(entersNext ? 'note' : 'rest')
+    if (value === 'half') {
+      expect(first.voices[1].events.at(-1)).toHaveProperty('ties.start', true)
+      expect(next.voices[1].events[0]).toHaveProperty('ties.stop', true)
+    }
+    expect(applyScoreCommand(edited.score, edited.undo).score).toEqual(original)
   })
 
   it('creates a new inherited measure at the end of the score', () => {
@@ -905,6 +1015,139 @@ describe('note input state', () => {
         alter: 0
       }
     })
+  })
+
+  it.each(['partial-rest', 'adjacent-rests'] as const)(
+    'tuplet input keeps later notes at their authored beats in %s',
+    (kind) => {
+      const leadingRests = kind === 'partial-rest'
+        ? [createRest({ id: 'selected-rest', duration: createDuration('half') })]
+        : [
+            createRest({ id: 'selected-rest', duration: createDuration('eighth') }),
+            createRest({
+              id: 'following-rest',
+              position: createTimePosition(quarter / 2),
+              duration: createDuration('quarter', 1)
+            })
+          ]
+      const following = [
+        createNote({
+          id: 'later-f',
+          position: createTimePosition(quarter * 2),
+          duration: createDuration('quarter'),
+          pitch: { step: 'F', octave: 4 }
+        }),
+        createNote({
+          id: 'later-g',
+          position: createTimePosition(quarter * 3),
+          duration: createDuration('quarter'),
+          pitch: { step: 'G', octave: 4 }
+        })
+      ]
+      const score = scoreWithEvents([...leadingRests, ...following])
+      const firstMeasure = score.parts[0].staves[0].measures[0]
+      const otherVoice = createVoice({
+        id: 'voice-2',
+        events: [createFullMeasureRest({ id: 'other-rest' })]
+      })
+      firstMeasure.voices.push(otherVoice)
+      const original = structuredClone(score)
+      const state = beginTupletInput(
+        createNoteInputState({ target, tick: 0, duration: createDuration('eighth'), mode: 'note' }),
+        'triplet'
+      )!
+      const createId = idSequence()
+      const first = buildSequentialInput(score, state, 'C', createId)!
+      const second = buildSequentialInput(score, first.nextState, 'D', createId)!
+      expect(first.pending && second.pending).toBe(true)
+      const preview = createTupletInputPreviewScore(score, second.nextState)
+      const previewVoice = preview.parts[0].staves[0].measures[0].voices[0]
+      const commit = buildSequentialInput(score, second.nextState, 'E', createId)!
+      const result = applyScoreCommand(score, commit.command)
+      const changed = result.score.parts[0].staves[0].measures[0]
+
+      for (const voice of [previewVoice, changed.voices[0]]) {
+        expect(voice.events.map(event => event.position.tick)).toEqual([
+          0, quarter / 3, (quarter * 2) / 3, quarter, quarter * 2, quarter * 3
+        ])
+        expect(voice.events[3]).toMatchObject({ type: 'rest', duration: createDuration('quarter') })
+        expect(voice.events.slice(4)).toEqual(following)
+        expect(validateVoiceTuplets(voice)).toEqual([])
+      }
+
+      expect(commit.nextState.tick).toBe(quarter)
+      expect(changed.voices[1]).toEqual(otherVoice)
+      expect(preview.parts[0].staves[0].measures[0].voices[1]).toEqual(otherVoice)
+      expect(validateMeasureRhythm(changed).isExact).toBe(true)
+      expect(score).toEqual(original)
+      expect(createTupletInputPreviewScore(score, cancelTupletInput(first.nextState))).toEqual(original)
+      const undone = applyScoreCommand(result.score, result.undo)
+      expect(undone.score).toEqual(original)
+      expect(applyScoreCommand(undone.score, undone.undo).score).toEqual(result.score)
+    }
+  )
+
+  it.each(
+    (['start', 'overlap', 'edge'] as const).flatMap(position =>
+      (['fermata', 'breath', 'hairpin-start', 'hairpin-end'] as const).map(mark => ({ position, mark })))
+  )('respects a protected rest at $position during tuplet input with $mark', ({ position, mark }) => {
+    const firstRest = createRest({
+      id: 'input-rest',
+      position: createTimePosition(quarter),
+      duration: createDuration(position === 'start' ? 'half' : position === 'overlap' ? 'eighth' : 'quarter')
+    })
+    const markedRest = position === 'start' ? firstRest : createRest({
+      id: 'following-rest',
+      position: createTimePosition(position === 'overlap' ? 1.5 * quarter : 2 * quarter),
+      duration: position === 'overlap' ? createDuration('quarter', 1) : createDuration('quarter')
+    })
+    const leadingNote = createNote({
+      id: 'before', pitch: {step: 'F', octave: 4}, duration: createDuration('quarter')
+    })
+    const trailingNote = createNote({
+      id: 'after', pitch: {step: 'G', octave: 4}, position: createTimePosition(3 * quarter),
+      duration: createDuration('quarter')
+    })
+    const score = scoreWithEvents([leadingNote, firstRest, ...(position === 'start' ? [] : [markedRest]), trailingNote])
+    const state = createNoteInputState({
+      target, tick: quarter, duration: createDuration('eighth'), mode: 'note'
+    })
+    const createId = idSequence()
+    const plain = beginTupletInput(state, 'triplet', 3, 2, score)!
+    const first = buildSequentialInput(score, plain, 'C', createId)!
+    const second = buildSequentialInput(score, first.nextState, 'D', createId)!
+    expect(first.pending && second.pending).toBe(true)
+
+    if (mark === 'fermata') markedRest.fermata = true
+    else if (mark === 'breath') markedRest.breathMark = 'breath'
+    else score.hairpins = [{
+      id: 'hairpin',
+      type: 'crescendo',
+      startEventId: mark === 'hairpin-start' ? markedRest.id : leadingNote.id,
+      endEventId: mark === 'hairpin-start' ? trailingNote.id : markedRest.id
+    }]
+    const original = structuredClone(score)
+    const start = beginTupletInput(state, 'new-triplet', 3, 2, score)
+    const preview = createTupletInputPreviewScore(score, first.nextState)
+    const last = buildSequentialInput(score, second.nextState, 'E', createId)
+
+    if (position === 'edge') {
+      expect(start).toBeDefined()
+      expect(preview.parts[0].staves[0].measures[0].voices[0].events.find(event => event.id === markedRest.id)).toEqual(markedRest)
+      expect(last).toBeDefined()
+      const edited = applyScoreCommand(score, last!.command)
+      const measure = edited.score.parts[0].staves[0].measures[0]
+      expect(measure.voices[0].events.find(event => event.id === markedRest.id)).toEqual(markedRest)
+      expect(edited.score.hairpins).toEqual(score.hairpins)
+      expect(validateMeasureRhythm(measure).isExact).toBe(true)
+      expect(applyScoreCommand(edited.score, edited.undo).score).toEqual(original)
+    } else {
+      expect(start).toBeUndefined()
+      expect(preview).toBe(score)
+      expect(buildSequentialInput(score, first.nextState, 'D', createId)).toBeUndefined()
+      expect(last).toBeUndefined()
+    }
+    expect(score).toEqual(original)
   })
 
   it('tuplets.reject-insufficient-time requires rest space before committing tuplet input', () => {

@@ -12,7 +12,7 @@ export function resolveMixedTupletOnsetShifts(
 ): Map<string, number> {
   const shifts = new Map<string, number>()
 
-  if (!tuplets?.length) {
+  if (!tuplets?.length || tuplets.some(group => group.parentId)) {
     return shifts
   }
 

@@ -2,15 +2,10 @@ import { useEffect, useState } from 'react'
 import { Group, IconButton, Select, Text, Tooltip } from '@ddirori/ui'
 import { VexFlow } from 'vexflow'
 import type { Note, Ornament } from '../../score-core'
+import { studioOrnamentOptions } from './editor/korean-music-terms'
 import { ornamentGlyphs } from './notation/ornament-glyphs'
 import './studio-note-decorations.css'
 
-export const studioOrnamentOptions = [
-  {value:'trill',label:'트릴'},
-  {value:'mordent',label:'모르덴트'},
-  {value:'inverted-mordent',label:'프랄트릴러'},
-  {value:'turn',label:'턴'}
-] as const
 const glyphs = {
   ...ornamentGlyphs,
   grace:VexFlow.Glyphs.graceNoteAcciaccaturaStemUp
@@ -39,6 +34,7 @@ export function StudioDecorationGlyph({kind}:{kind:keyof typeof glyphs}) {
 interface Props {
   theme:'light'|'dark'
   note:Note
+  pairedTremoloMarks?: 1 | 2 | 3
   onTremolo:(marks:0|1|2|3)=>void
   onOrnament:(value:Ornament)=>void
   onGrace:()=>void
@@ -51,8 +47,8 @@ export function StudioNoteDecorations(props:Props) {
       else if(event.key==='Enter'||event.key===' ')event.stopPropagation()
     }}>
     <Text as="h3" variant="itemTitle">음표 장식</Text>
-    <Select key={props.note.id} label="트레몰로" value={String(props.note.tremolo?.marks??0)}
-      help="선택 음표에 적용 · 빗금 개수"
+    <Select key={props.note.id} label={props.pairedTremoloMarks ? '교대 트레몰로' : '트레몰로'} value={String(props.pairedTremoloMarks ?? props.note.tremolo?.marks ?? 0)}
+      help={props.pairedTremoloMarks ? '연결된 두 음표 또는 화음에 적용 · 빗금 개수' : '선택 음표에 적용 · 빗금 개수'}
       options={([0,1,2,3] as const).map(value=>({value:String(value),label:value===0?'없음':`${value}줄`}))}
       onChange={value=>{const marks=Number(value);if(marks===0||marks===1||marks===2||marks===3)props.onTremolo(marks)}} />
     <div className="studio-note-decorations__row">

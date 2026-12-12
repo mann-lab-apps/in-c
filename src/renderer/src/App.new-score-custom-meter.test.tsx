@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { parseMusicXml, serializeMusicXml } from '../../musicxml'
+import { TICKS_PER_QUARTER } from '../../score-core'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
@@ -86,7 +87,8 @@ it('seeds custom values from the explicit preset and revalidates pickup without 
   expect(playbackMockState.lastScore).toEqual(before)
   fireEvent.change(d.getByRole('spinbutton', { name: '새 악보 박자표 분자' }), { target: { value: '3' } })
   fireEvent.submit(d.getByRole('form', { name: '새 악보 만들기' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument())
   const bar = playbackMockState.lastScore!.parts[0].staves[0].measures[0]
   expect(bar.timeSignature).toEqual({ beats: 3, beatType: 4 })
-  expect(bar.timing).toEqual({ type: 'pickup', durationTicks: 26880 })
+  expect(bar.timing).toEqual({ type: 'pickup', durationTicks: 2 * TICKS_PER_QUARTER })
 })

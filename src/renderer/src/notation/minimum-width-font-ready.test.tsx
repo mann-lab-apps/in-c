@@ -30,6 +30,21 @@ it('remeasures after later font loads while retaining memoization for unrelated 
  f.width(260);act(()=>f.fonts.dispatchEvent(new Event('loadingdone')))
  expect(f.read()).toBe(260);expect(f.score).toEqual(f.source)
 })
+it('keeps equivalent width requirements after measuring a newly loaded font', async () => {
+ const f=fixture()
+ await act(async()=>f.resolve())
+ const previous=f.result.current
+ const measuredBefore=f.measured.mock.calls.length
+
+ act(()=>f.fonts.dispatchEvent(new Event('loadingdone')))
+
+ expect(f.measured.mock.calls.length).toBeGreaterThan(measuredBefore)
+ expect(f.result.current).toBe(previous)
+ f.width(260)
+ act(()=>f.fonts.dispatchEvent(new Event('loadingdone')))
+ expect(f.result.current).not.toBe(previous)
+ expect(f.read()).toBe(260)
+})
 it('removes its font listener and ignores late readiness after unmount',async()=>{
  const f=fixture(),remove=vi.spyOn(f.fonts,'removeEventListener'),before=f.measured.mock.calls.length
  f.unmount();expect(remove).toHaveBeenCalledWith('loadingdone',expect.any(Function))

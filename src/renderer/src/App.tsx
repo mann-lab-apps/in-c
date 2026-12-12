@@ -1,5 +1,5 @@
 import { resolveNotePointerOwner } from './notation/note-pointer-owner'
-import type { ScoreFile } from '../../preload'
+import type { MusicXmlOrigin, ScoreFile } from '../../preload'
 import { ZodError } from 'zod'
 import { readPaletteEventInk } from './notation/palette-event-ink'
 import { tupletInputLabel } from './editor/tuplet-labels'
@@ -18,6 +18,8 @@ import { resolveSameStaffVoicePresentation } from './notation/visual-state'
 import { expandScoreRepeatsForMusicXml } from '../../musicxml/expand-repeats'
 import { buildMusicXmlPageDefaults } from '../../musicxml/page-layout'
 import { musicXmlPrintBreaksKey } from '../../musicxml/serialize'
+import { tempoEventsForMusicXml } from '../../musicxml/tempo-measure-reference'
+import { createAlignedTempoMeasureResolver } from '../../score-core/measure-reference'
 import { collectPartRepeatProjectionWarnings, createMusicXmlRepeatConflictError, MusicXmlRepeatConflictError, type StudioPartRepeatProjectionWarning } from './editor/musicxml-repeat-conflicts'
 import { preparePartSwingExport, partSwingProjectionSummary, partSwingProjectionMessagePrefix, type StudioPartSwingProjectionWarning } from './editor/part-swing-export'
 import { preparePartTempoExport } from './editor/part-tempo-export'
@@ -30,7 +32,7 @@ import { hasAmbiguousLyricVerses, ambiguousLyricMessage } from './editor/lyric-e
 import { parseHarmonyText, inferHarmonyStructure } from '../../musicxml/harmony-text'
 import { createGlobalMeasureResolver, resolveGlobalAnnotationMeasures } from './editor/global-measure-reference'
 import { orderMeasureMarkingSignatures } from './editor/marking-save-order'
-import { buildSingleMeasureTextClipboard, buildMeasureObjectDeleteCommand, buildMeasureMarkingClipboard, buildMeasureMarkingPasteCommand, type MeasureMarkingClipboard, type SelectionObjectTypeFilter } from './editor/measure-markings'
+import { buildSingleMeasureTextClipboard, buildMeasureObjectDeleteCommand, buildMeasureMarkingClipboard, buildMeasureMarkingPasteCommand, getMeasureMarkingPasteBlock, type MeasureMarkingClipboard, type SelectionObjectTypeFilter } from './editor/measure-markings'
 import { createPartOptionLabels } from './editor/part-option-labels'
 import {
   useCallback,
@@ -50,10 +52,10 @@ import { SpanProperties } from './SpanProperties'
 import { StudioNoteToolbar } from './StudioNoteToolbar'
 import { StudioTempoEventInput } from './StudioTempoEventInput'
 import { parseAuthoredTempoBpm } from './editor/authored-tempo'
-import { articulationTermOptions } from './editor/korean-music-terms'
+import { articulationTermOptions, studioOrnamentOptions } from './editor/korean-music-terms'
 import { StudioPartLabels } from './StudioPartLabels'
 import { createDocumentDraftRegistry, DocumentDraftContext, type PendingDocumentDraft } from './editor/document-drafts'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftExportGuidance, draftPrintGuidance, draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
 import { StudioStructureActions } from './StudioStructureActions'
 import { StudioScoreView } from './StudioScoreView'
 import { StudioWarningReport, StudioWarningTechnicalDetails as WarningTechnicalDetails, StudioOperationDetails, type StudioOperationDiagnostic } from './StudioWarningReport'
@@ -103,7 +105,7 @@ import { usePianoExpression } from './playback/usePianoExpression'
 import {comparableMusicXmlBarlines} from '../../musicxml/barline-scope'
 import { StudioSelectedProperties } from './StudioSelectedProperties'
 import { StudioEventMarks } from './StudioEventMarks'
-import { StudioNoteDecorations, studioOrnamentOptions } from './StudioNoteDecorations'
+import { StudioNoteDecorations } from './StudioNoteDecorations'
 import { StudioChordProperties } from './StudioChordProperties'
 import { PerformanceLab } from './playback/PerformanceLab'
 import type { AnyExpressionProfile as ExpressionProfile } from './playback/voicing-profile'
@@ -111,11 +113,11 @@ import { Bach, Banner, Button, Checkbox, SegmentedControl, Dialog, IconButton, I
 import { buildSpanDeleteCommand, buildSpanEndpointCommand, buildSpanEngravingCommand, describeHairpinTimeEnd, findSpan, type SpanReference } from './editor/span-editing'
 import { hairpinEndTick } from '../../score-core/span-references'
 import { nudgeManualSpanOffset } from './editor/manual-span-nudge'
-import { equalSpanEngraving, isManualSpanTranslation, type BeginManualSpanDrag } from './editor/manual-span-drag'
-import { hasManualSpanEngraving } from '../../project/span-engraving'
+import { isManualSpanTranslation, type BeginManualSpanDrag } from './editor/manual-span-drag'
+import { equalSpanEngraving, hasManualSpanEngraving } from '../../project/span-engraving'
 import { applyPortablePartLayout, remapRemovedStaffLayoutAnchors, unresolvedRemovedStaffLayoutAnchors } from '../../project/part-layout'
 import {createLayoutMeasureIndexResolver} from '../../project/layout-measure-reference'
-import { createNativeProject, decodeNativeProject, encodeNativeProject, nativeProjectVersion, validateNativeProject, type NativeProject } from '../../project/schema'
+import { createNativeProject, decodeNativeProject, encodeNativeProject, MAX_PROJECT_BYTES, NATIVE_PROJECT_SIZE_LIMIT_ERROR, nativeProjectVersion, validateNativeProject, type NativeProject } from '../../project/schema'
 import {
   ChevronsDown,
   ChevronsUp,
@@ -151,6 +153,7 @@ import {
   createStaff,
   createVoice,
   durationToTicks,
+  isFlatCompoundTupletMember,
   MAX_AUGMENTATION_DOTS,
   measureDurationTicks,
   resolveNotePitch,
@@ -161,6 +164,7 @@ import {
   type DurationValue,
   type DynamicValue,
   type BreathMark,
+  type VoiceEvent,
   type Clef,
   type HairpinType,
   type HarmonyMark,
@@ -186,6 +190,8 @@ import {
   TICKS_PER_QUARTER
 } from '../../score-core'
 import {
+  createMusicXmlTimingCopy,
+  hasNestedTuplets,
   inexactPositionedTranspositionPrefix,
   MusicXmlHairpinEndAnchorError,
   parseMusicXml,
@@ -195,6 +201,7 @@ import {
   type MusicXmlExportReport,
   type MusicXmlImportReport
 } from '../../musicxml'
+import { createPlaybackTimeline } from './playback/timeline'
 import {
   MidiTempoRangeError,
   MidiPitchRangeError,
@@ -221,16 +228,22 @@ import {
   buildDeleteCommand,
   buildDotCommand,
   buildDurationCommand,
-  buildFilteredDeleteCommand,
+  isNestedTupletMember,
+  isNestedOrCompoundTupletMember,
+  buildCompleteMeasureCutResult,
+  buildCutWithContainedHairpins,
+  buildCutWithContainedNotation,
   buildFilteredDeleteResult,
-  buildFilteredRangeClipboard,
-  buildFilteredRangePasteCommand,
+  buildFilteredRangeCopyResult,
+  planSelectedTremoloPair,
   buildFilteredRangePasteResult,
   buildRangeRestResult,
+  captureCutClipboard,
   buildRestEntryCommand,
   buildTupletGroupCommandResult,
   createEventSelection,
   createMeasureSelection,
+  extendSelectionToMeasure,
   createRangeSelection,
   createDuration,
   durationLabels,
@@ -259,6 +272,7 @@ import {
   toFileName,
   type OpenScoreOptions
 } from './editor/file-lifecycle'
+import { adjacentNotationTarget, eventMarkLabel, hasEventMark, type EventMarkReference, type NotationReference } from './editor/notation-navigation'
 import { buildKeySignatureCommand } from './editor/key-signature'
 import {
   createNewScore,
@@ -317,6 +331,7 @@ import {
   buildSequentialInput,
   cancelTupletInput,
   createNoteInputState,
+  currentCompoundInputRest,
   createTupletInputPreviewScore,
   type NoteInputState
 } from './editor/note-input-state'
@@ -454,10 +469,28 @@ interface MidiReportPanelState {
   warnings: MidiExportWarning[]
 }
 
+interface StudioFileStatus {
+  tone: 'neutral' | 'error'
+  message: string
+  details?: StudioOperationDiagnostic
+}
+
 const pngDiagnosticSelector = '[aria-label="PNG 출력 기술 정보"]'
 const pngStatusDiagnosticSelector = `.studio-status__technical ${pngDiagnosticSelector}`
 type DiagnosticTextPoint = { part: 'meta' | 'message'; offset: number }
 const midiExportFailureMessage = 'MIDI 내보내기를 완료하지 못했습니다. 다시 시도하거나 기술 정보를 확인해 주세요.'
+
+function isReadingFileStatus(message: string): boolean {
+  const details = document.querySelector('.studio-status__technical')
+  if (details?.contains(document.activeElement)) return true
+  if (!ownsReportTextSelection(document.activeElement)) return false
+
+  const selection = document.getSelection()
+  const result = document.querySelector('.studio-status__result')
+  const summary = result?.textContent === message ? result : null
+  return [selection?.anchorNode, selection?.focusNode].some(node => node &&
+    (details?.contains(node) || summary?.contains(node)))
+}
 const quintupletPreset = {actualNotes:5,normalNotes:4,durationValue:'16th' as const,label:'다섯잇단음표'}
 const dupletPreset = {actualNotes:2,normalNotes:3,durationValue:'eighth' as const,label:'2연음'}
 const septupletPreset = {actualNotes:7,normalNotes:4,durationValue:'16th' as const,label:'7연음'}
@@ -486,6 +519,14 @@ function describeMusicXmlImportFailure(error: unknown) {
     return {
       tone: 'error' as const,
       message: '이 MusicXML의 헤어핀 끝 위치에 연결할 음표나 쉼표가 없습니다. 현재 악보는 유지됩니다. 기술 정보에서 위치를 확인하고, 원본을 보관한 뒤 사본의 끝점을 해당 성부의 음표나 쉼표에 연결해 주세요.',
+      details: { operation: 'MusicXML 가져오기' as const, message }
+    }
+  }
+  const overlongMeasure = /^MusicXML measure (\d+)의 리듬 정합성이 올바르지 않습니다: overflow$/.exec(message)?.[1]
+  if (overlongMeasure) {
+    return {
+      tone: 'error' as const,
+      message: `MusicXML ${overlongMeasure}마디의 음표와 쉼표가 박자표에 정해진 길이를 넘습니다. 현재 악보는 유지됩니다. 원본을 보관하고 파일을 만든 앱에서 이 마디의 박자와 잇단음표를 확인해 주세요.`,
       details: { operation: 'MusicXML 가져오기' as const, message }
     }
   }
@@ -542,6 +583,13 @@ interface StoredMusicXmlViewState {
   partId?: string
 }
 
+interface MusicXmlSaveContext {
+  filePath?: string
+  revision?: string
+  origin?: MusicXmlOrigin
+  preserveSource?: boolean
+}
+
 type PartPageSetupPreferences = Record<string, Required<ScorePageSetup>>
 
 interface AppOpenScoreOptions extends OpenScoreOptions {
@@ -567,6 +615,7 @@ interface NewScoreDraft {
 interface AutosaveRecoverySnapshot {
   score: Score
   project?: NativeProject
+  musicXmlOrigin?: MusicXmlOrigin
   metadata: {
     title: string
     updatedAt: string
@@ -846,10 +895,10 @@ function scrollWorkspaceTargetIntoView(target: Element, readingPosition?: Range)
 export const App = () => {
   const [documentDrafts] = useState(createDocumentDraftRegistry)
   const revealPendingDraft = useRef<(pending: PendingDocumentDraft) => void>(() => {})
-  const allowDocumentSave = useCallback(() => {
+  const allowConfirmedDocumentInput = useCallback(() => {
     const pending = documentDrafts.findPending()
     if (!pending) return true
-    // An explicit save may reveal its pending field; ending an IME session
+    // An explicit command may reveal its pending field; ending an IME session
     // by moving focus is not a substitute for the user's confirmation.
     if (!pending.isComposing()) {
       pending.onBlocked()
@@ -857,9 +906,9 @@ export const App = () => {
     }
     return false
   }, [documentDrafts])
-  const describeDocumentSaveCompletion = useCallback((message: string) =>
+  const describeDocumentWriteCompletion = useCallback((message: string, guidance = draftSaveGuidance) =>
     documentDrafts.findPending()
-      ? `${message} 입력 중인 미확정 값은 포함되지 않았습니다. ${draftSaveGuidance}`
+      ? `${message} 입력 중인 미확정 값은 포함되지 않았습니다. ${guidance}`
       : message, [documentDrafts])
   const [studioTheme, setStudioTheme] = useState<'light' | 'dark'>(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
@@ -965,6 +1014,12 @@ export const App = () => {
   const isWorkspaceNavigation = (event: ReactKeyboardEvent, allowClosedSelect = false) => isWorkspaceNavigationKey(event) &&
     (!isTextEditingTarget(event.target) || (allowClosedSelect && event.target instanceof HTMLElement &&
       !!event.target.closest('button[role="combobox"][aria-expanded="false"]:not(:disabled)')))
+  const returnToScoreOnF6 = (event: ReactKeyboardEvent) => {
+    if (event.defaultPrevented || !isWorkspaceNavigation(event, true)) return
+    event.preventDefault()
+    event.stopPropagation()
+    focusScore()
+  }
   useEffect(() => {
     try { localStorage.setItem(dockWidthsStorageKey, JSON.stringify(dockWidths)) } catch { /* Session state remains usable. */ }
   }, [dockWidths])
@@ -1000,7 +1055,8 @@ export const App = () => {
     useState<SelectionEventTypeFilter>('notes-and-rests')
   const [selectionObjectTypeFilter, setSelectionObjectTypeFilter] =
     useState<SelectionObjectTypeFilter>('none')
-  const [rangeClipboard, setRangeClipboard] = useState<RangeClipboard>()
+  const [rangeClipboardEntry, setRangeClipboard] = useState<{ clipboard: RangeClipboard; generation: number }>()
+  const rangeClipboard = rangeClipboardEntry?.clipboard
   const [measureMarkingClipboard, setMeasureMarkingClipboard] =
     useState<MeasureMarkingClipboard>()
   const [pendingSlurAnchorEventId, setPendingSlurAnchorEventId] =
@@ -1014,10 +1070,13 @@ export const App = () => {
   const metadataEditOrigin = useRef<HTMLButtonElement | undefined>(undefined)
   const metadataSession = useRef(0)
   const workspaceFocusRequest = useRef(0)
+  // Menu focus can return to a score element only while its document is open.
   const menuScoreFocusOrigin = useRef<Element | null>(null)
   const metadataFocusReturn = useRef<(Pick<MetadataEdit, 'field' | 'documentKey' | 'session' | 'partId'> & { input: HTMLInputElement; returnTarget?: HTMLButtonElement }) | undefined>(undefined)
   useEffect(() => { setMetadataActionsOpen(false) }, [score])
   const [newScoreDraft, setNewScoreDraft] = useState<NewScoreDraft>()
+  const currentNewScoreDraft = useRef(newScoreDraft)
+  currentNewScoreDraft.current = newScoreDraft
   const [newScoreTempoError, setNewScoreTempoError] = useState<string>()
   const newScoreTempoInput = useRef<HTMLInputElement>(null)
   const [newScorePickupError, setNewScorePickupError] = useState<string>()
@@ -1273,11 +1332,15 @@ export const App = () => {
       root.style.removeProperty('--studio-shared-dock-height')
     }
   },[sharedDocks,shownDock,dockVisibility,startScreenVisible])
-  const [fileStatus, setFileStatus] = useState<{
-    tone: 'neutral' | 'error'
-    message: string
-    details?: StudioOperationDiagnostic
+  const [fileStatus, setFileStatus] = useState<StudioFileStatus & {
+    notice?: string
+    autosaveAfterReading?: { next: StudioFileStatus | undefined }
   }>()
+  const allowDocumentReplacement = useCallback((instruction: string) => {
+    if (allowConfirmedDocumentInput()) return true
+    setFileStatus({ tone: 'neutral', message: `미확정 입력을 확정하거나 취소한 뒤 ${instruction}` })
+    return false
+  }, [allowConfirmedDocumentInput])
   const [musicXmlReport, setMusicXmlReport] =
     useState<MusicXmlReportPanelState>()
   const [autosaveRevision, setAutosaveRevision] = useState(0)
@@ -1299,7 +1362,7 @@ export const App = () => {
     generation: number; openIntent: number; request: number; viewportIntent: number; focus: Element | null; priorStatus?: typeof fileStatus
   } | undefined>({ generation: 0, openIntent: 0, request: 0, viewportIntent: 0, focus: document.activeElement })
   const validationReveal = useRef<{target:HTMLInputElement;generation:number;request:number} | undefined>(undefined)
-  const inputReveal = useRef<{selection: EditorSelection; generation: number; focus: Element | null} | undefined>(undefined)
+  const selectionReveal = useRef<{selection: EditorSelection; generation: number; focus: Element | null} | undefined>(undefined)
   const pendingInputReveal = useRef<{state: NoteInputState; generation: number; focus: Element | null; viewportIntent: number; sourceEvent: boolean} | undefined>(undefined)
   const requestPendingInputReveal = useCallback((state: NoteInputState) => {
     const focus = document.activeElement
@@ -1325,25 +1388,31 @@ export const App = () => {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [noteInputState])
-  const selectEnteredEvent = useCallback((eventId: string, address: NoteInputState['target']) => {
+  const selectAndReveal = useCallback((next: EditorSelection) => {
     scoreViewportFollowing.current = true
-    const next: EditorSelection = {type: 'event', eventId, address}
-    inputReveal.current = {selection: next, generation: documentGeneration.current, focus: document.activeElement}
+    selectionReveal.current = {selection: next, generation: documentGeneration.current, focus: document.activeElement}
     setSelection(next)
   }, [])
   useEffect(() => {
-    const intent = inputReveal.current ?? (inputPosition && scoreViewportFollowing.current && scoreCanvas.current?.contains(document.activeElement)
+    const intent = selectionReveal.current ?? (inputPosition && scoreViewportFollowing.current && scoreCanvas.current?.contains(document.activeElement)
       ? {selection, generation: documentGeneration.current, focus: document.activeElement} : undefined)
-    inputReveal.current = undefined
-    if(!intent || intent.selection !== selection || selection.type !== 'event')return
+    selectionReveal.current = undefined
+    if (!intent || intent.selection !== selection) return
+    const eventId = getSelectionFocusEventId(selection)
+    const address = selection.type === 'range'
+      ? locateEvent(score, selection.focusEventId, selection.address)?.address
+      : selection.address
     const frame = window.requestAnimationFrame(() => {
       if(!scoreViewportFollowing.current || intent.generation !== documentGeneration.current ||
         !(document.activeElement === intent.focus && intent.focus?.isConnected ||
           isRedrawnScoreOrigin(intent.focus, document.activeElement)))return
-      const target = findNoteInputCursor(scoreCanvas.current, inputPosition) ?? [...(scoreCanvas.current?.querySelectorAll<SVGElement>('.notation-event') ?? [])].find(node =>
-        node.dataset.eventId === selection.eventId && (!selection.address ||
-          (node.dataset.partId === selection.address.partId && node.dataset.staffId === selection.address.staffId &&
-            node.dataset.measureId === selection.address.measureId && node.dataset.voiceId === selection.address.voiceId)))
+      const target = selection.type === 'measure'
+        ? [...(scoreCanvas.current?.querySelectorAll<SVGElement>('.notation-measure') ?? [])].find(node =>
+          node.dataset.measureId === selection.measureId)
+        : findNoteInputCursor(scoreCanvas.current, inputPosition) ?? [...(scoreCanvas.current?.querySelectorAll<SVGElement>('.notation-event') ?? [])].find(node =>
+          node.dataset.eventId === eventId && (!address ||
+            (node.dataset.partId === address.partId && node.dataset.staffId === address.staffId &&
+              node.dataset.measureId === address.measureId && node.dataset.voiceId === address.voiceId)))
       if(target)scrollWorkspaceTargetIntoView(target)
     })
     return () => window.cancelAnimationFrame(frame)
@@ -1449,6 +1518,7 @@ export const App = () => {
   const pdfInFlight = useRef(false)
   const wizardTrigger = useRef<HTMLElement | null>(null)
   const wizardComposing = useRef(false)
+  const newScoreInputFocus = useRef<{ generation: number; request: number; origin: Element | null } | undefined>(undefined)
   useEffect(() => {
     try { firstProjectSaved.current = localStorage.getItem('chromatics.studio-first-project.v1') === 'saved' } catch { /* Session-only feedback when storage is unavailable. */ }
   }, [])
@@ -1470,6 +1540,12 @@ export const App = () => {
   const activeSpanReference = spanSelection?.baseSelection === selection &&
     spanSelection.generation === documentGeneration.current && spanSelection.viewKey === spanViewKey
     ? spanSelection.reference : undefined
+  const [eventMarkSelection, setEventMarkSelection] = useState<{
+    reference: EventMarkReference
+    baseSelection: EditorSelection
+    generation: number
+    viewKey: string
+  }>()
   const [measureTextSelection,setMeasureTextSelection]=useState<MeasureTextPropertySelection>()
   const measureTextFocusSequence=useRef(0)
   const activeMeasureTextRequest=measureTextSelection?.baseSelection===selection&&
@@ -1484,11 +1560,33 @@ export const App = () => {
   liveSpanDragContext.current = spanDragContext
   const currentFileStatus = useRef(fileStatus)
   currentFileStatus.current = fileStatus
+  const fileWriteSequence = useRef(0)
+  const displayedFileWrite = useRef(0)
+  const canShowFileWriteFeedback = useCallback((request: number, generation: number) =>
+    generation === documentGeneration.current && request >= displayedFileWrite.current, [])
+  const claimFileWriteFeedback = useCallback((request: number, generation: number) => {
+    // Keep the newer write result visible when an earlier request settles later.
+    if (!canShowFileWriteFeedback(request, generation)) return false
+    displayedFileWrite.current = request
+    return true
+  }, [canShowFileWriteFeedback])
   const metadataSaveGuidance = useRef<{
     documentKey: number
     session: number
+    writeSequenceAtBlock: number
     status: NonNullable<typeof fileStatus>
   } | undefined>(undefined)
+  const canShowExportFeedback = useCallback((request: number, generation: number) => {
+    // Keep a later blocked Save's guidance until its draft is resolved.
+    const guidance = metadataSaveGuidance.current
+    if (guidance?.documentKey === generation && guidance.writeSequenceAtBlock >= request) return false
+    return canShowFileWriteFeedback(request, generation)
+  }, [canShowFileWriteFeedback])
+  const claimExportFeedback = useCallback((request: number, generation: number) => {
+    if (!canShowExportFeedback(request, generation)) return false
+    displayedFileWrite.current = request
+    return true
+  }, [canShowExportFeedback])
   const saveInFlight = useRef(false)
   const activeFileSave = useRef<{ generation: number; kind: 'project' | 'musicxml'; previousStatus: typeof fileStatus } | undefined>(undefined)
   const activeMusicXmlCopy = useRef<{ generation: number; previousStatus: typeof fileStatus } | undefined>(undefined)
@@ -1559,11 +1657,25 @@ export const App = () => {
   const musicXmlOpenInFlight = useRef(false)
   const currentNativeContext = useRef({ score, partPageSetupPreferences, scoreViewMode, selectedScoreViewPartId, autosaveRevision, noteInputState, livePartViewPartId: selectedScoreViewPartId, partLayoutRevision: partLayoutRevision.current })
   currentNativeContext.current = { score, partPageSetupPreferences, scoreViewMode, selectedScoreViewPartId, autosaveRevision, noteInputState, livePartViewPartId: selectedScoreViewPartId, partLayoutRevision: partLayoutRevision.current }
-  const restoreDirtyRecoveryAfterClear = useCallback(async () => {
+  const savedRecoverySnapshot = useRef<(() => boolean) | undefined>(undefined)
+  const clearSavedRecovery = useCallback(async (isCurrentSnapshot: () => boolean) => {
+    // Recovery cleanup can wait behind an earlier write. Suppress the timer for
+    // the saved snapshot while still allowing later edits to write recovery.
+    savedRecoverySnapshot.current = isCurrentSnapshot
+    try {
+      await window.inC.autosave.clear()
+    } catch (error) {
+      if (savedRecoverySnapshot.current === isCurrentSnapshot) savedRecoverySnapshot.current = undefined
+      throw error
+    }
+  }, [])
+  const writeLatestDirtyRecovery = useCallback(async () => {
     const latest = currentNativeContext.current
     if (latest.autosaveRevision === 0) return
-    await window.inC.autosave.write({ score: latest.score, title: latest.score.title,
-      ...(nativeEnvelope.current ? { project: createNativeSnapshot(latest.score, nativeEnvelope.current, latest.partPageSetupPreferences, latest.scoreViewMode, latest.selectedScoreViewPartId) } : {}) })
+    await window.inC.autosave.write(createRecoveryWriteInput(
+      latest.score, nativeEnvelope.current, latest.partPageSetupPreferences, latest.scoreViewMode, latest.livePartViewPartId,
+      currentMusicXmlFileRef.current?.origin
+    ))
   }, [])
   const exportInFlight = useRef(false)
   const [exportingMusicXml, setExportingMusicXml] = useState(false)
@@ -1591,9 +1703,15 @@ export const App = () => {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [fileStatus, startScreenVisible, recentMusicXmlFiles])
-  const currentMusicXmlFileRef = useRef<ScoreFile | undefined>(undefined)
+  const currentMusicXmlFileRef = useRef<MusicXmlSaveContext | undefined>(undefined)
   const [missingRecentFilePath, setMissingRecentFilePath] = useState<string>()
   const autosaveHasLoaded = useRef(false)
+  const startupRecoveryRead = useRef<Promise<void> | undefined>(undefined)
+  const pendingStartupRecovery = useRef(false)
+  const confirmReplacingStartupRecovery = useCallback(() =>
+    !pendingStartupRecovery.current || window.confirm(
+      '아직 파일로 저장하지 않은 자동저장 복구본이 있습니다. 다른 악보에서 작업을 시작하면 이 복구본이 바뀔 수 있습니다. 계속할까요?'
+    ), [])
   const [expressionProfile, setExpressionProfile] = useState<ExpressionProfile>()
   const performanceLabEnabled = new URLSearchParams(window.location.search).get('performanceLab') === '1'
   const [naturalPiano, setNaturalPiano] = useState(false)
@@ -1691,6 +1809,38 @@ export const App = () => {
   )
   // A range focus is a navigation/anchor context, not one selected object.
   const selectedEventLocation = selection.type === 'event' ? eventLocation : undefined
+  const selectedCompoundTupletNote = selectedEventLocation?.event.type === 'note' &&
+    Boolean(selectedEventLocation.event.duration.tuplet) &&
+    isFlatCompoundTupletMember(selectedEventLocation.measure.voices.find(
+      voice => voice.id === selectedEventLocation.address.voiceId), selectedEventLocation.event.id)
+  const measureMarkingPlan = useMemo(() => {
+    if (selectionObjectTypeFilter === 'none') return undefined
+    if (selection.type !== 'measure') return { needsMeasure: true }
+    return {
+      deleteCommand: buildMeasureObjectDeleteCommand(score, selection.measureId, selectionObjectTypeFilter),
+      clipboard: buildMeasureMarkingClipboard(score, selection.measureId, selectionObjectTypeFilter)
+    }
+  }, [score, selection, selectionObjectTypeFilter])
+  const markingTargetReason = measureMarkingPlan?.needsMeasure ? markingFilterNeedsMeasure : undefined
+  const markingDeleteReason = measureMarkingPlan && !measureMarkingPlan.deleteCommand
+    ? markingTargetReason ?? markingFilterNoMatch : undefined
+  const markingCopyReason = measureMarkingPlan && !measureMarkingPlan.clipboard
+    ? markingTargetReason ?? markingFilterNoMatch : undefined
+  const eventDeleteResult = useMemo(
+    () => selectionObjectTypeFilter === 'none' && eventLocation && selection.type !== 'measure'
+      ? buildFilteredDeleteResult(score, selection, { eventTypes: selectionEventTypeFilter })
+      : undefined,
+    [eventLocation, score, selection, selectionEventTypeFilter, selectionObjectTypeFilter]
+  )
+  const eventDeleteReason = eventDeleteResult && !eventDeleteResult.command && eventLocation && selection.type !== 'measure'
+    ? describeEventDeleteFailure(score, eventLocation.event, selection.type, selectionEventTypeFilter,
+        selectedCompoundTupletNote, eventDeleteResult)
+    : undefined
+  const activeEventMark = mode === 'select' && !noteInputState && !pendingSlurAnchorEventId &&
+    eventMarkSelection?.baseSelection === selection &&
+    eventMarkSelection.generation === documentGeneration.current && eventMarkSelection.viewKey === spanViewKey &&
+    selectedEventLocation && hasEventMark(selectedEventLocation.event, eventMarkSelection.reference)
+    ? eventMarkSelection.reference : undefined
   const measureLocation = useMemo(
     () =>
       selection.type === 'measure'
@@ -1706,6 +1856,7 @@ export const App = () => {
   const activeNavigationScope = useMemo(() => activeMeasureId && selection.type !== 'range' && !activeSpanReference
     ? resolveNavigationEditScope(score, activeMeasureId) : undefined, [score, activeMeasureId, selection.type, activeSpanReference])
   const resolveGlobalMeasure = useMemo(() => createGlobalMeasureResolver(score), [score.parts])
+  const resolveTempoMeasure = useMemo(() => createAlignedTempoMeasureResolver(score, resolveGlobalMeasure), [score.parts, resolveGlobalMeasure])
   const globalAnnotationScore = useMemo(() => resolveGlobalAnnotationMeasures(score, resolveGlobalMeasure), [score, resolveGlobalMeasure])
   // Match the same global marks that are actually projected into the current part.
   // This changes only the read/edit address adapter, never the authored anchor.
@@ -1745,12 +1896,22 @@ export const App = () => {
     tempoPointRequest.tick <= measureDurationTicks(requestedTempoLocation.measure) ? tempoPointRequest : undefined
   const tempoTargetMeasureId = requestedTempoPoint?.measureId ?? activeLocationMeasureId
   const tempoTargetTick = requestedTempoPoint?.tick ?? eventLocation?.event.position.tick ?? selectedAnnotationTick ?? noteInputState?.tick ?? 0
+  const tempoTargetReference = tempoTargetMeasureId ? resolveTempoMeasure(tempoTargetMeasureId) : undefined
+  const activeTempoCandidates = tempoTargetReference
+    ? score.tempoEvents?.filter(event =>
+        resolveTempoMeasure(event.measureId) === tempoTargetReference && event.tick === tempoTargetTick
+      ) ?? []
+    : []
+  const activeTempoEvent = activeTempoCandidates.at(-1)
   const focusedMeasureTextObject=activeMeasureTextRequest&&(activeMeasureTextRequest.family==='rehearsalMarks'?activeMeasureRehearsalMarks:activeMeasureTextRequest.family==='staffTexts'?activeMeasureStaffTexts:activeMeasureTextRequest.family==='expressionTexts'?activeMeasureExpressionTexts:activeMeasureTextRequest.family==='harmonies'?activeMeasureHarmonies:activeMeasureTextRequest.family==='dynamics'?activeMeasureDynamics:activeMeasureSystemTexts).find(mark=>mark.id===activeMeasureTextRequest.id)
+  const compoundInputRest = currentCompoundInputRest(score, noteInputState)
   const activeDots =
+    compoundInputRest?.duration.dots ??
     noteInputState?.duration.dots ??
     eventLocation?.event.duration.dots ??
     0
   const activeDurationValue =
+    compoundInputRest?.duration.value ??
     noteInputState?.duration.value ??
     eventLocation?.event.duration.value ??
     durationValue
@@ -1886,15 +2047,23 @@ export const App = () => {
       : mode === 'note'
         ? '음표 준비'
         : '선택'
-  useEffect(() => {
+  const playbackWasPlaying = useRef(false)
+  // Commit the editor selection before the browser can present the new playhead.
+  useLayoutEffect(() => {
+    const isPlaying = playback.status === 'playing'
+    const justPaused = playbackWasPlaying.current && playback.status === 'paused'
+    playbackWasPlaying.current = isPlaying
     const activePlaybackEvent = visiblePlaybackEvent
 
-    if (playback.status !== 'playing' || !activePlaybackEvent) {
+    if ((!isPlaying && !justPaused) || !activePlaybackEvent) {
       return
     }
 
-    setMode('select')
-    setNoteInputState(undefined)
+    if (isPlaying) {
+      setMode('select')
+      setNoteInputState(undefined)
+    }
+    // Pausing can observe a newer audio beat than the last animation frame.
     setSelection({
       type: 'event',
       eventId: activePlaybackEvent.eventId,
@@ -1915,13 +2084,18 @@ export const App = () => {
       ? undefined
       : buildDotCommand(score, selection, -1)
   const canAddDot = noteInputState
-    ? activeDots < MAX_AUGMENTATION_DOTS
+    ? !noteInputState.tupletInput?.nested && activeDots < MAX_AUGMENTATION_DOTS
     : Boolean(addDotCommand)
   const canRemoveDot = noteInputState
-    ? activeDots > 0
+    ? !noteInputState.tupletInput?.nested && activeDots > 0
     : Boolean(removeDotCommand)
   const isTupletInput = Boolean(noteInputState?.tupletInput)
-  const selectedTupletForAction = !noteInputState ? eventLocation?.event.duration.tuplet : undefined
+  const showTimingCopy = useMemo(() => {
+    const parts = scoreViewMode === 'part' ? (livePartViewPart ? [livePartViewPart] : []) : score.parts
+    return hasNestedTuplets(parts)
+  }, [score.parts, scoreViewMode, livePartViewPart])
+  const selectedTupletForAction = !noteInputState && eventLocation && !isNestedTupletMember(eventLocation)
+    ? eventLocation.event.duration.tuplet : undefined
   const visibleTupletNumber = (noteInputState?.tupletInput ?? selectedTupletForAction)?.actualNotes
   const toolbarTupletNumber = visibleTupletNumber === 2 || visibleTupletNumber === 5 || visibleTupletNumber === 7 ? visibleTupletNumber : 3
   const tupletMemberCount =
@@ -1980,12 +2154,15 @@ export const App = () => {
       }
 
       const inverse = applyEditorCommand(command)
+      const draft = noteInputState?.tupletInput
+      const commitsNestedInput = draft?.nested && command.type === 'voice-content.replace' &&
+        command.tuplets?.some(group => group.id === draft.id)
       setAutosaveRevision((revision) => revision + 1)
       setUndoStack((entries) => [
         ...entries,
         {
           command: inverse,
-          inputState: noteInputState,
+          inputState: commitsNestedInput ? undefined : noteInputState,
           selection,
           measureTextSelection:activeMeasureTextRequest
         }
@@ -2632,13 +2809,14 @@ export const App = () => {
     const generation = documentGeneration.current
     const intent = documentOpenIntent.current
 
-    window.inC.autosave
+    startupRecoveryRead.current = window.inC.autosave
       .read()
       .then((snapshot) => {
         if (!isActive || generation !== documentGeneration.current || !snapshot || !isAutosaveRecoverySnapshot(snapshot)) {
           return
         }
 
+        pendingStartupRecovery.current = true
         setRecoverySnapshot(snapshot)
       })
       .catch((error) => {
@@ -2651,6 +2829,9 @@ export const App = () => {
           message: '자동저장 복구본을 읽지 못했습니다. 프로젝트 파일을 직접 열거나 새 악보로 시작할 수 있습니다.',
           details: { operation: '자동저장 복구', message: getErrorMessage(error) }
         })
+      })
+      .finally(() => {
+        startupRecoveryRead.current = undefined
       })
 
     return () => {
@@ -2690,32 +2871,85 @@ export const App = () => {
   }, [])
 
   useEffect(() => {
+    if (autosaveRevision === 0 || !savedRecoverySnapshot.current?.()) {
+      savedRecoverySnapshot.current = undefined
+    }
     if (isFixtureMode() || autosaveRevision === 0 || recoverySnapshot) {
       return
     }
 
     let active = true
+    const generation = documentGeneration.current
+    const isCurrent = () => active && generation === documentGeneration.current
     const envelope = nativeEnvelope.current
+    const publishAutosaveStatus = (next?: StudioFileStatus) => {
+      if (!isCurrent()) return
+      const shown = currentFileStatus.current
+      const reader = shown && isReadingFileStatus(shown.message) ? shown : undefined
+      setFileStatus(status => {
+        const showingAutosave = status?.details?.operation === '자동저장'
+        if (!next && !showingAutosave) {
+          if (!status?.autosaveAfterReading) return status
+          return { tone: status.tone, message: status.message, details: status.details }
+        }
+        // Keep the original text node while browser shortcuts still belong to its reader.
+        if (reader && status === reader) {
+          const notice = next
+            ? showingAutosave
+              ? '자동저장에 다시 실패했습니다. 이전 오류 안내를 보고 있습니다.'
+              : '자동저장에 실패했습니다. 이전 작업 결과를 보고 있습니다.'
+            : '자동저장 복구본을 갱신했습니다. 이전 오류 안내를 보고 있습니다.'
+          return {
+            ...reader,
+            tone: showingAutosave ? next?.tone ?? 'neutral' : reader.tone,
+            notice,
+            autosaveAfterReading: { next }
+          }
+        }
+        return next
+      })
+    }
     const timeoutId = window.setTimeout(() => {
-      Promise.resolve().then(() => active ? window.inC.autosave.write({
-        score, title: score.title,
-        ...(envelope ? { project: createNativeSnapshot(score, envelope, partPageSetupPreferences, scoreViewMode, selectedScoreViewPartId) } : {})
-      }) : undefined)
-        .catch((error) => {
-          if (!active) return
-          setFileStatus({
-            tone: 'error',
-            message: '자동저장에 실패했습니다. 편집 내용은 유지됩니다. 프로젝트 파일로 저장해 주세요.',
-            details: { operation: '자동저장', message: getErrorMessage(error) }
-          })
-        })
+      Promise.resolve().then(async () => {
+        if (!isCurrent() || savedRecoverySnapshot.current?.()) return
+        await window.inC.autosave.write(createRecoveryWriteInput(
+          score, envelope, partPageSetupPreferences, scoreViewMode, livePartViewPartId, currentMusicXmlFileRef.current?.origin
+        ))
+        publishAutosaveStatus()
+      }).catch((error) => publishAutosaveStatus({
+        tone: 'error',
+        message: '자동저장에 실패했습니다. 편집 내용은 유지됩니다. 프로젝트 파일로 저장해 주세요.',
+        details: { operation: '자동저장', message: getErrorMessage(error) }
+      }))
     }, 1200)
 
     return () => {
       active = false
       window.clearTimeout(timeoutId)
     }
-  }, [autosaveRevision, recoverySnapshot, score, partPageSetupPreferences, scoreViewMode, selectedScoreViewPartId])
+  }, [autosaveRevision, recoverySnapshot, score, partPageSetupPreferences, scoreViewMode, livePartViewPartId])
+
+  useEffect(() => {
+    const pending = fileStatus?.autosaveAfterReading
+    if (!pending) return
+    let active = true
+    const release = () => {
+      if (!active || isReadingFileStatus(fileStatus.message)) return
+      setFileStatus(status => status === fileStatus ? pending.next : status)
+    }
+    // Focus leaves the disclosure before the browser assigns its next target.
+    const afterFocusChange = () => queueMicrotask(release)
+    document.addEventListener('selectionchange', release)
+    document.addEventListener('focusin', afterFocusChange)
+    document.addEventListener('focusout', afterFocusChange)
+    release()
+    return () => {
+      active = false
+      document.removeEventListener('selectionchange', release)
+      document.removeEventListener('focusin', afterFocusChange)
+      document.removeEventListener('focusout', afterFocusChange)
+    }
+  }, [fileStatus])
 
   useEffect(() => {
     if (isFixtureMode()) {
@@ -2761,6 +2995,7 @@ export const App = () => {
     beginDocumentOpen()
     playback.stop()
     documentGeneration.current += 1
+    menuScoreFocusOrigin.current = null
     nativeFile.current = undefined
     nativeEnvelope.current = recoverySnapshot.project
     setScore(recoverySnapshot.score)
@@ -2779,8 +3014,9 @@ export const App = () => {
     setPendingSlurAnchorEventId(undefined)
     setSelection(createInitialSelection(recoverySnapshot.score,
       recoverySnapshot.project?.view.mode === 'part' ? recoverySnapshot.project.view.partId : undefined))
+    pendingStartupRecovery.current = false
     setRecoverySnapshot(undefined)
-    currentMusicXmlFileRef.current = undefined
+    currentMusicXmlFileRef.current = recoverySnapshot.musicXmlOrigin ? { origin: recoverySnapshot.musicXmlOrigin } : undefined
     setStartScreenVisible(false)
     setFileStatus({
       tone: 'neutral',
@@ -2948,7 +3184,12 @@ export const App = () => {
     onBlocked: () => {
       if (!metadataEdit || metadataEdit.documentKey !== documentGeneration.current || metadataEdit.session !== metadataSession.current) return
       const status = { tone: 'neutral' as const, message: `악보 정보 입력을 확인해 주세요. ${draftSaveGuidance}` }
-      metadataSaveGuidance.current = { documentKey: metadataEdit.documentKey, session: metadataEdit.session, status }
+      metadataSaveGuidance.current = {
+        documentKey: metadataEdit.documentKey,
+        session: metadataEdit.session,
+        writeSequenceAtBlock: fileWriteSequence.current,
+        status
+      }
       setFileStatus(status)
     }
   }
@@ -3004,6 +3245,7 @@ export const App = () => {
   )
 
   const openNewScoreWizard = useCallback(() => {
+    if (!allowDocumentReplacement('새 악보를 만들어 주세요.')) return
     if (
       !isFixtureMode() &&
       !shouldReplaceCurrentScore(
@@ -3025,7 +3267,7 @@ export const App = () => {
     setNewScoreMeterError(undefined)
     setNewScoreCountError(undefined)
     setNewScoreDraft(draft)
-  }, [autosaveRevision, playback.tempo, beginDocumentOpen])
+  }, [allowDocumentReplacement, autosaveRevision, playback.tempo, beginDocumentOpen])
 
   const cancelNewScoreWizard = useCallback(() => {
     const root = document.querySelector('.app-shell')
@@ -3043,7 +3285,7 @@ export const App = () => {
     })
   }, [])
 
-  const submitNewScoreWizard = useCallback(() => {
+  const submitNewScoreWizard = useCallback(async () => {
     if (!newScoreDraft) {
       return
     }
@@ -3091,8 +3333,23 @@ export const App = () => {
       tempo
     })
 
+    if (startupRecoveryRead.current) {
+      const generation = documentGeneration.current
+      const intent = documentOpenIntent.current
+      await startupRecoveryRead.current
+      if (generation !== documentGeneration.current || intent !== documentOpenIntent.current ||
+        currentNewScoreDraft.current !== newScoreDraft) return
+    }
+    if (!confirmReplacingStartupRecovery()) return
+
     playback.stop()
     documentGeneration.current += 1
+    menuScoreFocusOrigin.current = null
+    newScoreInputFocus.current = {
+      generation: documentGeneration.current,
+      request: ++workspaceFocusRequest.current,
+      origin: document.activeElement
+    }
     firstSessionGeneration.current = documentGeneration.current
     setMusicXmlReport(undefined)
     nativeFile.current = undefined
@@ -3111,6 +3368,7 @@ export const App = () => {
     setPendingSlurAnchorEventId(undefined)
     setDurationValue('quarter')
     setSelection(createInitialSelection(nextScore))
+    pendingStartupRecovery.current = false
     setRecoverySnapshot(undefined)
     currentMusicXmlFileRef.current = undefined
     setStartScreenVisible(false)
@@ -3118,16 +3376,21 @@ export const App = () => {
       tone: 'neutral',
       message: '새 악보를 만들었습니다.'
     })
-    const root = document.querySelector('.app-shell')
-    const generation = documentGeneration.current
-    const request = ++workspaceFocusRequest.current
-    const origin = document.activeElement
-    requestAnimationFrame(() => {
-      if (!root?.isConnected || generation !== documentGeneration.current || request !== workspaceFocusRequest.current) return
-      if (document.activeElement !== document.body && document.activeElement !== origin) return
-      root.querySelector<HTMLButtonElement>('[aria-label="음표 입력 전환, 단축키 N"]')?.focus()
+  }, [newScoreDraft, playback, confirmReplacingStartupRecovery])
+
+  useLayoutEffect(() => {
+    const focus = newScoreInputFocus.current
+    if (!focus || newScoreDraft || startScreenVisible) return
+    newScoreInputFocus.current = undefined
+    // The editor's input control must be mounted before requesting its first frame.
+    const target = document.querySelector<HTMLButtonElement>('.app-shell [aria-label="음표 입력 전환, 단축키 N"]')
+    const frame = window.requestAnimationFrame(() => {
+      if (!target?.isConnected || focus.generation !== documentGeneration.current || focus.request !== workspaceFocusRequest.current) return
+      if (document.activeElement !== document.body && document.activeElement !== focus.origin) return
+      target.focus()
     })
-  }, [newScoreDraft, playback])
+    return () => window.cancelAnimationFrame(frame)
+  }, [newScoreDraft, startScreenVisible])
 
   const changeScoreTempo = useCallback(
     (nextTempo: number) => {
@@ -3208,7 +3471,9 @@ export const App = () => {
 
   const changeDuration = useCallback(
     (value: DurationValue) => {
+      if (compoundInputRest) return
       if (noteInputState?.tupletInput) {
+        if (noteInputState.tupletInput.nested) return
         setDurationValue(value)
         setNoteInputState({
           ...noteInputState,
@@ -3254,7 +3519,7 @@ export const App = () => {
         setDurationValue(value)
       }
     },
-    [eventLocation, executeCommand, noteInputState, score, selection]
+    [compoundInputRest, eventLocation, executeCommand, noteInputState, score, selection]
   )
 
   const toggleNoteInputMode = useCallback(() => {
@@ -3295,7 +3560,7 @@ export const App = () => {
   const changeDots = useCallback(
     (direction: -1 | 1) => {
       if (noteInputState) {
-        if (noteInputState.tupletInput) {
+        if (noteInputState.tupletInput || compoundInputRest) {
           return
         }
 
@@ -3317,7 +3582,7 @@ export const App = () => {
 
       executeCommand(direction === 1 ? addDotCommand : removeDotCommand)
     },
-    [addDotCommand, executeCommand, noteInputState, removeDotCommand]
+    [addDotCommand, compoundInputRest, executeCommand, noteInputState, removeDotCommand]
   )
 
   const changeAccidental = useCallback(
@@ -3508,15 +3773,22 @@ export const App = () => {
       ? {...noteInputState,duration,mode:'note' as const,tupletInput:undefined}
       : eventLocation?.event.type==='rest' && eventLocation.event.duration.dots===0
         ? createInputState(score,selection,duration,'note') : undefined
-    const next=inputState ? beginTupletInput(inputState,`tuplet-${crypto.randomUUID()}`,preset.actualNotes,preset.normalNotes) : undefined
+    const next=inputState ? beginTupletInput(inputState,`tuplet-${crypto.randomUUID()}`,preset.actualNotes,preset.normalNotes,score) : undefined
     if (!next) return false
     if (playback.status==='playing') playback.pause()
-    setDurationValue(preset.durationValue);setNoteInputState(next)
-    setFileStatus({tone:'neutral',message:preset.actualNotes===3&&preset.normalNotes===2
+    setDurationValue(next.duration.value);setNoteInputState(next)
+    setFileStatus({tone:'neutral',message:next.tupletInput?.nested
+      ? `안쪽 셋잇단 입력을 시작했습니다. A-G와 R로 ${durationLabels[next.duration.value]} 세 칸을 입력하고 Esc로 취소하세요.`
+      : preset.actualNotes===3&&preset.normalNotes===2
       ? '8분음표 셋잇단 입력을 시작했습니다. A-G와 R로 세 음표 또는 쉼표를 입력해 주세요.'
       : `${durationLabels[preset.durationValue]} ${preset.actualNotes}개를 ${preset.normalNotes}개 길이로 입력합니다. A-G와 R로 입력하고 Esc로 취소하세요.`})
     return true
   },[eventLocation,noteInputState,playback.status,playback.pause,score,selection])
+
+  const startFixedTupletFromMenu = (preset: Parameters<typeof startFixedTupletInput>[0], refusedMessage: string) => {
+    if (!startFixedTupletInput(preset)) setFileStatus({ tone: 'error', message: refusedMessage })
+    focusScore()
+  }
 
   const toggleTuplet = useCallback(() => {
     if (noteInputState?.tupletInput) {
@@ -3586,7 +3858,7 @@ export const App = () => {
       if (executeCommand(input.command)) {
         setNoteInputState(input.nextState)
 
-        selectEnteredEvent(input.eventId, inputState.target)
+        selectAndReveal({ type: 'event', eventId: input.eventId, address: input.eventAddress ?? inputState.target })
         if (inputState.tupletInput) {
           setFileStatus({
             tone: 'neutral',
@@ -3595,7 +3867,7 @@ export const App = () => {
         }
       }
     },
-    [durationValue, executeCommand, noteInputState, score, selection, selectEnteredEvent, requestPendingInputReveal]
+    [durationValue, executeCommand, noteInputState, score, selection, selectAndReveal, requestPendingInputReveal]
   )
 
   const enterRest = useCallback(() => {
@@ -3645,18 +3917,21 @@ export const App = () => {
       return
     }
 
-    if (executeCommand(input.command)) {
+    const keptRest = !commandHasEffects(input.command)
+    if (keptRest || executeCommand(input.command)) {
       setNoteInputState(input.nextState)
 
-      selectEnteredEvent(input.eventId, inputState.target)
-      if (inputState.tupletInput) {
+      selectAndReveal({ type: 'event', eventId: input.eventId, address: input.eventAddress ?? inputState.target })
+      if (keptRest) {
+        setFileStatus({ tone: 'neutral', message: '기존 쉼표를 유지하고 다음 입력 위치로 이동했습니다.' })
+      } else if (inputState.tupletInput) {
         setFileStatus({
             tone: 'neutral',
             message: `${tupletInputLabel(inputState.tupletInput)} 입력을 완료했습니다.`
           })
       }
     }
-  }, [durationValue, executeCommand, noteInputState, score, selection, selectEnteredEvent, requestPendingInputReveal])
+  }, [durationValue, executeCommand, noteInputState, score, selection, selectAndReveal, requestPendingInputReveal])
 
   const convertSelectionToRest = useCallback(() => {
     if (selection.type === 'range') {
@@ -3666,7 +3941,9 @@ export const App = () => {
         setNoteInputState(undefined)
         setFileStatus({
           tone: 'neutral',
-          message: `${selection.eventIds.length}개 선택 범위를 쉼표로 바꿨습니다.`
+          message: result.convertedNoteCount
+            ? `${result.convertedNoteCount}개 음표를 쉼표로 바꿨습니다.`
+            : `${selection.eventIds.length}개 선택 범위를 쉼표로 바꿨습니다.`
         })
         return
       }
@@ -3674,7 +3951,8 @@ export const App = () => {
       setFileStatus({
         tone: 'error',
         message: result.blockedByOctaveEndpoint ? octaveRestConflictMessage() :
-          '같은 마디의 단순 범위만 쉼표로 바꿀 수 있습니다. 타이와 잇단음표는 아직 제외됩니다.'
+          result.blockedByLinkedNote ? linkedRangeRestConflict :
+            '같은 마디에서 쉼표로 바꿀 수 있는 음표 범위를 선택하세요.'
       })
       return
     }
@@ -3717,8 +3995,10 @@ export const App = () => {
         tone: 'neutral',
         message: '음표를 쉼표로 바꿨습니다.'
       })
+    } else if (selectedCompoundTupletNote) {
+      setFileStatus({ tone: 'error', message: compoundTupletRestConflict })
     }
-  }, [eventLocation, executeCommand, score, selection])
+  }, [eventLocation, executeCommand, score, selectedCompoundTupletNote, selection])
 
   const clearMeasureContents = useCallback((measureId: string) => {
     const result = buildClearMeasureContents(score, measureId, () => createInputId('event'))
@@ -3733,30 +4013,64 @@ export const App = () => {
     }
   }, [executeCommand, score])
 
+  const deleteSelectedEventMark = useCallback(() => {
+    if (!activeEventMark || !selectedEventLocation) return false
+    const { address, event } = selectedEventLocation
+    let updated: VoiceEvent
+    if (activeEventMark.kind === 'articulation') {
+      if (event.type !== 'note') return true
+      const articulations = event.articulations?.filter((_, index) => index !== activeEventMark.index)
+      updated = { ...event, articulations: articulations?.length ? articulations : undefined }
+    } else if (activeEventMark.kind === 'ornament') {
+      if (event.type !== 'note') return true
+      const ornaments = event.ornaments?.filter((_, index) => index !== activeEventMark.index)
+      updated = { ...event, ornaments: ornaments?.length ? ornaments : undefined }
+    } else {
+      updated = activeEventMark.pause === 'fermata'
+        ? { ...event, fermata: undefined }
+        : { ...event, breathMark: undefined }
+    }
+    if (executeCommand({
+      type: 'voice-event.replace', target: address, eventId: event.id, event: updated
+    })) {
+      setEventMarkSelection(undefined)
+      setFileStatus({ tone: 'neutral', message: `선택한 ${eventMarkLabel(activeEventMark)} 기호를 지웠습니다.` })
+    }
+    return true
+  }, [activeEventMark, selectedEventLocation, executeCommand])
+
+  const applyEventClear = useCallback((command: ScoreCommand, target: Exclude<EditorSelection, { type: 'measure' }>,
+    clearedEventId = target.type === 'range' ? target.eventIds[target.eventIds.length - 1] : target.eventId) => {
+    const result = applyScoreCommand(score, command)
+    setScore(result.score)
+    setAutosaveRevision((revision) => revision + 1)
+    setUndoStack((entries) => [
+      ...entries,
+      { command: result.undo, inputState: noteInputState, selection: target }
+    ])
+    setRedoStack([])
+    setNoteInputState(undefined)
+    setSelection(resolveSelectionAfterClear(
+      score,
+      result.score,
+      clearedEventId,
+      target.address
+    ))
+  }, [score, noteInputState])
+
   const clearSelection = useCallback(() => {
     if (isConcertReadOnly()) return
-    if(deleteSelectedMeasureText())return
-    if (selectionObjectTypeFilter !== 'none' && selection.type !== 'measure') {
-      setFileStatus({ tone: 'neutral', message: '표기 필터는 마디를 선택한 뒤 사용할 수 있습니다.' })
-      return
-    }
-
-    if (selection.type === 'measure' && selectionObjectTypeFilter !== 'none') {
-      const command = buildMeasureObjectDeleteCommand(
-        score,
-        selection.measureId,
-        selectionObjectTypeFilter
-      )
-
-      if (!command) {
-        setFileStatus({
-          tone: 'error',
-          message: '선택한 마디에 필터와 일치하는 표기가 없습니다.'
+    if (deleteSelectedEventMark() || deleteSelectedMeasureText()) return
+    if (measureMarkingPlan) {
+      if (!measureMarkingPlan.deleteCommand) {
+        if (markingDeleteReason) setFileStatus({
+          tone: markingTargetReason ? 'neutral' : 'error',
+          message: markingDeleteReason
         })
         return
       }
 
-      if (executeCommand(command)) {
+      if (executeCommand(measureMarkingPlan.deleteCommand)) {
         setFileStatus({
           tone: 'neutral',
           message: `${describeSelectionObjectFilter(selectionObjectTypeFilter)} 표기를 지웠습니다.`
@@ -3770,95 +4084,158 @@ export const App = () => {
       return
     }
 
-    if (
-      (selection.type !== 'event' && selection.type !== 'range') ||
-      !eventLocation
-    ) {
-      return
-    }
+    if (!eventLocation || !eventDeleteResult) return
 
-    const { command, blockedByOctaveEndpoint, blockedBySpanAnchor } = buildFilteredDeleteResult(score, selection, {
-      eventTypes: selectionEventTypeFilter
-    })
-
+    const { command, convertedNoteCount, filteredEventCount, deleteBlockedBy } = eventDeleteResult
     if (!command) {
-      const octaveConflict = eventLocation.event.type === 'note' && selectionEventTypeFilter !== 'rests'
-        ? describeOctaveRestConflict(score, eventLocation.event.id) : undefined
-      const rangeConflict = blockedByOctaveEndpoint ? octaveRestConflictMessage() : blockedBySpanAnchor
-        ? '연결된 기호의 위치를 보존하며 지울 수 없습니다. 0 키로 쉼표로 바꾸거나 연결된 기호를 먼저 확인해 주세요.' : undefined
-      const message = rangeConflict ?? (
-        selection.type === 'range'
-          ? selectionEventTypeFilter === 'notes-and-rests'
-            ? '같은 마디의 연속 범위만 안정적으로 지울 수 있습니다.'
-            : '현재 선택 범위에 필터와 일치하는 이벤트가 없습니다.'
-          : eventLocation.event.duration.tuplet
-            ? '잇단음표 구성음은 아직 따로 지울 수 없습니다.'
-            : octaveConflict ?? (selectionEventTypeFilter === 'notes-and-rests'
-              ? '선택한 음표 또는 쉼표를 이 위치에서는 지울 수 없습니다.'
-              : '선택 필터와 일치하는 이벤트를 선택해 주세요.'))
-
-      setFileStatus({
-        tone: 'error',
-        message
+      if (eventDeleteReason) setFileStatus({
+        tone: deleteBlockedBy === 'unchanged-rest' ? 'neutral' : 'error',
+        message: eventDeleteReason
       })
       return
     }
 
-    const result = applyScoreCommand(score, command)
-    setScore(result.score)
-    setAutosaveRevision((revision) => revision + 1)
-    setUndoStack((entries) => [
-      ...entries,
-      {
-        command: result.undo,
-        inputState: noteInputState,
-        selection
-      }
-    ])
-    setRedoStack([])
-    setNoteInputState(undefined)
-    setSelection(
-      resolveSelectionAfterClear(
-        score,
-        result.score,
-        selection.type === 'range'
-          ? selection.eventIds[selection.eventIds.length - 1]
-          : selection.eventId,
-        selection.address
-      )
-    )
+    applyEventClear(command, selection)
     setFileStatus({
       tone: 'neutral',
-      message:
-        selection.type === 'range'
-          ? `${selection.eventIds.length}개 이벤트를 지웠습니다.`
+      message: convertedNoteCount
+        ? `${convertedNoteCount}개 음표를 쉼표로 바꿨습니다.`
+        : selection.type === 'range'
+          ? `${filteredEventCount ?? selection.eventIds.length}개 이벤트를 지웠습니다.`
+          : selectedCompoundTupletNote
+          ? '음표를 쉼표로 바꿨습니다.'
           : eventLocation.event.type === 'rest'
           ? '쉼표를 지웠습니다.'
           : '음표를 지웠습니다.'
     })
   }, [
     eventLocation,
+    eventDeleteResult,
+    eventDeleteReason,
+    measureMarkingPlan,
+    markingDeleteReason,
+    markingTargetReason,
     clearMeasureContents,
+    deleteSelectedEventMark,
     deleteSelectedMeasureText,
     executeCommand,
+    applyEventClear,
     isConcertReadOnly,
-    noteInputState,
-    score,
+    selectedCompoundTupletNote,
     selection,
-    selectionEventTypeFilter,
     selectionObjectTypeFilter
   ])
 
-  const singleTextPasteMeasureId=selection.type==='measure'?selection.measureId:selection.type==='event'?eventLocation?.measure.id:undefined
-  const singleTextPasteTick=selection.type==='event'?eventLocation?.event.position.tick:0
-  const cutClipboard = useMemo(() => {
-    if (noteInputState || activeSpanReference || activeMeasureTextRequest ||
-      selectionObjectTypeFilter !== 'none' || selection.type === 'measure' || !eventLocation) return undefined
-    const filter = { eventTypes: selectionEventTypeFilter }
-    const clipboard = buildFilteredRangeClipboard(score, selection, filter)
-    return clipboard && buildFilteredDeleteCommand(score, selection, filter) ? clipboard : undefined
-  }, [score, selection, eventLocation, selectionEventTypeFilter, selectionObjectTypeFilter,
-    noteInputState, activeSpanReference, activeMeasureTextRequest])
+  const markingPaste = useMemo(() => {
+    if (!measureMarkingClipboard) return undefined
+    const single = Boolean(measureMarkingClipboard.pasteMode)
+    const measureId = selection.type === 'measure' ? selection.measureId
+      : single && selection.type === 'event' ? eventLocation?.measure.id : undefined
+    const tick = single && selection.type === 'event' ? eventLocation?.event.position.tick ?? 0 : 0
+    const block = measureId ? getMeasureMarkingPasteBlock(score, measureId, measureMarkingClipboard, tick)
+      : 'needs-target' as const
+    return { measureId, tick, block }
+  }, [score, selection, eventLocation, measureMarkingClipboard])
+  const markingPasteBlock = activeMeasureTextRequest ? 'needs-target' : markingPaste?.block
+  const markingPasteReason = markingPasteBlock && measureMarkingClipboard
+    ? describeMarkingPasteBlock(measureMarkingClipboard, markingPasteBlock)
+    : undefined
+  const pendingPasteReason = noteInputState?.tupletInput
+    ? `${tupletInputLabel(noteInputState.tupletInput)} 입력을 완료하거나 취소한 뒤 붙여넣어 주세요.`
+    : undefined
+  const selectedFullMeasureRest = selection.type === 'event' &&
+    eventLocation?.event.type === 'rest' && eventLocation.event.fullMeasure === true
+  const pendingCopyTarget = selection.type === 'measure' ? '선택 마디' : selectedFullMeasureRest ? '온마디 쉼표' : undefined
+  const pendingMeasureCopyReason = pendingCopyTarget && selectionObjectTypeFilter === 'none' && noteInputState?.tupletInput
+    ? `${tupletInputLabel(noteInputState.tupletInput)} 입력을 완료하거나 취소한 뒤 ${pendingCopyTarget}를 복사해 주세요.`
+    : undefined
+  const filteredSelectedEventIds = useMemo(
+    () => getFilteredSelectedEventIds(score, selection, { eventTypes: selectionEventTypeFilter }),
+    [score, selection, selectionEventTypeFilter]
+  )
+  const rangeCopyResult = useMemo(
+    () => buildFilteredRangeCopyResult(score, selection, { eventTypes: selectionEventTypeFilter }),
+    [score, selection, selectionEventTypeFilter]
+  )
+  const filteredGapReason = rangeCopyResult.blockedBy === 'filtered-gap'
+    ? selectionEventTypeFilter === 'notes'
+      ? '선택 필터에서 쉼표가 제외되어 음표 사이가 끊겼습니다. 이어진 음표만 선택해 주세요.'
+      : '선택 필터에서 음표가 제외되어 쉼표 사이가 끊겼습니다. 이어진 쉼표만 선택해 주세요.'
+    : undefined
+  const tupletSelectionReason = rangeCopyResult.blockedBy === 'tuplet-boundary'
+    ? '잇단음표를 옮기려면 바깥 묶음까지 전체를 선택해 주세요.'
+    : undefined
+  const rangeCopyReason = tupletSelectionReason ?? (rangeCopyResult.blockedBy === 'measure-span-anchor'
+    ? '슬러와 헤어핀은 같은 보표·성부에서 양쪽 끝을 모두 선택해 주세요. 다른 구간 기호의 끝점은 범위에서 제외해 주세요.'
+    : rangeCopyResult.blockedBy === 'tie-boundary'
+      ? '타이로 이어진 음을 모두 선택해 주세요. 재생 음높이가 같은 단음이나 같은 화음의 타이를 복사할 수 있습니다.'
+      : rangeCopyResult.blockedBy === 'filter-mismatch' && selection.type !== 'measure' && eventLocation
+        ? '선택 범위에 현재 선택 필터와 일치하는 음표·쉼표가 없습니다.'
+        : rangeCopyResult.blockedBy === 'filtered-measure-run'
+          ? selection.type === 'measure'
+            ? '선택 필터가 마디의 일부 음표·쉼표를 제외합니다. 선택 필터를 ‘전체’로 바꿔 다시 복사해 주세요.'
+            : '선택 필터가 여러 마디의 일부 음표·쉼표를 제외합니다. 선택 필터를 ‘전체’로 바꿔 다시 복사해 주세요.'
+          : filteredGapReason)
+  const rangePasteSelectionReason = rangeClipboard
+    ? selectionObjectTypeFilter !== 'none'
+      ? '음표·쉼표를 붙여넣으려면 표기 필터를 끄고 대상 범위를 선택해 주세요.'
+      : !rangeClipboard.measureDurations ? filteredGapReason : undefined
+    : undefined
+  const pasteAcrossDocuments = Boolean(rangeClipboardEntry && rangeClipboardEntry.generation !== documentGeneration.current)
+  const rangePastePreview = useMemo(() => rangeClipboard && !rangePasteSelectionReason
+    ? buildFilteredRangePasteResult(score, selection, rangeClipboard, previewInputId,
+      { eventTypes: selectionEventTypeFilter }, { acrossDocuments: pasteAcrossDocuments })
+    : undefined, [score, selection, rangeClipboard, rangePasteSelectionReason, selectionEventTypeFilter, pasteAcrossDocuments])
+  const rangePasteReason = rangePasteSelectionReason ??
+    describeRangePasteBlock(rangePastePreview, Boolean(rangeClipboard?.measureStartTicks))
+  const rangePasteBlockedByNotation = Boolean(rangePastePreview?.blockedByOctaveEndpoint || rangePastePreview?.blockedBySpanAnchor ||
+    rangePastePreview?.pasteBlockedBy === 'destination-tie' || rangePastePreview?.pasteBlockedBy === 'pasted-tie' ||
+    rangePastePreview?.pasteBlockedBy === 'tremolo-tie' || rangePastePreview?.pasteBlockedBy === 'octave-staff-tie' ||
+    rangePastePreview?.pasteBlockedBy === 'octave-staff-pitch' || rangePastePreview?.pasteBlockedBy === 'cut-octave-pitch' ||
+    rangePastePreview?.pasteBlockedBy === 'cut-transposition' || rangePastePreview?.pasteBlockedBy === 'tuplet-boundary')
+  const canConsiderCut = !noteInputState && !activeSpanReference && !activeMeasureTextRequest && !activeEventMark &&
+    selectionObjectTypeFilter === 'none' && selection.type !== 'measure' && Boolean(eventLocation) &&
+    !selectedFullMeasureRest
+  const cutResult = useMemo(() => {
+    if (!canConsiderCut) return undefined
+    const clipboard = rangeCopyResult.clipboard
+    if (clipboard?.measureDurations) {
+      return selectionEventTypeFilter === 'notes-and-rests' ? buildCompleteMeasureCutResult(score, selection, clipboard) : undefined
+    }
+    const spanCut = clipboard && buildCutWithContainedNotation(score, selection, clipboard, { eventTypes: selectionEventTypeFilter })
+    if (spanCut) return spanCut
+    return selectionEventTypeFilter === 'notes-and-rests' && clipboard?.hairpins?.length
+      ? buildCutWithContainedHairpins(score, selection, clipboard.hairpins)
+      : eventDeleteResult
+  }, [canConsiderCut, eventDeleteResult, rangeCopyResult, score, selection, selectionEventTypeFilter])
+  const cutCommand = cutResult?.command
+  const cutClipboard = cutCommand ? rangeCopyResult.clipboard : undefined
+  const cutSpanReason = cutResult?.cutBlockedByOctavePitch
+    ? '옥타브선을 잘라내면 선택 밖 음의 재생 음높이가 달라집니다. 옥타브선이 적용되는 다른 성부를 확인해 주세요.'
+    : cutResult?.blockedByOctaveEndpoint
+      ? '옥타브선의 연결 위치를 보호하기 위해 잘라낼 수 없습니다. 옥타브선의 끝점을 범위에서 제외해 주세요.'
+      : cutResult?.blockedBySpanAnchor
+        ? '헤어핀의 연결 위치를 보호하기 위해 잘라낼 수 없습니다. 복사하거나 헤어핀의 끝점을 먼저 조정해 주세요.'
+        : cutResult?.cutBlockedByOpenSpan
+          ? '대상 음에 연결된 슬러나 헤어핀이 선택 범위를 벗어납니다. 구간 기호의 양쪽 끝을 모두 선택해 주세요.'
+          : cutResult?.cutBlockedByOpenTremolo
+            ? '교대 트레몰로의 두 음을 모두 선택해 주세요.'
+            : cutResult?.blockedByLinkedNote && rangeCopyResult.clipboard?.tuplets?.length ? linkedRangeRestConflict : undefined
+  const cutAcrossMeasures = selection.type === 'range' && eventLocation &&
+    (selection.address?.measureId ?? locateEvent(score, selection.anchorEventId)?.address.measureId) !== eventLocation.address.measureId
+  const cutSelectionReason = canConsiderCut && !concertReadOnly
+    ? tupletSelectionReason ?? (rangeCopyResult.blockedBy === 'tie-boundary'
+      ? '타이로 이어진 음을 모두 선택해 주세요. 재생 음높이가 같은 단음이나 같은 화음의 타이를 잘라낼 수 있습니다.'
+      : cutAcrossMeasures ? rangeCopyReason : filteredGapReason) ??
+      (rangeCopyResult.clipboard ? cutSpanReason : undefined) ??
+      (rangeCopyResult.clipboard?.measureDurations && selectionEventTypeFilter !== 'notes-and-rests'
+        ? '여러 마디를 잘라내려면 선택 필터를 ‘전체’로 바꿔 주세요.'
+        : cutResult?.deleteBlockedBy === 'unchanged-rest' && rangeCopyResult.clipboard?.measureDurations
+          ? '선택한 성부의 마디가 이미 비어 있습니다.'
+          : cutAcrossMeasures && !rangeCopyResult.clipboard
+            ? cutRangeSelectionMessage
+            : undefined)
+    : undefined
   const copySelection = useCallback(() => {
     if(activeMeasureTextRequest){
       const clipboard=focusedMeasureTextObject&&buildSingleMeasureTextClipboard(score,activeMeasureTextRequest.family,focusedMeasureTextObject.id)
@@ -3866,27 +4243,16 @@ export const App = () => {
       setMeasureMarkingClipboard(clipboard);setRangeClipboard(undefined)
       setFileStatus({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'?'셈여림 1개를 복사했습니다. 붙여넣으면 선택한 보표의 마디 전체 셈여림을 교체합니다.':`선택한 ${measureTextLabels[activeMeasureTextRequest.family]} 1개를 복사했습니다. 대상 마디나 음표를 선택해 추가하세요.`});return
     }
-    if (selectionObjectTypeFilter !== 'none' && selection.type !== 'measure') {
-      setFileStatus({ tone: 'neutral', message: '표기 필터는 마디를 선택한 뒤 사용할 수 있습니다.' })
-      return
-    }
-
-    if (selection.type === 'measure' && selectionObjectTypeFilter !== 'none') {
-      const clipboard = buildMeasureMarkingClipboard(
-        score,
-        selection.measureId,
-        selectionObjectTypeFilter
-      )
-
-      if (!clipboard) {
-        setFileStatus({
-          tone: 'error',
-          message: '선택한 마디에 필터와 일치하는 표기가 없습니다.'
+    if (measureMarkingPlan) {
+      if (!measureMarkingPlan.clipboard) {
+        if (markingCopyReason) setFileStatus({
+          tone: markingTargetReason ? 'neutral' : 'error',
+          message: markingCopyReason
         })
         return
       }
 
-      setMeasureMarkingClipboard(clipboard)
+      setMeasureMarkingClipboard(measureMarkingPlan.clipboard)
       setRangeClipboard(undefined)
       setFileStatus({
         tone: 'neutral',
@@ -3895,82 +4261,106 @@ export const App = () => {
       return
     }
 
-    const clipboard = buildFilteredRangeClipboard(score, selection, {
-      eventTypes: selectionEventTypeFilter
-    })
+    if (pendingMeasureCopyReason) {
+      setFileStatus({ tone: 'neutral', message: pendingMeasureCopyReason })
+      return
+    }
+
+    const clipboard = rangeCopyResult.clipboard
 
     if (!clipboard) {
       setFileStatus({
         tone: 'error',
-        message: '한 마디의 단순 범위 또는 한 보표·성부에서 연속한 마디 전체를 복사할 수 있습니다.'
+        message: rangeCopyReason ?? '같은 보표·성부에서 이어진 음표와 쉼표를 선택해 주세요.'
       })
       return
     }
 
-    setRangeClipboard(clipboard)
+    setRangeClipboard({ clipboard, generation: documentGeneration.current })
     setMeasureMarkingClipboard(undefined)
+    const copiedSlurCount = clipboard.slurs?.length
+    const copiedHairpinCount = clipboard.hairpins?.length
+    const copiedOctaveShiftCount = clipboard.octaveShifts?.length
+    const copiedEventLabel = selectionEventTypeFilter === 'notes-and-rests' ? '이벤트' : '필터된 이벤트'
     setFileStatus({
       tone: 'neutral',
-      message:
-        selectionEventTypeFilter === 'notes-and-rests'
-          ? `${clipboard.eventCount}개 이벤트를 복사했습니다.`
-          : `${clipboard.eventCount}개 필터된 이벤트를 복사했습니다.`
+      message: [
+        `${clipboard.eventCount}개 ${copiedEventLabel}를 복사했습니다.`,
+        copiedSlurCount && `슬러 ${copiedSlurCount}개를 함께 복사했습니다.`,
+        copiedHairpinCount && `헤어핀 ${copiedHairpinCount}개를 함께 복사했습니다.`,
+        copiedOctaveShiftCount && `옥타브선 ${copiedOctaveShiftCount}개를 함께 복사했습니다.`
+      ].filter(Boolean).join(' ')
     })
-  }, [score, selection, selectionEventTypeFilter, selectionObjectTypeFilter,activeMeasureTextRequest,focusedMeasureTextObject])
+  }, [score, selectionEventTypeFilter, selectionObjectTypeFilter, measureMarkingPlan, rangeCopyResult,
+    markingCopyReason, markingTargetReason, rangeCopyReason, activeMeasureTextRequest, focusedMeasureTextObject, pendingMeasureCopyReason])
 
   const cutSelection = useCallback(() => {
     if (isConcertReadOnly()) return
-    if (!cutClipboard) {
-      setFileStatus({ tone: 'neutral', message: '복사와 삭제가 모두 가능한 같은 마디·성부의 연속된 음표·쉼표만 잘라낼 수 있습니다. 입력을 마치고 선택 범위와 필터를 확인해 주세요.' })
-      return
-    }
-    // Both handlers use this committed score/selection. Copy changes only the
-    // existing internal clipboard; clear contributes the single history entry.
-    copySelection()
-    clearSelection()
-    setFileStatus({ tone: 'neutral', message: `${cutClipboard.eventCount}개 이벤트를 잘라냈습니다. 원래 자리는 리듬을 보존하는 쉼표로 남습니다. 같은 길이의 범위를 선택해 붙여넣으세요.` })
-  }, [cutClipboard, copySelection, clearSelection, isConcertReadOnly])
-
-  const pasteSelection = useCallback(() => {
-    if (isConcertReadOnly()) return
-    if (noteInputState?.tupletInput) {
+    if (!cutClipboard || !cutCommand || selection.type === 'measure') {
       setFileStatus({
         tone: 'neutral',
-        message: `${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 붙여넣어 주세요.`
+        message: cutSelectionReason ?? cutRangeSelectionMessage
       })
       return
     }
-    if(activeMeasureTextRequest){setFileStatus({tone:'neutral',message:'붙여넣을 마디나 음표를 먼저 선택해 주세요.'});return}
-    if(measureMarkingClipboard?.pasteMode==='append-single'||measureMarkingClipboard?.pasteMode==='replace-measure'){
-      const command=singleTextPasteMeasureId&&buildMeasureMarkingPasteCommand(score,singleTextPasteMeasureId,measureMarkingClipboard,()=>crypto.randomUUID(),singleTextPasteTick)
-      if(!command){setFileStatus({tone:'error',message:measureMarkingClipboard.type==='dynamics'?'셈여림을 설정할 마디 또는 음표·쉼표 하나를 선택해 주세요. 선택한 보표의 마디 전체에 적용합니다.':measureMarkingClipboard.type==='harmonies'?'코드 심벌을 추가할 마디 또는 음표·쉼표 하나를 선택해 주세요. 마디 안의 유효한 위치만 지원합니다.':measureMarkingClipboard.type==='expression-texts'?'표현 텍스트를 추가할 마디나 음표를 선택해 주세요. 마디 안의 유효한 위치만 지원합니다.':measureMarkingClipboard.type==='staff-texts'?'추가할 마디나 음표를 선택해 주세요.':'현재는 총보 첫 보표의 마디에만 표기를 추가할 수 있습니다.'});return}
-      if(executeCommand(command))setFileStatus({tone:'neutral',message:measureMarkingClipboard.pasteMode==='replace-measure'?'선택한 보표의 마디 전체 셈여림을 복사한 값으로 교체했습니다.':`${describeSelectionObjectFilter(measureMarkingClipboard.type)} 1개를 추가했습니다. 기존 표기는 유지했습니다.`})
+    if (!allowConfirmedDocumentInput()) {
+      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.' })
+      return
+    }
+    applyEventClear(cutCommand, selection, cutClipboard.measureDurations ? cutClipboard.events[0]?.event.id : undefined)
+    setRangeClipboard({ clipboard: captureCutClipboard(score, cutClipboard), generation: documentGeneration.current })
+    setMeasureMarkingClipboard(undefined)
+    const copiedSlurCount = cutClipboard.slurs?.length
+    const copiedHairpinCount = cutClipboard.hairpins?.length
+    const copiedOctaveShiftCount = cutClipboard.octaveShifts?.length
+    setFileStatus({
+      tone: 'neutral',
+      message: [
+        `${cutClipboard.eventCount}개 이벤트를 잘라냈습니다.`,
+        copiedSlurCount && `슬러 ${copiedSlurCount}개를 클립보드에 담았습니다.`,
+        copiedHairpinCount && `헤어핀 ${copiedHairpinCount}개를 클립보드에 담았습니다.`,
+        copiedOctaveShiftCount && `옥타브선 ${copiedOctaveShiftCount}개를 클립보드에 담았습니다.`,
+        '원래 자리는 리듬을 보존하는 쉼표로 남습니다. 같은 길이의 범위를 선택해 붙여넣으세요.'
+      ].filter(Boolean).join(' ')
+    })
+  }, [allowConfirmedDocumentInput, applyEventClear, cutClipboard, cutCommand, cutSelectionReason, isConcertReadOnly, score, selection])
+
+  const pasteSelection = useCallback(() => {
+    if (isConcertReadOnly()) return
+    if (pendingPasteReason) {
+      setFileStatus({ tone: 'neutral', message: pendingPasteReason })
+      return
+    }
+    if (activeMeasureTextRequest) {
+      setFileStatus({ tone: 'neutral', message: markingPasteReason ?? '붙여넣을 마디나 음표를 먼저 선택해 주세요.' })
       return
     }
 
-    if (selectionObjectTypeFilter !== 'none' && selection.type !== 'measure') {
-      setFileStatus({ tone: 'neutral', message: '표기 필터는 마디를 선택한 뒤 사용할 수 있습니다.' })
-      return
-    }
-
-    if (selection.type === 'measure' && measureMarkingClipboard) {
-      const command = buildMeasureMarkingPasteCommand(
-        score,
-        selection.measureId,
-        measureMarkingClipboard,
-        () => crypto.randomUUID()
-      )
-
-      if (!command) {
-        setFileStatus({ tone: 'error', message: measureMarkingClipboard.type === 'system-texts' || measureMarkingClipboard.type === 'rehearsal-marks' ? `선택한 마디에 ${describeSelectionObjectFilter(measureMarkingClipboard.type)}를 붙여넣을 수 없습니다. 현재는 총보 첫 보표의 마디만 지원합니다.` : '선택한 마디에 표기를 붙여넣을 수 없습니다. 마디 길이와 표기 위치를 확인해 주세요.' })
+    if (measureMarkingClipboard && markingPaste) {
+      if (markingPasteReason) {
+        setFileStatus({ tone: markingPaste.block === 'needs-target' ? 'neutral' : 'error', message: markingPasteReason })
         return
       }
-      if (executeCommand(command)) {
-        setFileStatus({
-          tone: 'neutral',
-          message: `${describeSelectionObjectFilter(measureMarkingClipboard.type)} 표기를 붙여넣었습니다.`
-        })
+      const command = markingPaste.measureId && buildMeasureMarkingPasteCommand(
+        score, markingPaste.measureId, measureMarkingClipboard, () => crypto.randomUUID(), markingPaste.tick
+      )
+      if (command && executeCommand(command)) {
+        const label = describeSelectionObjectFilter(measureMarkingClipboard.type)
+        const mode = measureMarkingClipboard.pasteMode
+        const message = mode === 'replace-measure' ? '선택한 보표의 마디 전체 셈여림을 복사한 값으로 교체했습니다.'
+          : mode === 'append-single' ? `${label} 1개를 추가했습니다. 기존 표기는 유지했습니다.`
+            : `${label} 표기를 붙여넣었습니다.`
+        setFileStatus({ tone: 'neutral', message })
       }
+      return
+    }
+
+    if (rangePasteReason) {
+      setFileStatus({ tone: rangePasteBlockedByNotation ? 'error' : 'neutral', message: rangePasteReason })
+      return
+    }
+    if (selectionObjectTypeFilter !== 'none' && selection.type !== 'measure') {
+      setFileStatus({ tone: 'neutral', message: markingFilterNeedsMeasure })
       return
     }
 
@@ -3982,23 +4372,30 @@ export const App = () => {
       return
     }
 
-    const { command, blockedByOctaveEndpoint, blockedBySpanAnchor } = buildFilteredRangePasteResult(
+    const { command, pastedEventCount, pastedSelection, removedSlurCount, addedSlurCount, reconnectedSlurCount, reusedSlurCount,
+      addedHairpinCount, reusedHairpinCount, reconnectedHairpinCount, addedOctaveShiftCount, reusedOctaveShiftCount } = buildFilteredRangePasteResult(
       score,
       selection,
       rangeClipboard,
       () => createInputId('event'),
-      { eventTypes: selectionEventTypeFilter }
+      { eventTypes: selectionEventTypeFilter },
+      { acrossDocuments: pasteAcrossDocuments }
     )
 
     if (!command) {
       setFileStatus({
         tone: 'error',
-        message:
-          blockedByOctaveEndpoint ? '옥타브 표시의 연결 위치를 보존하며 붙여넣을 수 없습니다. 원래 범위의 옥타브 표시를 먼저 확인해 주세요.' : blockedBySpanAnchor ? '구간 기호의 연결 위치를 보존하며 붙여넣을 수 없습니다. 연결된 기호와 선택 구간을 먼저 확인해 주세요.' :
-          rangeClipboard.measureDurations
-            ? '마디별 길이가 같은 연속 구간을 선택하거나 전체 필터에서 대상 첫 마디의 첫 음표·쉼표를 선택하세요. 타이와 잇단음표가 있는 마디는 보호합니다.'
-            : '같은 길이의 단순 범위에만 붙여넣을 수 있습니다. 타이와 잇단음표는 아직 제외됩니다.'
+        message: rangeClipboard.measureStartTicks
+          ? crossbarPasteSelectionMessage
+          : rangeClipboard.measureDurations
+            ? '마디별 길이가 같은 연속 구간을 선택하거나 전체 필터에서 대상 첫 마디의 배경 또는 첫 음표·쉼표를 선택하세요.'
+            : '복사한 범위와 길이가 같고 잇단음표가 있으면 묶음 전체가 들어 있는 범위를 선택해 주세요.'
       })
+      return
+    }
+
+    if (!allowConfirmedDocumentInput()) {
+      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.' })
       return
     }
 
@@ -4016,35 +4413,49 @@ export const App = () => {
     setRedoStack([])
     setNoteInputState(undefined)
 
-    const firstEdit = rangeClipboard.measureDurations && command.type === 'score.batch'
-      ? command.commands[0] : command
-    if (firstEdit?.type === 'voice-events.replace' && firstEdit.editedEventId) {
-      const pastedLocation = locateEvent(
-        result.score,
-        firstEdit.editedEventId,
-        firstEdit.target
-      )
-
-      setSelection({
-        type: 'event',
-        eventId: firstEdit.editedEventId,
-        address: pastedLocation?.address ?? firstEdit.target
-      })
+    if (pastedSelection) {
+      setSelection(pastedSelection)
+    } else {
+      const firstEdit = command.type === 'score.batch' ? command.commands[0] : command
+      if ((firstEdit?.type === 'voice-events.replace' || firstEdit?.type === 'voice-content.replace') && firstEdit.editedEventId) {
+        const pastedLocation = locateEvent(result.score, firstEdit.editedEventId, firstEdit.target)
+        setSelection({
+          type: 'event',
+          eventId: firstEdit.editedEventId,
+          address: pastedLocation?.address ?? firstEdit.target
+        })
+      }
     }
 
     setFileStatus({
       tone: 'neutral',
-      message: `${rangeClipboard.eventCount}개 이벤트를 붙여넣었습니다.`
+      message: [
+        `${pastedEventCount ?? rangeClipboard.eventCount}개 이벤트를 붙여넣었습니다.`,
+        removedSlurCount && `슬러 ${removedSlurCount}개를 제거했습니다.`,
+        reconnectedSlurCount && `기존 슬러 ${reconnectedSlurCount}개의 연결을 유지했습니다.`,
+        reusedSlurCount && `같은 슬러 ${reusedSlurCount}개를 재사용했습니다.`,
+        addedSlurCount && `슬러 ${addedSlurCount}개를 추가했습니다.`,
+        reconnectedHairpinCount && `기존 헤어핀 ${reconnectedHairpinCount}개의 연결을 유지했습니다.`,
+        reusedHairpinCount && `같은 헤어핀 ${reusedHairpinCount}개를 재사용했습니다.`,
+        addedHairpinCount && `헤어핀 ${addedHairpinCount}개를 추가했습니다.`,
+        reusedOctaveShiftCount && `같은 옥타브선 ${reusedOctaveShiftCount}개를 재사용했습니다.`,
+        addedOctaveShiftCount && `옥타브선 ${addedOctaveShiftCount}개를 추가했습니다.`
+      ].filter(Boolean).join(' ')
     })
   }, [
+    allowConfirmedDocumentInput,
     executeCommand,
     activeMeasureTextRequest,
-    singleTextPasteMeasureId,
-    singleTextPasteTick,
+    markingPaste,
+    markingPasteReason,
     isConcertReadOnly,
     measureMarkingClipboard,
     noteInputState,
+    pendingPasteReason,
     rangeClipboard,
+    pasteAcrossDocuments,
+    rangePasteBlockedByNotation,
+    rangePasteReason,
     score,
     selection,
     selectionEventTypeFilter,
@@ -4790,8 +5201,20 @@ export const App = () => {
     [replaceSelectedNote]
   )
 
+  const selectedTremoloVoice = selectedEventLocation?.measure.voices.find(voice => voice.id === selectedEventLocation.address.voiceId)
+  const selectedTremoloPair = selectedTremoloVoice?.tremoloPairs?.find(pair =>
+    pair.startEventId === selectedEventLocation?.event.id || pair.endEventId === selectedEventLocation?.event.id)
   const toggleTremoloMarks = useCallback(
     (marks: 0 | 1 | 2 | 3) => {
+      if (selectedTremoloPair && selectedTremoloVoice && selectedEventLocation) {
+        if (marks === selectedTremoloPair.marks) return
+        const pairs = (selectedTremoloVoice.tremoloPairs ?? []).flatMap(pair =>
+          pair !== selectedTremoloPair ? [pair] : marks === 0 ? [] : [{ ...pair, marks }])
+        if (executeCommand({ type: 'voice-tremolos.replace', target: selectedEventLocation.address, tremoloPairs: pairs })) {
+          setFileStatus({ tone: 'neutral', message: marks ? '교대 트레몰로의 획을 변경했습니다.' : '교대 트레몰로를 해제했습니다.' })
+        }
+        return
+      }
       replaceSelectedNote(
         (note) => ({
           ...note,
@@ -4800,7 +5223,7 @@ export const App = () => {
         marks === 0 ? '트레몰로를 해제했습니다.' : '트레몰로를 추가했습니다.'
       )
     },
-    [replaceSelectedNote]
+    [executeCommand, replaceSelectedNote, selectedEventLocation, selectedTremoloPair, selectedTremoloVoice]
   )
 
   const toggleOrnament = useCallback(
@@ -5024,10 +5447,7 @@ export const App = () => {
       }
 
       const currentTempoEvents = score.tempoEvents ?? []
-      const existingTempoEvent = currentTempoEvents.filter(
-        (event) =>
-          resolveGlobalMeasure(event.measureId) === targetMeasureId && event.tick === targetTick
-      ).at(-1)
+      const existingTempoEvent = activeTempoEvent
       const otherTempoEvents = currentTempoEvents.filter(
         (event) => event.id !== existingTempoEvent?.id
       )
@@ -5052,7 +5472,7 @@ export const App = () => {
         message: tempo ? '위치별 빠르기를 갱신했습니다.' : '위치별 빠르기를 삭제했습니다.'
       })
     },
-    [tempoTargetMeasureId, tempoTargetTick, executeCommand, score.tempoEvents, resolveGlobalMeasure]
+    [tempoTargetMeasureId, tempoTargetTick, executeCommand, score.tempoEvents, activeTempoEvent]
   )
 
   const applyPauseMark = useCallback(
@@ -5421,6 +5841,48 @@ export const App = () => {
     [executeCommand, noteInputState, pendingSlurAnchorEventId, score, selection]
   )
 
+  const moveSelectionByMeasure = useCallback(
+    (direction: -1 | 1, extendRange: boolean) => {
+      if (mode !== 'select' || noteInputState || pendingSlurAnchorEventId || activeMeasureTextRequest ||
+        (selection.type !== 'event' && !extendRange)) return
+
+      const eventId = getSelectionFocusEventId(selection)
+      const location = eventId ? locateEvent(score, eventId, selection.address) : undefined
+      const focus = selection.type === 'measure' ? locateMeasure(score, selection.measureId, selection.address) : location
+      if (!focus) return
+      const measures = findStaffMeasures(score, focus.address)
+      const target = measures?.[measures.indexOf(focus.measure) + direction]
+      if (!target) return
+
+      if (selection.type === 'measure' || (selection.type === 'range' && selection.wholeMeasureRange)) {
+        const next = extendSelectionToMeasure(score, selection, target.id)
+        if (next) selectAndReveal(next)
+        return
+      }
+
+      if (!location) return
+      const voice = target.voices.find(candidate => candidate.id === location.address.voiceId)
+      if (!voice) return
+
+      const [event] = sortVoiceEvents(voice.events)
+      if (!event) return
+
+      if (extendRange) {
+        const anchor = selection.type === 'range'
+          ? locateEvent(score, selection.anchorEventId, selection.address)
+          : location
+        if (!anchor) return
+        // Returning to the starting bar collapses the range at the original beat.
+        const focusId = target.id === anchor.address.measureId ? anchor.event.id : event.id
+        const range = createRangeSelection(score, anchor.event.id, focusId, anchor.address)
+        if (range) selectAndReveal(range)
+      } else {
+        selectAndReveal({ type: 'event', eventId: event.id, address: { ...location.address, measureId: target.id } })
+      }
+    },
+    [activeMeasureTextRequest, mode, noteInputState, pendingSlurAnchorEventId, score, selection, selectAndReveal]
+  )
+
   const moveSelectionVertically = useCallback(
     (direction: -1 | 1): boolean => {
       if (noteInputState) {
@@ -5500,7 +5962,8 @@ export const App = () => {
     (
       eventId: string,
       extendRange = false,
-      address?: VoiceAddress
+      address?: VoiceAddress,
+      mark?: EventMarkReference
     ) => {
       setMode('select')
       setNoteInputState(undefined)
@@ -5528,10 +5991,30 @@ export const App = () => {
         return
       }
 
-      setSelection(createEventSelection(score, eventId, address))
+      const next = createEventSelection(score, eventId, address)
+      setSelection(next)
+      if (mark && next.type === 'event' && next.address) {
+        setEventMarkSelection({
+          reference: { ...mark, id: eventId, address: next.address },
+          baseSelection: next,
+          generation: documentGeneration.current,
+          viewKey: spanViewKey
+        })
+      } else {
+        setEventMarkSelection(undefined)
+      }
     },
-    [score, selection]
+    [score, selection, spanViewKey]
   )
+
+  const selectEventMark = useCallback((mark: EventMarkReference) => {
+    const { id, address } = mark
+    if (mode !== 'select' || noteInputState || pendingSlurAnchorEventId || isConcertReadOnly()) return
+    const location = locateEvent(score, id, address)
+    if (location && hasEventMark(location.event, mark)) {
+      selectEvent(id, false, address, mark)
+    }
+  }, [isConcertReadOnly, mode, noteInputState, pendingSlurAnchorEventId, score, selectEvent])
 
   const selectLyric = useCallback((eventId: string, verse: number) => {
     setLyricFocusRequest(request=>request+1)
@@ -5572,13 +6055,20 @@ export const App = () => {
     [score, selection]
   )
 
-  const selectMeasure = useCallback((measureId: string) => {
+  const selectMeasure = useCallback((measureId: string, extendRange = false) => {
+    const nextSelection = extendRange
+      ? extendSelectionToMeasure(score, selection, measureId)
+      : createMeasureSelection(score, measureId)
+    if (!nextSelection) {
+      setFileStatus({ tone: 'neutral', message: '같은 보표·성부에서 이어진 마디 배경을 선택해 주세요.' })
+      return
+    }
     setMode('select')
     setNoteInputState(undefined)
     setPendingSlurAnchorEventId(undefined)
     setMeasureContextMenu(undefined)
-    setSelection(createMeasureSelection(score, measureId))
-  }, [score])
+    setSelection(nextSelection)
+  }, [score, selection])
 
   const selectMeasureText=useCallback((family:MeasureTextFamily,reference:{id:string;measureId:string;tick?:number;edit?:boolean},allowStoredDynamic=false)=>{
     const matches=globalTextPropertyScore[family]?.filter(mark=>mark.id===reference.id)??[]
@@ -5603,6 +6093,46 @@ export const App = () => {
   const selectExpressionText=useCallback((reference:{id:string;measureId:string;tick:number})=>selectMeasureText('expressionTexts',reference),[selectMeasureText])
   const selectSystemText=useCallback((reference:{id:string;measureId:string})=>selectMeasureText('systemTexts',reference),[selectMeasureText])
 
+  const moveNotationSelection = useCallback((direction: -1 | 1) => {
+    if (mode !== 'select' || noteInputState || pendingSlurAnchorEventId || selection.type === 'range') return
+
+    let current: NotationReference
+    let address: VoiceAddress | undefined
+    if (activeEventMark) {
+      current = activeEventMark
+      address = activeEventMark.address
+    } else if (activeSpanReference) {
+      if (!selectedSpanObject) return
+      current = activeSpanReference
+      address = locateEvent(score, selectedSpanObject.startEventId)?.address
+    } else if (activeMeasureTextRequest) {
+      const { family, id } = activeMeasureTextRequest
+      if (family !== 'dynamics' && family !== 'harmonies') return
+      current = { kind: family, id }
+      address = measureLocation?.address
+    } else if (selectedEventLocation) {
+      current = { kind: 'event', id: selectedEventLocation.event.id }
+      address = selectedEventLocation.address
+    } else {
+      return
+    }
+    if (!address || (scoreViewMode === 'part' && address.partId !== livePartViewPartId)) return
+
+    const target = adjacentNotationTarget(globalTextPropertyScore, address, current, direction)
+    if (!target) return
+    if (target.kind === 'event') {
+      selectEvent(target.id, false, target.address)
+    } else if (target.kind === 'articulation' || target.kind === 'pause' || target.kind === 'ornament') {
+      selectEventMark(target)
+    } else if (target.kind === 'hairpin' || target.kind === 'slur') {
+      selectSpan({ kind: target.kind, id: target.id })
+    } else {
+      selectMeasureText(target.kind, { id: target.id, measureId: target.address.measureId, tick: target.tick, edit: false })
+    }
+  }, [activeEventMark, activeMeasureTextRequest, activeSpanReference, globalTextPropertyScore, livePartViewPartId, measureLocation,
+    mode, noteInputState, pendingSlurAnchorEventId, score, scoreViewMode, selectEventMark, selectEvent, selectMeasureText,
+    selectedEventLocation, selectedSpanObject, selection.type, selectSpan])
+
   const openScore = useCallback(
     (
       nextScore: Score,
@@ -5615,6 +6145,7 @@ export const App = () => {
       )
 
       documentGeneration.current += 1
+      menuScoreFocusOrigin.current = null
       nativeFile.current = undefined
       nativeEnvelope.current = undefined
       setScore(nextScore)
@@ -5626,6 +6157,7 @@ export const App = () => {
       setMode('select')
       setNoteInputState(undefined)
       setPendingSlurAnchorEventId(undefined)
+      pendingStartupRecovery.current = false
       setRecoverySnapshot(undefined)
       setMetadataEdit(undefined)
       setStartScreenVisible(false)
@@ -5646,16 +6178,21 @@ export const App = () => {
   )
 
   const openNativeProject = useCallback(async (recent?: RecentMusicXmlFile) => {
-    if ((nativeOpenInFlight.current && !recent) || !window.inC?.project) return
+    if ((nativeOpenInFlight.current && !recent) || !window.inC?.project ||
+      !allowDocumentReplacement('악보를 열어 주세요.')) return
     if (!shouldReplaceCurrentScore({ autosaveRevision }, window.confirm.bind(window))) return
     const generation = documentGeneration.current
     const intent = beginDocumentOpen('native')
     const initialContext = currentNativeContext.current
     try {
       const file = recent ? await window.inC.recentMusicXml.open({ filePath: recent.filePath }) : await window.inC.project.open()
-      if (!file || generation !== documentGeneration.current || intent !== documentOpenIntent.current) return
+      if (!file) return
+      if (startupRecoveryRead.current) await startupRecoveryRead.current
+      if (generation !== documentGeneration.current || intent !== documentOpenIntent.current) return
+      if (!allowDocumentReplacement('악보를 열어 주세요.')) return
       if ((currentNativeContext.current.score !== initialContext.score || currentNativeContext.current.partPageSetupPreferences !== initialContext.partPageSetupPreferences || currentNativeContext.current.autosaveRevision !== initialContext.autosaveRevision || currentNativeContext.current.partLayoutRevision !== initialContext.partLayoutRevision) && !window.confirm('파일 선택 중 편집한 내용을 버리고 프로젝트를 열까요?')) return
       const project = decodeNativeProject(file.contents)
+      if (!confirmReplacingStartupRecovery()) return
       const preferences: PartPageSetupPreferences = Object.fromEntries(project.partLayouts
         .filter(part => part.layout.pageSetup)
         .map(part => [part.partId, normalizePrintPageSetup(part.layout.pageSetup)]))
@@ -5694,7 +6231,7 @@ export const App = () => {
         setOpeningNative(false)
       }
     }
-  }, [autosaveRevision, openScore, playback, beginDocumentOpen])
+  }, [allowDocumentReplacement, autosaveRevision, openScore, playback, beginDocumentOpen, confirmReplacingStartupRecovery])
 
   const closeNativeBackups = useCallback(() => {
     backupRequest.current += 1
@@ -5702,6 +6239,12 @@ export const App = () => {
   }, [])
 
   const restoreNativeBackup = useCallback(async (id: string) => {
+    const canRestore = () => {
+      if (allowDocumentReplacement('백업을 복구해 주세요.')) return true
+      closeNativeBackups()
+      return false
+    }
+    if (!canRestore()) return
     if (!shouldReplaceCurrentScore({ autosaveRevision }, window.confirm.bind(window))) return
     const request = ++backupRequest.current
     const generation = documentGeneration.current
@@ -5712,10 +6255,13 @@ export const App = () => {
       if (request === backupRequest.current && generation === documentGeneration.current && intent === documentOpenIntent.current) throw error
       return
     }
+    if (startupRecoveryRead.current) await startupRecoveryRead.current
     if (request !== backupRequest.current || generation !== documentGeneration.current || intent !== documentOpenIntent.current) return
+    if (!canRestore()) return
     if ((context.score !== currentNativeContext.current.score || context.partPageSetupPreferences !== currentNativeContext.current.partPageSetupPreferences || context.autosaveRevision !== currentNativeContext.current.autosaveRevision) &&
       !window.confirm('복구 중 편집한 내용을 버리고 백업을 열까요?')) return
     const project = decodeNativeProject(file.contents)
+    if (!confirmReplacingStartupRecovery()) return
     const preferences: PartPageSetupPreferences = Object.fromEntries(project.partLayouts
       .filter(part => part.layout.pageSetup).map(part => [part.partId, normalizePrintPageSetup(part.layout.pageSetup)]))
     playback.stop()
@@ -5725,11 +6271,12 @@ export const App = () => {
     nativeEnvelope.current = project
     currentMusicXmlFileRef.current = undefined
     closeNativeBackups()
-  }, [autosaveRevision, playback, openScore, closeNativeBackups, beginDocumentOpen])
+  }, [allowDocumentReplacement, autosaveRevision, playback, openScore, closeNativeBackups, beginDocumentOpen, confirmReplacingStartupRecovery])
 
   const saveNativeProject = useCallback(async (saveAs = false) => {
     if (saveInFlight.current || !window.inC?.project) return
-    if (!allowDocumentSave()) return
+    if (!allowConfirmedDocumentInput()) return
+    const writeRequest = ++fileWriteSequence.current
     // This explicit command supersedes default focus scheduled by its opener.
     const focusRequest = ++workspaceFocusRequest.current
     saveInFlight.current = true
@@ -5767,7 +6314,7 @@ export const App = () => {
       setRecentMusicXmlFiles(files)
       if (sameSnapshot()) {
         postWriteStep = 'recovery'
-        await window.inC.autosave.clear()
+        await clearSavedRecovery(sameSnapshot)
         if (sameSnapshot()) {
           setAutosaveRevision(0)
           const containsNote = scoreHasNotes(context.score)
@@ -5777,27 +6324,30 @@ export const App = () => {
             try { localStorage.setItem('chromatics.studio-first-project.v1', 'saved') } catch { /* Keep the session result. */ }
           }
         }
-        else await restoreDirtyRecoveryAfterClear()
+        else await writeLatestDirtyRecovery()
       }
-      if (sameDocument()) setFileStatus({ tone: 'neutral', message: describeDocumentSaveCompletion(sameSnapshot() ? `${result.fileName}에 저장했습니다.` : `${result.fileName}에 저장했습니다. 저장 중 변경사항은 아직 저장되지 않았습니다.`) })
+      if (claimFileWriteFeedback(writeRequest, generation)) setFileStatus({ tone: 'neutral', message: describeDocumentWriteCompletion(sameSnapshot() ? `${result.fileName}에 저장했습니다.` : `${result.fileName}에 저장했습니다. 저장 중 변경사항은 아직 저장되지 않았습니다.`) })
     } catch (error) {
       // A write can succeed before recent-file/recovery cleanup fails. Describe
       // the workflow failure without claiming that no file reached the disk.
-      if (sameDocument()) setFileStatus(nativeSaveRequested ? {
-        tone: 'error',
-        message: describeNativeSaveFailure(error, postWriteStep, !sameSnapshot()),
-        details: { operation: '프로젝트 저장', message: getErrorMessage(error) }
-      } : { tone: 'error', message: getErrorMessage(error) })
+      if (claimFileWriteFeedback(writeRequest, generation)) {
+        const diagnostic = getErrorMessage(error)
+        setFileStatus(nativeSaveRequested || diagnostic === NATIVE_PROJECT_SIZE_LIMIT_ERROR ? {
+          tone: 'error',
+          message: describeNativeSaveFailure(diagnostic, postWriteStep, !sameSnapshot()),
+          details: { operation: '프로젝트 저장', message: diagnostic }
+        } : { tone: 'error', message: diagnostic })
+      }
     } finally {
       saveInFlight.current = false
       activeFileSave.current = undefined
       setSavingNative(false)
       returnFileOperationFocus(saveTrigger, generation, viewportIntent, focusRequest, nativeSaveCancelled ? previousStatus : undefined)
     }
-  }, [allowDocumentSave, describeDocumentSaveCompletion, restoreDirtyRecoveryAfterClear, returnFileOperationFocus])
+  }, [allowConfirmedDocumentInput, claimFileWriteFeedback, clearSavedRecovery, describeDocumentWriteCompletion, returnFileOperationFocus, writeLatestDirtyRecovery])
 
   const importMusicXml = useCallback(async () => {
-    if (musicXmlOpenInFlight.current) return
+    if (musicXmlOpenInFlight.current || !allowDocumentReplacement('악보를 열어 주세요.')) return
     if (
       !isFixtureMode() &&
       !shouldReplaceCurrentScore(
@@ -5814,9 +6364,12 @@ export const App = () => {
     try {
       const file = await window.inC.musicXml.open()
 
-      if (!file || generation !== documentGeneration.current || intent !== documentOpenIntent.current) {
+      if (!file) return
+      if (startupRecoveryRead.current) await startupRecoveryRead.current
+      if (generation !== documentGeneration.current || intent !== documentOpenIntent.current) {
         return
       }
+      if (!allowDocumentReplacement('악보를 열어 주세요.')) return
 
       const latest = currentNativeContext.current
       if ((latest.score !== initialContext.score || latest.partPageSetupPreferences !== initialContext.partPageSetupPreferences || latest.autosaveRevision !== initialContext.autosaveRevision || latest.partLayoutRevision !== initialContext.partLayoutRevision) && !window.confirm('파일 선택 중 편집한 내용을 버리고 MusicXML을 가져올까요?')) return
@@ -5826,6 +6379,7 @@ export const App = () => {
       )
       // Keep the current document/history until native structure and references are valid.
       createNativeProject(importedScore)
+      if (!confirmReplacingStartupRecovery()) return
       const viewState = readStoredMusicXmlViewState(
         file.filePath,
         importedScore
@@ -5848,11 +6402,7 @@ export const App = () => {
       setMusicXmlReport(
         createMusicXmlReportPanelState('import', file.fileName, report)
       )
-      currentMusicXmlFileRef.current = {
-        filePath: file.filePath,
-        fileName: file.fileName,
-        revision: file.revision
-      }
+      currentMusicXmlFileRef.current = importedMusicXmlSaveContext(file, report)
 
       const openedGeneration = documentGeneration.current
       try {
@@ -5873,7 +6423,7 @@ export const App = () => {
         setOpeningMusicXml(false)
       }
     }
-  }, [autosaveRevision, openScore, beginDocumentOpen])
+  }, [allowDocumentReplacement, autosaveRevision, openScore, beginDocumentOpen, confirmReplacingStartupRecovery])
 
   const openRecentMusicXml = useCallback(
     async (file: RecentMusicXmlFile) => {
@@ -5897,12 +6447,14 @@ export const App = () => {
         const openedFile = await window.inC.recentMusicXml.open({
           filePath: file.filePath
         })
+        if (startupRecoveryRead.current) await startupRecoveryRead.current
         if (generation !== documentGeneration.current || intent !== documentOpenIntent.current) return
         const { report, score: importedScore } = parseMusicXmlWithReport(
           openedFile.contents
         )
         // Keep the current document/history until native structure and references are valid.
         createNativeProject(importedScore)
+        if (!confirmReplacingStartupRecovery()) return
         const viewState = readStoredMusicXmlViewState(
           openedFile.filePath,
           importedScore
@@ -5925,11 +6477,7 @@ export const App = () => {
         setMusicXmlReport(
           createMusicXmlReportPanelState('import', openedFile.fileName, report)
         )
-        currentMusicXmlFileRef.current = {
-          filePath: openedFile.filePath,
-          fileName: openedFile.fileName,
-          revision: openedFile.revision
-        }
+        currentMusicXmlFileRef.current = importedMusicXmlSaveContext(openedFile, report)
 
         const openedGeneration = documentGeneration.current
         try {
@@ -5956,7 +6504,7 @@ export const App = () => {
         if (generation === documentGeneration.current && intent === documentOpenIntent.current) setReadingRecentMusicXml(undefined)
       }
     },
-    [autosaveRevision, openScore, openNativeProject, beginDocumentOpen]
+    [autosaveRevision, openScore, openNativeProject, beginDocumentOpen, confirmReplacingStartupRecovery]
   )
 
   const removeMissingRecentMusicXml = useCallback(async () => {
@@ -5997,7 +6545,8 @@ export const App = () => {
 
   const saveMusicXml = useCallback(async () => {
     if (saveInFlight.current) return
-    if (!allowDocumentSave()) return
+    if (!allowConfirmedDocumentInput()) return
+    const writeRequest = ++fileWriteSequence.current
     const focusRequest = ++workspaceFocusRequest.current
     saveInFlight.current = true
     setSavingMusicXml(true)
@@ -6014,9 +6563,10 @@ export const App = () => {
     let musicXmlSaveRequested = false
     let musicXmlSaveCancelled = false
     let musicXmlWriteCompleted = false
+    let rememberedView: { filePath: string; view: StoredMusicXmlViewState } | undefined
     try {
       if (noteInputState?.tupletInput) {
-        setFileStatus({
+        if (claimFileWriteFeedback(writeRequest, savedGeneration)) setFileStatus({
           tone: 'error',
           message:
             `${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 MusicXML로 저장해 주세요.`
@@ -6027,12 +6577,13 @@ export const App = () => {
       const { contents, report } = serializeMusicXmlWithReport(score)
       assertMusicXmlSaveSafe(score, contents, report)
       const currentMusicXmlFile = currentMusicXmlFileRef.current
+      const savePath = currentMusicXmlFile?.preserveSource ? undefined : currentMusicXmlFile?.filePath
       musicXmlSaveRequested = true
       const result = await window.inC.musicXml.save({
-        ...(currentMusicXmlFile
-          ? { filePath: currentMusicXmlFile.filePath }
-          : {}),
-        ...(currentMusicXmlFile?.revision !== undefined ? { expectedRevision: currentMusicXmlFile.revision } : {}),
+        ...(savePath
+          ? { filePath: savePath }
+          : currentMusicXmlFile?.origin ? { protectedOrigin: currentMusicXmlFile.origin } : {}),
+        ...(savePath && currentMusicXmlFile?.revision !== undefined ? { expectedRevision: currentMusicXmlFile.revision } : {}),
         suggestedName: `${toFileName(score.title)}.musicxml`,
         contents
       })
@@ -6049,31 +6600,40 @@ export const App = () => {
 
       currentMusicXmlFileRef.current = {
         filePath: result.filePath,
-        fileName: result.fileName,
-        revision: result.revision
+        revision: result.revision,
+        origin: result.origin
       }
-      writeStoredMusicXmlViewState(
-        result.filePath,
-        createCurrentMusicXmlViewState(scoreViewMode, livePartViewPartId)
-      )
-      // This is local workspace metadata, not part of the serialized XML.
-      // A completed write must not roll back preferences edited while it waited.
-      writeStoredPartPageSetups(result.filePath, currentNativeContext.current.partPageSetupPreferences)
+      // Persist the live workspace preferences after the file write settles.
+      const current = currentNativeContext.current
+      const view = createCurrentMusicXmlViewState(current.scoreViewMode, current.livePartViewPartId)
+      rememberedView = { filePath: result.filePath, view }
+      writeStoredMusicXmlViewState(result.filePath, view)
+      writeStoredPartPageSetups(result.filePath, current.partPageSetupPreferences)
 
+      let refreshingRecoveryOrigin = false
       try {
         if (sameSnapshot() && !nativeEnvelope.current && !score.gracePlayback) {
-          await window.inC.autosave.clear()
+          await clearSavedRecovery(sameSnapshot)
           if (sameSnapshot()) {
             setAutosaveRevision(0)
           } else {
-            await restoreDirtyRecoveryAfterClear()
+            await writeLatestDirtyRecovery()
           }
+        } else if (result.origin && (
+          result.origin.path !== currentMusicXmlFile?.origin?.path ||
+          result.origin.fileId !== currentMusicXmlFile?.origin?.fileId
+        )) {
+          // An edit during the save may already have persisted the replaced file's identity.
+          refreshingRecoveryOrigin = true
+          await writeLatestDirtyRecovery()
         }
       } catch (autosaveError) {
-        if (!sameDocument()) return
+        if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
         setFileStatus({
           tone: 'error',
-          message: 'MusicXML 파일은 저장했지만 자동저장 복구본을 정리하지 못했습니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
+          message: refreshingRecoveryOrigin
+            ? 'MusicXML 파일은 저장했지만 자동저장 복구본의 원본 정보를 갱신하지 못했습니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.'
+            : 'MusicXML 파일은 저장했지만 자동저장 복구본을 정리하지 못했습니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
           details: { operation: 'MusicXML 저장', message: getErrorMessage(autosaveError) }
         })
         return
@@ -6090,7 +6650,7 @@ export const App = () => {
         if (!sameDocument()) return
         setRecentMusicXmlFiles(recentFiles)
       } catch (recentError) {
-        if (!sameDocument()) return
+        if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
         setFileStatus({
           tone: 'error',
           message: 'MusicXML 파일은 저장했지만 최근 악보 목록을 갱신하지 못했습니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
@@ -6099,17 +6659,18 @@ export const App = () => {
         return
       }
 
+      if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
       setFileStatus({
         tone: 'neutral',
-        message: describeDocumentSaveCompletion(sameSnapshot()
-          ? describeMusicXmlExportResult(result.fileName, report)
+        message: describeDocumentWriteCompletion(sameSnapshot()
+          ? describeMusicXmlWriteResult(result.fileName, report, savePath || currentMusicXmlFile?.preserveSource ? 'save' : 'export')
           : `${result.fileName}에 저장했습니다. 저장 중 추가한 변경사항은 아직 저장되지 않았습니다.`)
       })
       setMusicXmlReport(
         createMusicXmlReportPanelState('export', result.fileName, report)
       )
     } catch (error) {
-      if (!sameDocument()) return
+      if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
       const validationError = error instanceof MusicXmlRepeatConflictError || error instanceof MusicXmlMetadataConflictError || error instanceof MusicXmlSignatureConflictError || error instanceof MusicXmlTextOutputError ? error : describeUnsupportedTabMusicXml(error, 'export') ?? describeEmptyMusicXmlMeasure(score, getErrorMessage(error))
       setFileStatus(musicXmlSaveRequested ? {
         tone: 'error',
@@ -6120,25 +6681,32 @@ export const App = () => {
         details: { operation: 'MusicXML 저장', message: validationError.technicalMessage }
       } : { tone: 'error', message: getErrorMessage(error) })
     } finally {
+      if (rememberedView && sameDocument()) {
+        const latest = currentNativeContext.current
+        const view = createCurrentMusicXmlViewState(latest.scoreViewMode, latest.livePartViewPartId)
+        if (view.mode !== rememberedView.view.mode || view.partId !== rememberedView.view.partId) {
+          writeStoredMusicXmlViewState(rememberedView.filePath, view)
+        }
+      }
       saveInFlight.current = false
       activeFileSave.current = undefined
       setSavingMusicXml(false)
       returnFileOperationFocus(saveTrigger, savedGeneration, viewportIntent, focusRequest, musicXmlSaveCancelled ? previousStatus : undefined)
     }
   }, [
-    allowDocumentSave,
-    describeDocumentSaveCompletion,
-    livePartViewPartId,
+    allowConfirmedDocumentInput,
+    claimFileWriteFeedback,
+    clearSavedRecovery,
+    describeDocumentWriteCompletion,
     noteInputState?.tupletInput,
-    partPageSetupPreferences,
     score,
-    scoreViewMode,
-    restoreDirtyRecoveryAfterClear,
-    returnFileOperationFocus
+    returnFileOperationFocus,
+    writeLatestDirtyRecovery
   ])
 
-  const exportMusicXml = useCallback(async (mode: 'structure' | 'expanded' = 'structure') => {
+  const exportMusicXml = useCallback(async (mode: 'structure' | 'expanded' | 'timing' = 'structure') => {
     if (exportInFlight.current) return
+    const writeRequest = ++fileWriteSequence.current
     const focusRequest = ++workspaceFocusRequest.current
     exportInFlight.current = true
     setExportingMusicXml(true)
@@ -6168,8 +6736,13 @@ export const App = () => {
             title: livePartLayout?.title ?? score.title
           }
         : score
-      const copyScore = mode === 'expanded' ? expandScoreRepeatsForMusicXml(exportScore) : exportScore
+      const copyScore = mode === 'expanded' ? expandScoreRepeatsForMusicXml(exportScore)
+        : mode === 'timing' ? createMusicXmlTimingCopy(exportScore)
+        : exportScore
       exportScoreForDiagnostics = copyScore
+      if (mode === 'timing' && JSON.stringify(createPlaybackTimeline(exportScore)) !== JSON.stringify(createPlaybackTimeline(copyScore))) {
+        throw new Error('장식음이나 트레몰로의 재생이 달라져 재생 길이 사본을 만들 수 없습니다. 기본 MusicXML 또는 프로젝트로 저장하세요.')
+      }
       const { contents, report } = serializeMusicXmlWithReport(copyScore)
       assertMusicXmlSaveSafe(copyScore, contents, report)
       const projectionWarnings = [
@@ -6177,12 +6750,15 @@ export const App = () => {
         ...(partProjection?.warning ? [partProjection.warning] : [])
       ]
       const name = selectedPart ? `${score.title}-${selectedPart.name}` : score.title
+      const suffix = { structure: '', expanded: '-반복펼치기', timing: '-재생길이' }[mode]
+      const origin = currentMusicXmlFileRef.current?.origin
       copyExportRequested = true
       const result = await window.inC.musicXml.exportCopy({
-        suggestedName: `${toFileName(name)}${mode === 'expanded' ? '-반복펼치기' : ''}.musicxml`,
-        contents
+        suggestedName: `${toFileName(name)}${suffix}.musicxml`,
+        contents,
+        ...(origin ? { protectedOrigin: origin } : {})
       })
-      if (!result || documentGeneration.current !== generation) return
+      if (!result || !claimExportFeedback(writeRequest, generation)) return
       const currentPartLayout = selectedPart
         ? nativeEnvelope.current?.partLayouts.find(part => part.partId === selectedPart.id)
         : undefined
@@ -6196,16 +6772,24 @@ export const App = () => {
       const partBreaksChanged = currentPartCopy !== undefined && currentPartLayout?.layout !== livePartLayout?.layout &&
         musicXmlPrintBreaksKey(mode === 'expanded' ? expandScoreRepeatsForMusicXml(currentPartCopy) : currentPartCopy) !==
         musicXmlPrintBreaksKey(copyScore)
+      const modeNotice = {
+        structure: '',
+        expanded: ' 반복을 마디로 펼친 사본이며 원본 악보는 유지됩니다.',
+        timing: ' 중첩 괄호를 한 겹으로 바꾼 재생 길이 사본입니다.'
+      }[mode]
       setFileStatus({
         tone: 'neutral',
-        message: `${result.fileName}로 MusicXML을 내보냈습니다.${mode === 'expanded' ? ' 반복을 마디로 펼친 사본이며 원본 악보는 유지됩니다.' : ''}${sameCopySourceScore(currentScoreRef.current, score) && !partTitleChanged && !partPageChanged && !partBreaksChanged ? '' : ' 내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.'}` +
+        message: describeDocumentWriteCompletion(
+          `${result.fileName}로 MusicXML을 내보냈습니다.${modeNotice}${sameCopySourceScore(currentScoreRef.current, score) && !partTitleChanged && !partPageChanged && !partBreaksChanged ? '' : ' 내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.'}` +
           (currentNativeContext.current.scoreViewMode !== scoreViewMode ||
             (scoreViewMode === 'part' && currentNativeContext.current.livePartViewPartId !== livePartViewPartId)
-            ? ' 내보내기 시작 이후의 보기 변경은 포함되지 않았습니다.' : '')
+            ? ' 내보내기 시작 이후의 보기 변경은 포함되지 않았습니다.' : ''),
+          draftExportGuidance
+        )
       })
       setMusicXmlReport(createMusicXmlReportPanelState('export', result.fileName, report, projectionWarnings))
     } catch (error) {
-      if (documentGeneration.current === generation) {
+      if (claimExportFeedback(writeRequest, generation)) {
         const validationError = error instanceof MusicXmlRepeatConflictError || error instanceof MusicXmlMetadataConflictError || error instanceof MusicXmlSignatureConflictError || error instanceof MusicXmlTextOutputError ? error : describeUnsupportedTabMusicXml(error, 'export') ?? describeEmptyMusicXmlMeasure(exportScoreForDiagnostics, getErrorMessage(error))
         setFileStatus(copyExportRequested ? {
           tone: 'error',
@@ -6222,21 +6806,23 @@ export const App = () => {
       setExportingMusicXml(false)
       returnFileOperationFocus(exportTrigger, generation, viewportIntent, focusRequest)
     }
-  }, [score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus])
 
   const savePdf = useCallback(async (groupPartRests = false) => {
     const startedWithTupletInput = noteInputState?.tupletInput ? tupletInputLabel(noteInputState.tupletInput) : undefined
     if (pdfInFlight.current) return
+    const generation = documentGeneration.current
     let context = currentPdfContext.current
-    if (!context || context.generation !== documentGeneration.current) return
+    if (!context || context.generation !== generation) return
+    const writeRequest = ++fileWriteSequence.current
     if (!measuredLyrics.ready || !measuredHarmonies.ready) {
-      setFileStatus({tone:'neutral',message: !measuredLyrics.ready
+      if (claimExportFeedback(writeRequest, generation)) setFileStatus({tone:'neutral',message: !measuredLyrics.ready
         ? '가사 배치를 준비하고 있습니다. 잠시 후 다시 출력해 주세요.'
         : '코드 심벌 배치를 준비하고 있습니다. 잠시 후 다시 출력해 주세요.'})
       return
     }
     if (!parsePdfTargetPages(pdfTargetPages)) {
-      setFileStatus({
+      if (claimExportFeedback(writeRequest, generation)) setFileStatus({
         tone: 'error',
         message: 'PDF 장수는 1 이상이어야 합니다.'
       })
@@ -6255,7 +6841,6 @@ export const App = () => {
     }
 
     const focusRequest = ++workspaceFocusRequest.current
-    const generation = documentGeneration.current
     const viewportIntent = workspaceViewportIntent.current
     pdfInFlight.current = true
     const trigger = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
@@ -6272,9 +6857,12 @@ export const App = () => {
       await waitForNextPaint()
       if (generation !== documentGeneration.current) return
       if (!pdfSnapshotRoot.current) throw new Error('PDF 악보를 준비하지 못했습니다. 다시 시도해 주세요.')
-      assertPrintPageInk(pdfSnapshotRoot.current,context.plan.pageSetup)
+      const printWarnings = assertPrintPageInk(pdfSnapshotRoot.current, context.plan.pageSetup, 'all', {
+        warnForHorizontalLyricOverflow: true
+      })
       const lyricInk = readLyricInk(pdfSnapshotRoot.current)
-      const lyricOverlap = hasOverlappingLyricInk(lyricInk), lyricClipped = hasClippedLyricInk(lyricInk)
+      const lyricOverlap = hasOverlappingLyricInk(lyricInk)
+      const lyricClipped = printWarnings.lyricClipped || hasClippedLyricInk(lyricInk)
       const harmonyClipped = hasClippedNotationText(readHarmonyInk(pdfSnapshotRoot.current))
       const pageTargetExceeded = pdfLayoutExceedsTarget(pdfSnapshotRoot.current, context.plan)
 
@@ -6289,14 +6877,18 @@ export const App = () => {
       }
 
       setPdfResult({generation,fileName:result.fileName,source:groupPartRests ? original : context,lyricOverlap,lyricClipped,harmonyClipped,pageTargetExceeded})
+      if (!claimExportFeedback(writeRequest, generation)) return
       setFileStatus({
         tone: 'neutral',
-        message: `${result.fileName}로 ${groupPartRests ? '묶음 쉼표를 사용한 파트보 ' : ''}PDF를 만들었습니다.` +
-          describePendingTupletCopy(startedWithTupletInput, currentNativeContext.current.noteInputState?.tupletInput ? tupletInputLabel(currentNativeContext.current.noteInputState.tupletInput) : undefined, '출력') +
-          (samePdfSource(groupPartRests ? original : context, currentPdfContext.current) ? '' : ' 출력 시작 이후의 수정 내용은 포함되지 않았습니다.')
+        message: describeDocumentWriteCompletion(
+          `${result.fileName}로 ${groupPartRests ? '묶음 쉼표를 사용한 파트보 ' : ''}PDF를 만들었습니다.` +
+            describePendingTupletCopy(startedWithTupletInput, currentNativeContext.current.noteInputState?.tupletInput ? tupletInputLabel(currentNativeContext.current.noteInputState.tupletInput) : undefined, '출력') +
+            (samePdfSource(groupPartRests ? original : context, currentPdfContext.current) ? '' : ' 출력 시작 이후의 수정 내용은 포함되지 않았습니다.'),
+          draftPrintGuidance
+        )
       })
     } catch (error) {
-      if (generation === documentGeneration.current) setFileStatus({
+      if (claimExportFeedback(writeRequest, generation)) setFileStatus({
         tone: 'error',
         message: error instanceof PrintPageInkError ? error.message : 'PDF 출력을 완료하지 못했습니다. 악보와 변경 사항은 유지됩니다. 다시 시도하거나 기술 정보를 확인해 주세요.',
         details: { operation: 'PDF 출력', message: getErrorMessage(error) }
@@ -6307,7 +6899,7 @@ export const App = () => {
       setPdfExporting(false)
       returnFileOperationFocus(trigger, generation, viewportIntent, focusRequest)
     }
-  }, [isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewTitle, measuredLyrics.ready, measuredHarmonies.ready, pdfTargetPages, score.title, scoreViewMode, returnFileOperationFocus])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewTitle, measuredLyrics.ready, measuredHarmonies.ready, pdfTargetPages, score.title, scoreViewMode, returnFileOperationFocus])
 
   const savePng = useCallback(async () => {
     let context = currentPdfContext.current
@@ -6321,6 +6913,7 @@ export const App = () => {
     if (pngScope === 'page' && (!/^\d+$/.test(pngPage) || !Number.isSafeInteger(page) || page < 1)) {
       setFileStatus({tone:'error',message:'PNG 페이지 번호는 1 이상의 정수여야 합니다.'});return
     }
+    const writeRequest = ++fileWriteSequence.current
     const focusRequest = ++workspaceFocusRequest.current
     const owner = {generation,id:++pngRequest.current}, current = () => pngOwner.current === owner && documentGeneration.current === generation
     const trigger = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
@@ -6340,25 +6933,31 @@ export const App = () => {
       if (!current()) return
       const result = await window.inC.png.save({suggestedName:toFileName(context.partTitle?`${context.title}-${context.partTitle}`:context.title),pages:output.pages})
       if (!result || !current()) return
-      const message = `${result.fileName}${result.kind==='folder'?' 폴더에':'에'} PNG ${result.pageCount}장을 저장했습니다.${samePdfSource(context,currentPdfContext.current)?'':' 출력 시작 이후의 수정이나 보기 변경은 포함되지 않았습니다.'}`
-      setPngNotice({generation,message});setFileStatus({tone:'neutral',message})
+      const message = describeDocumentWriteCompletion(
+        `${result.fileName}${result.kind==='folder'?' 폴더에':'에'} PNG ${result.pageCount}장을 저장했습니다.${samePdfSource(context,currentPdfContext.current)?'':' 출력 시작 이후의 수정이나 보기 변경은 포함되지 않았습니다.'}`,
+        draftPrintGuidance
+      )
+      // The export tools keep their PNG result even if the footer belongs to a later save.
+      setPngNotice({generation,message})
+      if (canShowExportFeedback(writeRequest, generation)) setFileStatus({tone:'neutral',message})
     } catch(error) {
       if(current()) {
         const message=error instanceof PrintPageInkError || error instanceof PngPageRangeError ? error.message : 'PNG 출력을 완료하지 못했습니다. 악보와 변경 사항은 유지됩니다. 저장 위치와 출력 설정을 확인한 뒤 다시 시도해 주세요.'
         const details: StudioOperationDiagnostic = { operation: 'PNG 출력', message: getErrorMessage(error) }
         setPngNotice({generation,message,details})
-        setFileStatus({tone:'error',message,details})
+        if (canShowExportFeedback(writeRequest, generation)) setFileStatus({tone:'error',message,details})
       }
     } finally {
       if(pngOwner.current===owner){pngOwner.current=undefined;setPngSnapshot(undefined);setPngJob(undefined);returnFileOperationFocus(trigger,generation,viewportIntent,focusRequest)}
     }
-  },[pngScope,pngPage,pngDpi,measuredLyrics.ready,measuredHarmonies.ready,noteInputState?.tupletInput,returnFileOperationFocus])
+  },[canShowExportFeedback,describeDocumentWriteCompletion,pngScope,pngPage,pngDpi,measuredLyrics.ready,measuredHarmonies.ready,noteInputState?.tupletInput,returnFileOperationFocus])
 
   const saveMidi = useCallback(async () => {
     const startedWithTupletInput = noteInputState?.tupletInput ? tupletInputLabel(noteInputState.tupletInput) : undefined
     const generation = documentGeneration.current
     const request = ++midiRequest.current
-    // Disk requests still finish independently;only the latest request owns feedback.
+    const writeRequest = ++fileWriteSequence.current
+    // MIDI retains its own report order even when another operation owns the status.
     const ownsFeedback = () => generation === documentGeneration.current && request === midiRequest.current
     try {
       const partProjection =
@@ -6393,14 +6992,18 @@ export const App = () => {
 
       setMidiReport(midiReport.warnings.length > 0 ? { generation, requestId: request, fileName: result.fileName, warnings: midiReport.warnings } : undefined)
       setMidiFailure(undefined)
+      if (!claimExportFeedback(writeRequest, generation)) return
       setFileStatus({
         tone: 'neutral',
-        message: describeMidiExportResult(result.fileName, midiReport.warnings) +
-          describePendingTupletCopy(startedWithTupletInput, currentNativeContext.current.noteInputState?.tupletInput ? tupletInputLabel(currentNativeContext.current.noteInputState.tupletInput) : undefined, '내보내기') +
-          (!sameCopySourceScore(currentScoreRef.current, score) ? ' 내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.' : '') +
-          (currentNativeContext.current.scoreViewMode !== scoreViewMode ||
-            (scoreViewMode === 'part' && currentNativeContext.current.livePartViewPartId !== livePartViewPartId)
-            ? ' 내보내기 시작 이후의 보기 변경은 포함되지 않았습니다.' : '')
+        message: describeDocumentWriteCompletion(
+          describeMidiExportResult(result.fileName, midiReport.warnings) +
+            describePendingTupletCopy(startedWithTupletInput, currentNativeContext.current.noteInputState?.tupletInput ? tupletInputLabel(currentNativeContext.current.noteInputState.tupletInput) : undefined, '내보내기') +
+            (!sameCopySourceScore(currentScoreRef.current, score) ? ' 내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.' : '') +
+            (currentNativeContext.current.scoreViewMode !== scoreViewMode ||
+              (scoreViewMode === 'part' && currentNativeContext.current.livePartViewPartId !== livePartViewPartId)
+              ? ' 내보내기 시작 이후의 보기 변경은 포함되지 않았습니다.' : ''),
+          draftExportGuidance
+        )
       })
     } catch (error) {
       if (ownsFeedback()) {
@@ -6408,10 +7011,10 @@ export const App = () => {
           ? describeMidiPitchRangeFailure(score, error)
           : error instanceof MidiTempoRangeError ? describeMidiTempoRangeFailure(score, error) : undefined
         setMidiFailure({ generation, requestId: request, message: getErrorMessage(error), summary })
-        setFileStatus({ tone: 'error', message: summary ?? midiExportFailureMessage })
+        if (claimExportFeedback(writeRequest, generation)) setFileStatus({ tone: 'error', message: summary ?? midiExportFailureMessage })
       }
     }
-  }, [isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewPartId, score, scoreViewMode])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewPartId, score, scoreViewMode])
 
   // Keyboard commands must see the document represented by the committed DOM,
   // including the first input before passive effects replace the welcome closure.
@@ -6480,6 +7083,24 @@ export const App = () => {
 
       if(activeMeasureTextRequest&&event.key==='Escape'){
         event.preventDefault();setMeasureTextSelection(undefined);setSelection(activeMeasureTextRequest.returnSelection);return
+      }
+
+      if (!readingConcertPitch && event.altKey && !usesCommandKey && !event.shiftKey &&
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (!(event.target instanceof Node && scoreCanvas.current?.contains(event.target))) return
+        event.preventDefault()
+        moveNotationSelection(event.key === 'ArrowLeft' ? -1 : 1)
+        return
+      }
+
+      if (activeEventMark) {
+        if (matchesEditKey('undo', event)) { event.preventDefault(); undo() }
+        else if (matchesEditKey('redo', event)) { event.preventDefault(); redo() }
+        else if (event.key === 'Escape') { event.preventDefault(); setEventMarkSelection(undefined) }
+        else if (matchesEditKey('delete', event)) { event.preventDefault(); clearSelection() }
+        else if (event.target instanceof Node && scoreCanvas.current?.contains(event.target) &&
+          event.key !== 'Tab' && !['Shift', 'Control', 'Meta', 'Alt'].includes(event.key)) event.preventDefault()
+        return
       }
 
       if (activeSpanReference) {
@@ -6664,6 +7285,15 @@ export const App = () => {
         return
       }
 
+      if (usesCommandKey && !event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        const target = event.target
+        if (target !== window && target !== document.body &&
+          !(target instanceof Node && scoreCanvas.current?.contains(target))) return
+        event.preventDefault()
+        moveSelectionByMeasure(event.key === 'ArrowLeft' ? -1 : 1, event.shiftKey)
+        return
+      }
+
       switch (event.key) {
         case ' ':
           event.preventDefault()
@@ -6732,6 +7362,7 @@ export const App = () => {
   }, [
     matchesEditKey,
     nudgeManualSpan,
+    activeEventMark,
     activeSpanReference,
     activeMeasureTextRequest,
     deleteSpan,
@@ -6751,8 +7382,10 @@ export const App = () => {
     enterNote,
     enterRest,
     moveActiveLyricVerse,
+    moveNotationSelection,
     movePitch,
     moveSelection,
+    moveSelectionByMeasure,
     moveSelectionVertically,
     moveToNextLyricNote,
     respellEnharmonically,
@@ -6792,13 +7425,6 @@ export const App = () => {
     }
     return addresses
   }, [score, selection])
-  const filteredSelectedEventIds = useMemo(
-    () =>
-      getFilteredSelectedEventIds(score, selection, {
-        eventTypes: selectionEventTypeFilter
-      }),
-    [score, selection, selectionEventTypeFilter]
-  )
   const selectedMeasureId =
     selection.type === 'measure' ? selection.measureId : undefined
   const previewScore = useMemo(
@@ -6947,16 +7573,11 @@ export const App = () => {
   const selectedRangeHairpin = score.hairpins?.find(matchesSelectedRange)
   const selectedRangeSlur = score.slurs?.some(matchesSelectedRange) ?? false
   const selectedRangeOctave = score.octaveShifts?.find(matchesSelectedRange)
-  const measureObjectDeleteCommand =
-    selection.type === 'measure' && selectionObjectTypeFilter !== 'none'
-      ? buildMeasureObjectDeleteCommand(
-          score,
-          selection.measureId,
-          selectionObjectTypeFilter
-        )
-      : undefined
+  const selectedRangeTremolo = !activeSpanReference && !noteInputState ? planSelectedTremoloPair(score, selection) : undefined
+  const activeEventMarkLabel = activeEventMark ? eventMarkLabel(activeEventMark) : undefined
   const clearSelectionLabel =
-    activeMeasureTextRequest?`선택 ${measureTextLabels[activeMeasureTextRequest.family]} 지우기`:selection.type === 'measure' && selectionObjectTypeFilter !== 'none'
+    activeEventMarkLabel ? `선택 ${activeEventMarkLabel} 지우기` :
+    activeMeasureTextRequest?`선택 ${measureTextLabels[activeMeasureTextRequest.family]} 지우기`:selectionObjectTypeFilter !== 'none'
       ? `선택 마디 ${describeSelectionObjectFilter(selectionObjectTypeFilter)} 지우기`
       : selection.type === 'measure'
       ? '이 보표의 마디 내용 지우기'
@@ -6966,41 +7587,63 @@ export const App = () => {
       ? '쉼표 지우기'
       : '음표 지우기'
   const rangeRestResult = selection.type === 'range' ? buildRangeRestResult(score, selection) : undefined
-  const canClearSelection = activeMeasureTextRequest?Boolean(focusedMeasureTextObject):!activeSpanReference && (
-    Boolean(measureObjectDeleteCommand) ||
+  const rangeRestHint = rangeRestResult?.blockedByOctaveEndpoint ? octaveRestConflictMessage()
+    : rangeRestResult?.blockedByLinkedNote ? linkedRangeRestConflict
+      : rangeRestResult?.command ? '선택한 범위의 음표를 같은 음가의 쉼표로 변환 · 0'
+        : '같은 마디에서 쉼표로 바꿀 수 있는 음표 범위를 선택하세요.'
+  const canClearSelection = Boolean(activeEventMark) || (activeMeasureTextRequest?Boolean(focusedMeasureTextObject):!activeSpanReference && (
+    Boolean(measureMarkingPlan?.deleteCommand) ||
     (selection.type === 'measure' && selectionObjectTypeFilter === 'none') ||
-    (selectionObjectTypeFilter === 'none' && (selection.type === 'event' || selection.type === 'range') &&
-      Boolean(
-        buildFilteredDeleteCommand(score, selection, {
-          eventTypes: selectionEventTypeFilter
-        })
-      )))
-  const canCopySelection = !activeSpanReference && (activeMeasureTextRequest?Boolean(focusedMeasureTextObject&&buildSingleMeasureTextClipboard(score,activeMeasureTextRequest.family,focusedMeasureTextObject.id)):Boolean(
-    (selection.type === 'measure' &&
-      selectionObjectTypeFilter !== 'none' &&
-      buildMeasureMarkingClipboard(
-        score,
-        selection.measureId,
-        selectionObjectTypeFilter
-      )) ||
-      (selectionObjectTypeFilter === 'none' && buildFilteredRangeClipboard(score, selection, {
-        eventTypes: selectionEventTypeFilter
-      }))
-  ))
-  const canPasteSelection = !isTupletInput && !activeSpanReference && !activeMeasureTextRequest && ((measureMarkingClipboard?.pasteMode==='append-single'||measureMarkingClipboard?.pasteMode==='replace-measure')?Boolean(singleTextPasteMeasureId&&buildMeasureMarkingPasteCommand(score,singleTextPasteMeasureId,measureMarkingClipboard,()=> 'preview-marking',singleTextPasteTick)):Boolean(
-    (selection.type === 'measure' && measureMarkingClipboard &&
-      buildMeasureMarkingPasteCommand(score, selection.measureId, measureMarkingClipboard, () => 'preview-marking')) ||
-      (selectionObjectTypeFilter === 'none' && rangeClipboard &&
-      buildFilteredRangePasteCommand(
-        score,
-        selection,
-        rangeClipboard,
-        previewInputId,
-        { eventTypes: selectionEventTypeFilter }
-      ))
-  ))
-  const copySelectionLabel=activeMeasureTextRequest?`선택 ${measureTextLabels[activeMeasureTextRequest.family]} 복사`:'선택 범위 복사'
-  const pasteSelectionLabel=measureMarkingClipboard?.pasteMode==='replace-measure'?'복사한 셈여림으로 마디 설정':measureMarkingClipboard?.pasteMode==='append-single'?`복사한 ${describeSelectionObjectFilter(measureMarkingClipboard.type)} 추가`:'선택 범위에 붙여넣기'
+    Boolean(eventDeleteResult?.command)))
+  const clearSelectionReason = !canClearSelection && !concertReadOnly && !activeSpanReference && !activeMeasureTextRequest
+    ? markingDeleteReason ?? eventDeleteReason
+    : undefined
+  const canCopySelection = !activeSpanReference && !activeEventMark && (
+    activeMeasureTextRequest
+      ? Boolean(focusedMeasureTextObject && buildSingleMeasureTextClipboard(score, activeMeasureTextRequest.family, focusedMeasureTextObject.id))
+      : measureMarkingPlan
+        ? Boolean(measureMarkingPlan.clipboard)
+        : Boolean(rangeCopyResult.clipboard) && !pendingMeasureCopyReason
+  )
+  const copySelectionReason = !canCopySelection && !activeSpanReference && !activeEventMark && !activeMeasureTextRequest
+    ? markingCopyReason ?? pendingMeasureCopyReason ?? rangeCopyReason
+    : undefined
+  const canPasteSelection = !isTupletInput && !activeSpanReference && !activeEventMark && !activeMeasureTextRequest && (
+    markingPaste ? !markingPaste.block : Boolean(rangePastePreview?.command)
+  )
+  const pasteSelectionReason = !canPasteSelection && !concertReadOnly && !activeSpanReference && !activeEventMark &&
+    (markingPaste || (!activeMeasureTextRequest && rangePasteReason))
+    ? pendingPasteReason ?? markingPasteReason ?? rangePasteReason
+    : undefined
+  const specificCopyLabel = activeMeasureTextRequest
+    ? `선택 ${measureTextLabels[activeMeasureTextRequest.family]} 복사`
+    : selectionObjectTypeFilter !== 'none'
+      ? `선택 마디 ${describeSelectionObjectFilter(selectionObjectTypeFilter)} 복사`
+      : selection.type === 'measure'
+        ? '선택 마디의 음표·쉼표 복사'
+        : selectionEventTypeFilter !== 'notes-and-rests'
+          ? `선택 범위에서 ${describeSelectionFilter(selectionEventTypeFilter)} 복사`
+          : undefined
+  const copySelectionLabel = specificCopyLabel ?? '선택 범위 복사'
+  const rangePasteEffects = canPasteSelection && !concertReadOnly && rangePastePreview
+    ? [
+        rangePastePreview.replacedMeasureCount && `${rangePastePreview.replacedMeasureCount}마디 교체`,
+        rangePastePreview.removedSlurCount && `슬러 ${rangePastePreview.removedSlurCount}개 제거`,
+        rangePastePreview.reconnectedSlurCount && `기존 슬러 ${rangePastePreview.reconnectedSlurCount}개 연결 유지`,
+        rangePastePreview.reusedSlurCount && `같은 슬러 ${rangePastePreview.reusedSlurCount}개 재사용`,
+        rangePastePreview.addedSlurCount && `슬러 ${rangePastePreview.addedSlurCount}개 추가`,
+        rangePastePreview.reconnectedHairpinCount && `기존 헤어핀 ${rangePastePreview.reconnectedHairpinCount}개 연결 유지`,
+        rangePastePreview.reusedHairpinCount && `같은 헤어핀 ${rangePastePreview.reusedHairpinCount}개 재사용`,
+        rangePastePreview.addedHairpinCount && `헤어핀 ${rangePastePreview.addedHairpinCount}개 추가`,
+        rangePastePreview.reusedOctaveShiftCount && `같은 옥타브선 ${rangePastePreview.reusedOctaveShiftCount}개 재사용`,
+        rangePastePreview.addedOctaveShiftCount && `옥타브선 ${rangePastePreview.addedOctaveShiftCount}개 추가`
+      ].filter(Boolean)
+    : []
+  const pasteSelectionLabel = measureMarkingClipboard
+    ? describeMarkingPasteLabel(measureMarkingClipboard,
+        markingPaste?.measureId && markingPasteBlock !== 'needs-target' ? selection.type : undefined)
+    : ['선택 범위에 붙여넣기', ...rangePasteEffects].join(' · ')
+  const pasteButtonText = measureMarkingClipboard ? pasteSelectionLabel : ['붙여넣기', ...rangePasteEffects].join(' · ')
   const canToggleSystemBreak = Boolean(layoutMeasureId) && activeMeasureIndex > 0
   const systemBreakLabel = activeMeasureHasSystemBreak
     ? '시스템 나누기 해제'
@@ -7113,13 +7756,6 @@ export const App = () => {
       ) ?? []
     : []
   const activeHarmony = activeMeasureTextRequest?.family==='harmonies'?activeHarmonyCandidates.find(mark=>mark.id===activeMeasureTextRequest.id):activeHarmonyCandidates[0]
-  const activeTempoCandidates = tempoTargetMeasureId
-    ? globalAnnotationScore.tempoEvents?.filter(
-        (tempoEvent) =>
-          tempoEvent.measureId === tempoTargetMeasureId && tempoEvent.tick === tempoTargetTick
-      ) ?? []
-    : []
-  const activeTempoEvent = activeTempoCandidates.at(-1)
   const tempoTargetLocation = tempoTargetMeasureId ? locateMeasure(score,tempoTargetMeasureId) : undefined
   const tempoTargetDefaultBeat = resolveDefaultTempoBeatForTimeSignature(
     tempoTargetLocation?.measure.timeSignature ?? activeTimeSignature ?? timeSignaturePresets[2].value
@@ -7401,6 +8037,20 @@ export const App = () => {
     concertSource.current = score
     setConcertPreview({ written: score, display: projection.score })
   }
+  const measureSelectionBlockedByInput = mode !== 'select' || Boolean(noteInputState || pendingSlurAnchorEventId)
+  const currentMeasureTarget = measureSelectionBlockedByInput || activeEventMark || activeMeasureTextRequest
+    ? undefined
+    : selectedEventLocation?.address
+  const selectCurrentMeasure = () => {
+    if (!currentMeasureTarget) return
+    if (!allowConfirmedDocumentInput()) {
+      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 현재 마디를 선택하세요.' })
+      return
+    }
+    setMeasureContextMenu(undefined)
+    scoreCanvas.current?.focus({ preventScroll: true })
+    selectAndReveal({ type: 'measure', measureId: currentMeasureTarget.measureId, address: currentMeasureTarget })
+  }
   const applicationMenus: readonly StudioMenuDefinition[] = [
         {id:'file',label:'파일',commands:[
           {id:'new',label:'새 악보 만들기',group:'project',onSelect:openNewScoreWizard},
@@ -7409,6 +8059,10 @@ export const App = () => {
           {id:'save-as',label:'프로젝트 다른 이름으로 저장',group:'project',disabled:savingNative || savingMusicXml || !window.inC?.project,onSelect:()=>void saveNativeProject(true)},
           {id:'import',label:'MusicXML 가져오기',group:'exchange',disabled:openingMusicXml,onSelect:()=>void importMusicXml()},
           {id:'xml-save',label:'MusicXML로 저장',group:'exchange',disabled:savingMusicXml || savingNative,onSelect:()=>void saveMusicXml()},
+          ...(showTimingCopy ? [{
+            id: 'xml-timing-copy-settings', label: '재생 길이 사본 설정', group: 'exchange', disabled: exportingMusicXml,
+            onSelect: () => openToolbarWorkspace('export', '#studio-timing-copy:not(:disabled)')
+          }] : []),
           {id:'export',label:'내보내기 설정',group:'exchange',onSelect:()=>openToolbarWorkspace('export',concertReadOnly ?
             '.studio-export-tools [aria-label="PDF 변환"]' : '.studio-page-setup [role="combobox"]:not(:disabled)')},
           {id:'png-tools',label:'PNG 출력 설정',group:'exchange',disabled:pngBusy,onSelect:()=>openToolbarWorkspace('export','.studio-export-tools [aria-label="PNG 출력 설정"] [role="combobox"]:not(:disabled)')},
@@ -7418,10 +8072,14 @@ export const App = () => {
         {id:'edit',label:'편집',commands:[
           {id:'undo',keyShortcuts:shortcutAria('undo'),label:'실행 취소',group:'history',disabled:concertReadOnly||undoStack.length===0,onSelect:undo},
           {id:'redo',keyShortcuts:shortcutAria('redo'),label:'다시 실행',group:'history',disabled:concertReadOnly||redoStack.length===0,onSelect:redo},
-          {id:'cut',keyShortcuts:shortcutAria('cut'),label:'선택 음표·쉼표 잘라내기',group:'selection',disabled:concertReadOnly||!cutClipboard,onSelect:cutSelection},
-          {id:'copy',keyShortcuts:shortcutAria('copy'),label:copySelectionLabel,group:'selection',disabled:!canCopySelection,onSelect:copySelection},
-          {id:'paste',keyShortcuts:shortcutAria('paste'),label:pasteSelectionLabel,group:'selection',disabled:concertReadOnly||!canPasteSelection,onSelect:pasteSelection},
-          {id:'clear',label:clearSelectionLabel,group:'selection',disabled:concertReadOnly||!canClearSelection,onSelect:clearSelection},
+          {id:'cut',keyShortcuts:shortcutAria('cut'),label:'선택 음표·쉼표 잘라내기',group:'selection',disabled:concertReadOnly||!cutClipboard,disabledReason:cutSelectionReason,onSelect:cutSelection},
+          {id:'copy',keyShortcuts:shortcutAria('copy'),label:copySelectionLabel,group:'selection',disabled:!canCopySelection,disabledReason:copySelectionReason,onSelect:copySelection},
+          {id:'paste',keyShortcuts:shortcutAria('paste'),label:pasteSelectionLabel,searchTerms:['붙여넣기'],group:'selection',disabled:concertReadOnly||!canPasteSelection,disabledReason:pasteSelectionReason,onSelect:pasteSelection},
+          {id:'clear',label:clearSelectionLabel,group:'selection',disabled:concertReadOnly||!canClearSelection,disabledReason:clearSelectionReason,onSelect:clearSelection},
+          {id:'select-current-measure',label:'현재 마디 선택',searchTerms:['마디 전체 선택'],group:'selection',
+            disabled:!currentMeasureTarget,disabledReason:measureSelectionBlockedByInput
+              ? '현재 입력을 확정하거나 취소한 뒤 마디를 선택하세요.'
+              : '악보에서 음표나 쉼표 하나를 선택해 주세요.',onSelect:selectCurrentMeasure},
           {id:'shortcut-settings',label:'단축키 설정…',group:'preferences',onSelect:()=>setShortcutSettingsOpen(true)}
         ]},
         {id:'view',label:'보기',commands:[
@@ -7441,9 +8099,9 @@ export const App = () => {
         {id:'add',label:'추가',commands:[
           {id:'notation',label:'표기 팔레트 열기',disabled:concertReadOnly,onSelect:()=>openToolbarWorkspace('palette','.studio-notation-palette input[type="search"]')},
           {id:'signatures',label:'음자리표·조표·박자표 팔레트',group:'notation',disabled:concertReadOnly,onSelect:()=>openPaletteFamily('음자리표·조표·박자표')},
-          {id:'duplet-input',label:'2연음 입력(2:3)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>{if(startFixedTupletInput(dupletPreset)){focusScore();return}setFileStatus({tone:'error',message:'2연음을 입력할 빈 위치 또는 쉼표를 선택하세요.'})}},
-          {id:'quintuplet-input',label:'다섯잇단음표 입력(5:4)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>{if(startFixedTupletInput(quintupletPreset)){focusScore();return}setFileStatus({tone:'error',message:'다섯잇단음표를 입력할 빈 위치 또는 쉼표를 선택하세요.'})}},
-          {id:'septuplet-input',label:'7연음 입력(7:4)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>{if(startFixedTupletInput(septupletPreset)){focusScore();return}setFileStatus({tone:'error',message:'7연음을 입력할 빈 위치 또는 쉼표를 선택하세요.'})}},
+          {id:'duplet-input',label:'2연음 입력(2:3)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>startFixedTupletFromMenu(dupletPreset,'2연음을 입력할 빈 위치 또는 쉼표를 선택하세요.')},
+          {id:'quintuplet-input',label:'다섯잇단음표 입력(5:4)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>startFixedTupletFromMenu(quintupletPreset,'다섯잇단음표를 입력할 빈 위치 또는 쉼표를 선택하세요.')},
+          {id:'septuplet-input',label:'7연음 입력(7:4)',group:'notation',disabled:concertReadOnly||Boolean(noteInputState?.tupletInput)||(!noteInputState&&(Boolean(activeSpanReference)||eventLocation?.event.type!=='rest')),onSelect:()=>startFixedTupletFromMenu(septupletPreset,'7연음을 입력할 빈 위치 또는 쉼표를 선택하세요.')},
           {id:'dynamics',label:'셈여림 팔레트',group:'notation',disabled:concertReadOnly,onSelect:()=>openPaletteFamily('셈여림')},
           {id:'ranges',label:'범위 기호 팔레트',group:'notation',disabled:concertReadOnly,onSelect:()=>openPaletteFamily('범위 기호')},
           {id:'text',label:'텍스트 표기 팔레트',group:'notation',disabled:concertReadOnly,onSelect:()=>openPaletteFamily('텍스트')},
@@ -7474,6 +8132,19 @@ export const App = () => {
   applicationMenusRef.current = applicationMenus
   const currentRecentMusicXmlRead = readingRecentMusicXml?.generation === documentGeneration.current &&
     readingRecentMusicXml.intent === documentOpenIntent.current ? readingRecentMusicXml : undefined
+  const recentFileTitle = ({ fileName, filePath }: Pick<RecentMusicXmlFile, 'fileName' | 'filePath'>) => {
+    const nameKey = fileName.normalize('NFC')
+    const sameName = recentMusicXmlFiles.filter(file => file.filePath !== filePath && file.fileName.normalize('NFC') === nameKey)
+    if (!sameName.length) return fileName
+    const folder = filePath.endsWith(fileName) ? filePath.slice(0, -fileName.length) : filePath
+    let commonLength = 0
+    while (commonLength < folder.length && sameName.every(file => file.filePath[commonLength] === folder[commonLength])) {
+      commonLength += 1
+    }
+    const commonPrefix = folder.slice(0, commonLength)
+    const folderStart = Math.max(commonPrefix.lastIndexOf('/'), commonPrefix.lastIndexOf('\\')) + 1
+    return `${fileName} · ${folder.slice(folderStart) || folder || filePath}`
+  }
 
   return (
     <DocumentDraftContext.Provider value={documentDrafts}>
@@ -7551,13 +8222,13 @@ export const App = () => {
                 {missingRecentFilePath ? <Button kind="quiet" onClick={removeMissingRecentMusicXml}>목록에서 지우기</Button> : null}
               </header>
               {currentRecentMusicXmlRead && !recentMusicXmlFiles.some(file => file.filePath === currentRecentMusicXmlRead.filePath)
-                ? <Text as="p" variant="description" role="status" aria-label={`${currentRecentMusicXmlRead.fileName} 읽기 상태`}>
-                    {currentRecentMusicXmlRead.fileName} · 불러오는 중
+                ? <Text as="p" variant="description" role="status" aria-label={`${recentFileTitle(currentRecentMusicXmlRead)} 읽기 상태`}>
+                  {recentFileTitle(currentRecentMusicXmlRead)} · 불러오는 중
                   </Text> : null}
               {recentMusicXmlFiles.length > 0 ? <div className="recent-files__list">
-                {recentMusicXmlFiles.map(file => <Item key={file.filePath} flat title={file.fileName} subtitle={formatRecoveryTime(file.openedAt)}
+                {recentMusicXmlFiles.map(file => <Item key={file.filePath} flat title={recentFileTitle(file)} subtitle={formatRecoveryTime(file.openedAt)}
                   trailing={currentRecentMusicXmlRead?.filePath === file.filePath
-                    ? <Text variant="description" role="status" aria-label={`${file.fileName} 읽기 상태`}>불러오는 중</Text>
+                    ? <Text variant="description" role="status" aria-label={`${recentFileTitle(file)} 읽기 상태`}>불러오는 중</Text>
                     : file.filePath === missingRecentFilePath ? <Text variant="description">파일을 찾을 수 없음</Text> : undefined}
                   onOpen={() => { void openRecentMusicXml(file) }} />)}
               </div> : <Text as="p" variant="description">아직 최근 파일이 없습니다.</Text>}
@@ -7615,19 +8286,20 @@ export const App = () => {
           <Button kind="quiet" onClick={() => { toggleConcertPitch(); focusScore() }}>기보음 보기로 돌아가기</Button>
         </div>
       </section> : <StudioNoteToolbar theme={studioTheme} inputActive={Boolean(noteInputState)}
-        onNavigationKeyDown={event => {
-          if (!event.defaultPrevented && isWorkspaceNavigation(event, true)) {
-            event.preventDefault(); event.stopPropagation(); focusScore()
-          }
-        }}
+        onNavigationKeyDown={returnToScoreOnF6}
         rhythmDisabled={Boolean(activeSpanReference) && !noteInputState}
+        durationLockReason={compoundInputRest
+          ? '이 위치에서는 기존 잇단음표 쉼표의 음가와 점을 사용합니다.'
+          : noteInputState?.tupletInput?.nested
+            ? `안쪽 셋잇단 입력 중에는 ${durationLabels[activeDurationValue]} 세 칸으로 고정됩니다.`
+            : undefined}
         context={noteInputState ? '다음 입력' : activeSpanReference ? '선택한 범위 표기 · 음표 입력으로 전환해 사용하세요' : selection.type === 'range' ? '선택한 범위' : eventLocation ? '선택한 표기' : '입력 준비'}
         duration={activeDurationValue} options={durations.map(value => ({ value, label: durationShortcuts[value] ? `${durationLabels[value]}, 단축키 ${durationShortcuts[value]}` : durationLabels[value] }))}
-        dots={activeDots} canAddDot={canAddDot} canRemoveDot={canRemoveDot} dotsDisabled={isTupletInput}
+        dots={activeDots} canAddDot={canAddDot} canRemoveDot={canRemoveDot} dotsDisabled={isTupletInput || Boolean(compoundInputRest)}
         tieSelected={tieSelected} tieEnabled={Boolean(tieCommand)} tupletActive={isTupletInput} tupletNumber={toolbarTupletNumber}
         tupletLabel={isTupletInput ? `${tupletInputLabel(noteInputState?.tupletInput)} 입력 취소, 단축키 ${tripletPreset.shortcut} 또는 Esc` : selectedTupletForAction ? `${tupletInputLabel(selectedTupletForAction)} 해제, 단축키 ${tripletPreset.shortcut}` : `셋잇단음표 적용 또는 입력 준비, 단축키 ${tripletPreset.shortcut}`}
         restEnabled={Boolean(noteInputState) || (!activeSpanReference && ((selection.type === 'event' && eventLocation?.event.type === 'note') || Boolean(rangeRestResult?.command)))}
-        restHint={!noteInputState && selection.type === 'range' ? (rangeRestResult?.blockedByOctaveEndpoint ? octaveRestConflictMessage() : rangeRestResult?.command ? '선택한 범위의 음표를 같은 음가의 쉼표로 변환 · 0' : '같은 마디의 타이·잇단음표 없는 음표 범위를 선택하세요.') : undefined}
+        restHint={!noteInputState && selection.type === 'range' ? rangeRestHint : undefined}
         onRest={noteInputState ? enterRest : convertSelectionToRest}
         onInput={() => { setSpanSelection(undefined); setToolbarCategory('note'); toggleNoteInputMode() }}
         graceEnabled={!noteInputState && !activeSpanReference && selection.type === 'event' && eventLocation?.event.type === 'note'}
@@ -7712,6 +8384,10 @@ export const App = () => {
           octave={selectedRangeOctave?.type}
           canHairpin={canApplyRangeHairpin} canSlur={canApplySlur} canOctave={canApplyNoteSpan}
           onHairpin={toggleHairpin} onSlur={toggleSlur} onOctave={toggleOctaveShift}
+          tremolo={selectedRangeTremolo && { active: selectedRangeTremolo.active, onToggle: () => {
+            if (executeCommand(selectedRangeTremolo.command)) setFileStatus({ tone: 'neutral',
+              message: selectedRangeTremolo.active ? '교대 트레몰로를 해제했습니다.' : '교대 트레몰로 두 획을 추가했습니다.' })
+          } }}
         />
         <StudioMeasureNotation enabled={canEditMeasureNotation} clefEnabled={canChangeMeasureClef}
           owner={JSON.stringify([documentGeneration.current,activeStructurePart?.id,activeStructureStaff?.id,activeMeasureId])}
@@ -7865,12 +8541,13 @@ export const App = () => {
       </section>
 
       {toolbarCategory === 'export' && !concertReadOnly ? <StudioPageSetup key={`${documentGeneration.current}:${scoreViewMode==='part'?`part:${livePartViewPartId}`:'score'}`} theme={studioTheme}
+        onNavigationKeyDown={returnToScoreOnF6}
         value={pageSetup} preset={resolvePageSetupPresetId(pageSetup)}
         presets={[{value:'custom',label:'사용자 설정'},...pageSetupPresets.map(preset=>({value:preset.id,label:preset.label}))]}
         sizes={pageSizeOptions} orientations={pageOrientationOptions}
         onPreset={applyPageSetupPreset} onChange={updatePageSetup}
         onProfiles={()=>{
-          if(!allowDocumentSave())return
+          if(!allowConfirmedDocumentInput())return
           workspaceFocusRequest.current+=1;workspaceViewportIntent.current+=1
           setPrintProfilesOwner({generation:documentGeneration.current,viewKey:spanViewKey})
         }}
@@ -7880,11 +8557,17 @@ export const App = () => {
         onReset={()=>{if(livePartViewPartId)executeCommand({type:'part-layout.replace',partId:livePartViewPartId,pageSetupChange:{}})}}/>:null}
 
       <section className="workspace" aria-label="악보 편집기" onKeyDown={event=>{
-        const input=event.target
+        const target=event.target
+        if (event.defaultPrevented || !(target instanceof Element)) return
+        if (target.closest('.studio-warning-report')) {
+          returnToScoreOnF6(event)
+          return
+        }
         // Mixer ranges and checkboxes have no text draft. Use the existing
         // workspace key and score destination without relaxing text editors.
-        if(event.defaultPrevented||!(input instanceof HTMLInputElement)||input.disabled||
-          !input.closest('.studio-part-mixer')||!['range','checkbox'].includes(input.type)||!isWorkspaceNavigationKey(event))return
+        if (!(target instanceof HTMLInputElement) || target.disabled ||
+          !target.closest('.studio-part-mixer') || !['range','checkbox'].includes(target.type) ||
+          !isWorkspaceNavigationKey(event)) return
         event.preventDefault();event.stopPropagation();focusScore()
       }} onFocusCapture={event=>{
         const target=event.target
@@ -7912,16 +8595,17 @@ export const App = () => {
           editActions={[
             {id:'undo',hint:`실행 취소 · ${shortcutLabel('undo')}`,keyShortcuts:shortcutAria('undo'),label:'실행 취소',icon:<RotateCcw aria-hidden="true" size={18} strokeWidth={1.75}/>,action:undo,disabled:concertReadOnly||undoStack.length===0},
             {id:'redo',hint:`다시 실행 · ${shortcutLabel('redo')}`,keyShortcuts:shortcutAria('redo'),label:'다시 실행',icon:<RotateCw aria-hidden="true" size={18} strokeWidth={1.75}/>,action:redo,disabled:concertReadOnly||redoStack.length===0},
-            {id:'cut',keyShortcuts:shortcutAria('cut'),label:'선택 음표·쉼표 잘라내기',hint:`잘라내기 · ${shortcutLabel('cut')} · 복사와 삭제가 모두 가능한 같은 마디·성부의 단순 범위`,icon:<Scissors aria-hidden="true" size={18} strokeWidth={1.75}/>,action:cutSelection,disabled:concertReadOnly||!cutClipboard},
-            {id:'copy',hint:`${copySelectionLabel} · ${shortcutLabel('copy')}`,keyShortcuts:shortcutAria('copy'),label:copySelectionLabel,icon:<Copy aria-hidden="true" size={18} strokeWidth={1.75}/>,action:copySelection,disabled:!canCopySelection},
-            {id:'paste',hint:`${pasteSelectionLabel} · ${shortcutLabel('paste')}`,keyShortcuts:shortcutAria('paste'),label:pasteSelectionLabel,icon:<ClipboardPaste aria-hidden="true" size={18} strokeWidth={1.75}/>,action:pasteSelection,disabled:concertReadOnly||!canPasteSelection},
-            {id:'clear',label:clearSelectionLabel,icon:<Eraser aria-hidden="true" size={18} strokeWidth={1.75}/>,action:clearSelection,disabled:concertReadOnly||!canClearSelection}
+            {id:'cut',keyShortcuts:shortcutAria('cut'),label:'선택 음표·쉼표 잘라내기',hint:`잘라내기 · ${shortcutLabel('cut')} · 같은 보표·성부에서 이어진 범위`,icon:<Scissors aria-hidden="true" size={18} strokeWidth={1.75}/>,action:cutSelection,disabled:concertReadOnly||!cutClipboard,disabledReason:cutSelectionReason},
+            {id:'copy',hint:`${copySelectionLabel} · ${shortcutLabel('copy')}`,keyShortcuts:shortcutAria('copy'),label:copySelectionLabel,text:specificCopyLabel ?? '복사',icon:<Copy aria-hidden="true" size={18} strokeWidth={1.75}/>,action:copySelection,disabled:!canCopySelection,disabledReason:copySelectionReason},
+            {id:'paste',hint:`${pasteSelectionLabel} · ${shortcutLabel('paste')}`,keyShortcuts:shortcutAria('paste'),label:pasteSelectionLabel,text:pasteButtonText,icon:<ClipboardPaste aria-hidden="true" size={18} strokeWidth={1.75}/>,action:pasteSelection,disabled:concertReadOnly||!canPasteSelection,disabledReason:pasteSelectionReason},
+            {id:'clear',label:clearSelectionLabel,icon:<Eraser aria-hidden="true" size={18} strokeWidth={1.75}/>,action:clearSelection,disabled:concertReadOnly||!canClearSelection,disabledReason:clearSelectionReason}
           ]}
           filters={[
             {label:'선택 필터',value:selectionEventTypeFilter,options:selectionFilterOptions.map(([value,label])=>({value,label})),onChange:value=>setSelectionEventTypeFilter(value as SelectionEventTypeFilter)},
             {label:'표기 필터',help:selectionObjectTypeFilter==='none'?undefined:selectionObjectTypeFilter==='system-texts'||selectionObjectTypeFilter==='rehearsal-marks'?`마디의 ${describeSelectionObjectFilter(selectionObjectTypeFilter)}만 복사·삭제합니다. 붙여넣기는 총보 첫 보표의 마디만 지원합니다.`:'마디를 선택하면 해당 표기만 복사·삭제합니다.',value:selectionObjectTypeFilter,options:selectionObjectFilterOptions.map(([value,label])=>({value,label})),onChange:value=>setSelectionObjectTypeFilter(value as SelectionObjectTypeFilter)}
           ]}/>:null}
         {toolbarCategory === 'export' ? <StudioExportTools theme={studioTheme}
+          onNavigationKeyDown={returnToScoreOnF6}
           copySourceHint={isTupletInput ? pendingTupletCopyHint : undefined}
           pageCount={pdfTargetPages} pageCountInvalid={pdfTargetPagesInvalid}
           onPageCountChange={setPdfTargetPages}
@@ -7929,6 +8613,7 @@ export const App = () => {
           onPdf={savePdf}
           onPdfWithGroupedRests={scoreViewMode === 'part' && livePartViewPart ? () => void savePdf(true) : undefined}
           onMidi={saveMidi} onXml={()=>void exportMusicXml()} onExpandedXml={()=>void exportMusicXml('expanded')} xmlBusy={exportingMusicXml}
+          onTimingXml={showTimingCopy ? () => void exportMusicXml('timing') : undefined}
           png={{busy:pngBusy,disabled:!window.inC?.png?.save || !measuredLyrics.ready || !measuredHarmonies.ready || Boolean(noteInputState?.tupletInput),scope:pngScope,page:pngPage,dpi:pngDpi,
             message:pngBusy?`PNG ${pngJob?.done ?? 0}/${pngJob?.total || '…'} 페이지 준비 중`:currentPngNotice?.message,details:pngDetailsInTools ? renderOperationDetails(pngDetailsInTools) : undefined,
             hint:(scoreViewMode==='part'?'현재 파트보의 페이지를 PNG로 저장':'현재 총보의 페이지를 PNG로 저장')+(isTupletInput?` ${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 PNG를 출력해 주세요.`:''),onScope:setPngScope,onPage:setPngPage,onDpi:setPngDpi,onSave:()=>void savePng()}}
@@ -8097,7 +8782,7 @@ export const App = () => {
                 sourceVoice={eventLocation?.address.voiceId ?? ''} plans={voiceMovePlans} onMove={moveSelectedNoteToVoice} /> : null}
               {selectedNote ? <StudioChordProperties theme={studioTheme} pitches={selectedChordPitches.map(pitchToLabel)} pitchEnabled={canEditPitch} onMove={movePitch} onRespell={respellEnharmonically} onAdd={addChordTone} onRemove={removeChordTone}/> : null}
               {selectedNote ? <StudioNoteDecorations key={`note-decorations:${documentGeneration.current}`} theme={studioTheme} note={selectedNote}
-                onTremolo={toggleTremoloMarks} onOrnament={toggleOrnament} onGrace={toggleGraceNote} /> : null}
+                pairedTremoloMarks={selectedTremoloPair?.marks} onTremolo={toggleTremoloMarks} onOrnament={toggleOrnament} onGrace={toggleGraceNote} /> : null}
             </> : null}
             </StudioSelectedProperties> : null}
             </>}
@@ -8330,6 +9015,8 @@ export const App = () => {
             lyricWidths={automaticLyricSpacingSupported?measuredLyrics.widths:undefined}
             harmonyWidths={concertReadOnly ? concertHarmonySpacing : harmonySpacingWidths}
             minimumMeasureWidths={concertReadOnly ? concertMinimumWidths : lyricMinimumWidths}
+            selectedEventMark={concertReadOnly ? undefined : activeEventMark}
+            onSelectEventMark={concertReadOnly || mode !== 'select' || noteInputState || pendingSlurAnchorEventId ? undefined : selectEventMark}
             selectedSpan={activeSpanReference}
             spanMovementDescriptionId={activeSpanReference ? 'studio-span-direct-guidance' : undefined}
             selectedRehearsalMarkId={activeMeasureTextRequest?.family==='rehearsalMarks'?activeMeasureTextRequest.id:undefined}
@@ -8353,7 +9040,8 @@ export const App = () => {
                     syllabic: selectedLyric?.syllabic ?? 'single',
                     extend: selectedLyric?.extend,
                     onCommit: updateLyric,
-                    onMoveVerse: moveActiveLyricVerse
+                    onMoveVerse: moveActiveLyricVerse,
+                    onSaveBlocked: () => setFileStatus({ tone: 'neutral', message: `가사 입력을 확인해 주세요. ${draftSaveGuidance}` })
                   }
                 : undefined
             }
@@ -8369,8 +9057,9 @@ export const App = () => {
             score={displayScore}
             interactionOwner={notationInteractionOwner}
             shouldRestoreFocusViewport={shouldRestoreFocusViewport}
+            beforeNotationLayout={playback.reservePracticeAudioForLayout}
             playbackEventId={visiblePlaybackEvent?.eventId}
-            playbackRunning={playback.status === 'playing'}
+            playbackRunning={playback.status === 'playing' || playback.preparingLoopNotation}
             playbackEventAddress={visiblePlaybackAddress}
             printLayout={false}
             selectedEventAddress={
@@ -8391,13 +9080,7 @@ export const App = () => {
         <StudioPartMixer theme={studioTheme} open={mixerOpen} parts={score.parts.map(part=>{const settings=resolvePartMixerSettings(partMixer[part.id]);return{id:part.id,name:part.name,muted:settings.muted,solo:settings.solo,volume:Math.round(settings.volume*100),active:playback.isPartPlaying(part.id)}})}
           onMute={togglePartMute} onSolo={togglePartSolo} onVolume={(partId,value)=>changePartVolume(partId,String(value))} />
       </section>
-        <StudioStatusBar theme={studioTheme} onNavigationKeyDown={event => {
-          if (!event.defaultPrevented && isWorkspaceNavigation(event, true)) {
-            event.preventDefault()
-            event.stopPropagation()
-            focusScore()
-          }
-        }}
+        <StudioStatusBar theme={studioTheme} onNavigationKeyDown={returnToScoreOnF6}
           input={noteInputState ? (noteInputState.tupletInput ? `${tupletInputLabel(noteInputState.tupletInput)} 입력` : '입력 중') : undefined}
           duration={durationLabels[durationValue]}
           view={scoreViewMode === 'part' && livePartViewPartLabel ? `파트보: ${livePartViewPartLabel}` : '총보'}
@@ -9380,6 +10063,34 @@ function getOwnPartPageSetup(preferences: PartPageSetupPreferences, partId: stri
   return Object.hasOwn(preferences, partId) ? preferences[partId] : undefined
 }
 
+function createRecoveryWriteInput(
+  score: Score,
+  previous: NativeProject | undefined,
+  preferences: PartPageSetupPreferences,
+  mode: ScoreViewMode,
+  partId: string | undefined,
+  musicXmlOrigin?: MusicXmlOrigin
+) {
+  const activePart = mode === 'part' && score.parts.some(part => part.id === partId) ? partId : undefined
+  const snapshot = { score, title: score.title, ...(musicXmlOrigin ? { musicXmlOrigin } : {}) }
+  const hasPartPageSetup = score.parts.some(part => getOwnPartPageSetup(preferences, part.id) !== undefined)
+  // Imported scores need a portable project when a part view or page setup must survive recovery.
+  if (!previous && !activePart && !hasPartPageSetup) return snapshot
+  // Native JSON preserves every staff text. Their total UTF-16 length is a
+  // lower bound on encoded bytes, so a larger total already requires fallback.
+  if (!previous && (score.staffTexts?.reduce((length, mark) => length + mark.text.length, 0) ?? 0) > MAX_PROJECT_BYTES) {
+    return snapshot
+  }
+  try {
+    const project = createNativeSnapshot(score, previous, preferences, activePart ? 'part' : 'score', activePart)
+    return previous ? { ...snapshot, project } : { ...snapshot, project, allowScoreOnlyFallback: true }
+  } catch (error) {
+    if (previous) throw error
+    // An imported score that cannot be represented as a Native project can still be recovered.
+    return snapshot
+  }
+}
+
 function createNativeSnapshot(score: Score, previous: NativeProject | undefined, preferences: PartPageSetupPreferences, mode: ScoreViewMode, partId: string | undefined): NativeProject {
   const project = previous ? { ...previous, version: nativeProjectVersion(score), score } : createNativeProject(score)
   project.partLayouts = score.parts.flatMap(part => {
@@ -9643,6 +10354,88 @@ function describeStaffTarget(
 
 function describeSelectionFilter(filter: SelectionEventTypeFilter): string {
   return selectionFilterOptions.find(([value]) => value === filter)?.[1] ?? '전체'
+}
+
+const markingFilterNeedsMeasure = '표기 필터는 마디를 선택한 뒤 사용할 수 있습니다.'
+const markingFilterNoMatch = '선택한 마디에 필터와 일치하는 표기가 없습니다.'
+
+function describeMarkingPasteLabel(
+  clipboard: MeasureMarkingClipboard,
+  destination?: EditorSelection['type']
+): string {
+  const label = describeSelectionObjectFilter(clipboard.type)
+  if (clipboard.pasteMode === 'replace-measure') return '마디 셈여림 교체 · 복사한 셈여림 1개'
+  if (clipboard.pasteMode !== 'append-single') return `마디 ${label} 교체 · 복사한 표기 붙여넣기`
+  const addLabel = `복사한 ${label} 1개 추가`
+  if (!destination) return addLabel
+  const timed = clipboard.type === 'harmonies' || clipboard.type === 'expression-texts'
+  const scope = timed ? destination === 'measure' ? '마디 시작' : '음표·쉼표 위치' : '선택 마디'
+  return `${addLabel} · ${scope}`
+}
+
+function describeRangePasteBlock(result: ReturnType<typeof buildFilteredRangePasteResult> | undefined, partial: boolean): string | undefined {
+  if (result?.pasteBlockedBy === 'crossbar-selection') return crossbarPasteSelectionMessage
+  if (result?.requiredMeasureCount !== undefined)
+    return `같은 보표·성부에서 복사한 ${result.requiredMeasureCount}마디와 마디별 길이가 같은 범위를 선택해 주세요.`
+  if (result?.pasteBlockedBy === 'measure-run-target')
+    return '복사한 마디 수만큼 같은 성부가 이어지는 첫 마디를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'rest-length')
+    return '온마디 쉼표와 길이가 같은 마디 또는 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'partial-rest-duration')
+    return '온마디 쉼표의 길이와 표기를 이 범위에서 유지할 수 없습니다. 길이가 같은 온마디를 대상에 포함해 주세요.'
+  if (result?.pasteBlockedBy === 'tuplet-boundary')
+    return '대상 잇단음표를 교체하려면 바깥 묶음까지 전체를 선택해 주세요.'
+  if (result?.blockedByOctaveEndpoint)
+    return '기존 옥타브 표시를 유지하려면 양끝을 포함하고, 새 음표의 시작 위치와 마지막 음의 끝 박을 맞춰 주세요.'
+  if (result?.blockedBySpanAnchor)
+    return '구간 기호의 연결 위치를 보호하기 위해 붙여넣을 수 없습니다. 연결된 끝점이 없는 대상 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'destination-tie')
+    return '기존 타이의 모든 음에 같은 위치·길이·음높이의 음표가 대응해야 합니다. 타이의 연결 방식도 확인해 주세요.'
+  if (result?.pasteBlockedBy === 'tremolo-tie')
+    return '교대 트레몰로를 기존 타이와 같은 음에 붙여넣을 수 없습니다. 타이가 없는 대상 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'pasted-tie')
+    return '대상에서 타이로 이어진 음의 음높이가 달라집니다. 대상 마디의 이조와 옥타브 표시를 확인해 주세요.'
+  if (result?.pasteBlockedBy === 'octave-staff-tie')
+    return '복사한 옥타브선 때문에 기존 타이 양쪽의 재생 음높이가 달라집니다. 다른 대상 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'octave-staff-pitch')
+    return '잘라낸 옥타브선을 붙이면 선택 밖 음의 재생 음높이가 달라집니다. 같은 보표의 다른 성부를 확인하거나 다른 대상 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'cut-octave-pitch')
+    return '원래 위치와 대상의 옥타브 적용이 달라 잘라낸 음의 재생 음높이가 바뀝니다. 다른 대상 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'cut-transposition')
+    return '원래 위치와 대상의 악기 이조가 달라 잘라낸 음의 재생 음높이가 바뀝니다. 이조량이 같은 범위를 선택해 주세요.'
+  if (result?.pasteBlockedBy === 'filtered-measure-range')
+    return '선택 필터가 대상 마디의 일부 음표·쉼표를 제외합니다. 선택 필터를 ‘전체’로 바꿔 다시 붙여넣어 주세요.'
+  if (result?.pasteBlockedBy === 'filtered-measure-start')
+    return '첫 마디나 첫 음표·쉼표를 시작점으로 쓰려면 선택 필터를 ‘전체’로 바꿔 주세요.'
+  if (result?.mismatchedMeasureIndex !== undefined) {
+    const bar = result.mismatchedMeasureIndex + 1
+    return partial || result.mismatchedMeasureIsPartial
+      ? `대상 범위의 ${bar}번째 마디에서 선택한 길이가 복사한 길이와 다릅니다. 마디별로 같은 길이를 선택해 주세요.`
+      : `대상 범위의 ${bar}번째 마디 길이가 복사한 마디와 다릅니다. 마디별 길이가 같은 범위를 선택해 주세요.`
+  }
+}
+
+function describeMarkingPasteBlock(
+  clipboard: MeasureMarkingClipboard,
+  block: NonNullable<ReturnType<typeof getMeasureMarkingPasteBlock>> | 'needs-target'
+): string {
+  const label = describeSelectionObjectFilter(clipboard.type)
+  switch (block) {
+    case 'needs-target':
+      if (clipboard.pasteMode === 'replace-measure')
+        return '셈여림을 설정할 마디 또는 음표·쉼표 하나를 선택해 주세요. 선택한 보표의 마디 전체에 적용합니다.'
+      if (clipboard.pasteMode === 'append-single')
+        return `복사한 ${label} 표기를 붙여넣을 마디 또는 음표·쉼표 하나를 선택해 주세요.`
+      return `복사한 ${label} 표기를 붙여넣을 마디를 선택해 주세요.`
+    case 'first-staff-only':
+      return `선택한 마디에 ${label}를 붙여넣을 수 없습니다. 현재는 총보 첫 보표의 마디만 지원합니다.`
+    case 'positions-outside-measure':
+      return `복사한 ${label} 위치가 선택한 마디의 길이를 벗어납니다. 표기 위치가 들어갈 마디를 선택해 주세요.`
+    case 'unavailable-measure':
+      return '붙여넣을 마디를 확인할 수 없습니다. 악보에서 마디를 다시 선택해 주세요.'
+    case 'invalid-clipboard':
+      return '복사한 표기를 사용할 수 없습니다. 원본 표기를 다시 복사해 주세요.'
+  }
 }
 
 function describeSelectionObjectFilter(
@@ -9940,15 +10733,54 @@ function describeDurationEditSuccess(
     return `음가를 ${label}로 바꿨습니다.`
   }
 
-  const currentEndTick =
-    location.event.position.tick +
-    voiceEventDurationTicks(location.event, location.measure)
-  const nextEndTick = location.event.position.tick + durationToTicks(duration)
+  const currentTicks = location.event.duration.tuplet
+    ? durationToTicks({ ...location.event.duration, tuplet: undefined })
+    : voiceEventDurationTicks(location.event, location.measure)
   const subject = location.event.type === 'rest' ? '쉼표 음가' : '음가'
 
-  return nextEndTick > currentEndTick
+  return durationToTicks(duration) > currentTicks
     ? `${subject}를 ${label}로 바꾸고 뒤의 쉼표를 사용했습니다.`
     : `${subject}를 ${label}로 바꿨습니다.`
+}
+
+const compoundTupletRestConflict = '연결된 표기를 유지하며 이 음표를 쉼표로 바꿀 수 없습니다.'
+const linkedRangeRestConflict = '선택 범위의 연결 표기나 쉼표 기호를 먼저 확인해 주세요.'
+const cutRangeSelectionMessage = '같은 보표·성부에서 이어진 음표와 쉼표를 선택해 주세요.'
+const crossbarPasteSelectionMessage = '같은 보표·성부에서 바꿀 음표와 쉼표를 범위로 선택해 주세요. 마디마다 복사한 길이와 같아야 합니다.'
+
+function describeEventDeleteFailure(
+  score: Score,
+  event: NonNullable<ReturnType<typeof locateEvent>>['event'],
+  selectionType: 'event' | 'range',
+  filter: SelectionEventTypeFilter,
+  compoundTupletNote: boolean,
+  { deleteBlockedBy, blockedByOctaveEndpoint, blockedBySpanAnchor, blockedByLinkedNote }: ReturnType<typeof buildFilteredDeleteResult>
+): string {
+  const allEvents = filter === 'notes-and-rests'
+  const contiguousRangeMessage = '같은 마디의 연속 범위만 안정적으로 지울 수 있습니다.'
+  const reasons = {
+    'filter-mismatch': selectionType === 'range'
+      ? '현재 선택 범위에 필터와 일치하는 이벤트가 없습니다.'
+      : '선택 필터와 일치하는 이벤트를 선택해 주세요.',
+    'tuplet-rest': '잇단음표 그룹을 유지하기 위해 선택한 쉼표를 지울 수 없습니다.',
+    'noncontiguous-range': allEvents ? contiguousRangeMessage
+      : '필터로 남은 쉼표가 서로 떨어져 있습니다. 이어진 쉼표를 선택해 주세요.',
+    'unchanged-rest': '선택한 쉼표를 같은 음가로 유지했습니다.'
+  }
+
+  if (deleteBlockedBy) return reasons[deleteBlockedBy]
+  if (blockedByLinkedNote) return linkedRangeRestConflict
+  if (blockedByOctaveEndpoint) return octaveRestConflictMessage()
+  if (blockedBySpanAnchor)
+    return '연결된 기호의 위치를 보존하며 지울 수 없습니다. 0 키로 쉼표로 바꾸거나 연결된 기호를 먼저 확인해 주세요.'
+  if (compoundTupletNote && filter !== 'rests') return compoundTupletRestConflict
+  if (selectionType === 'range')
+    return allEvents ? contiguousRangeMessage : '필터에 일치하는 이벤트를 이 범위에서 지울 수 없습니다.'
+  if (event.duration.tuplet) return '잇단음표 구성음은 아직 따로 지울 수 없습니다.'
+  const octaveConflict = event.type === 'note' && filter !== 'rests' ? describeOctaveRestConflict(score, event.id) : undefined
+  return octaveConflict ?? (allEvents
+    ? '선택한 음표 또는 쉼표를 이 위치에서는 지울 수 없습니다.'
+    : '필터에 일치하는 이벤트를 이 위치에서 지울 수 없습니다.')
 }
 
 function describeOctaveRestConflict(score: Score, eventId: string): string | undefined {
@@ -9985,6 +10817,12 @@ function describeDurationEditFailure(
       )
   )
 
+  if (isNestedOrCompoundTupletMember(location)) {
+    if (voice?.tremoloPairs?.some(pair => pair.startEventId === location.event.id || pair.endEventId === location.event.id)) {
+      return '교대 트레몰로의 두 음가는 함께 유지해야 합니다. 연결된 두 음표를 확인해 주세요.'
+    }
+    return '잇단음표의 길이를 유지하며 음가를 바꿀 수 없습니다. 같은 그룹에 이어지는 쉼표와 연결된 표기를 확인해 주세요.'
+  }
   if (isTupletMember) {
     return '잇단음표 구성음의 음가는 아직 따로 바꿀 수 없습니다.'
   }
@@ -10245,6 +11083,8 @@ function assertMusicXmlSaveSafe(score: Score, contents: string, report: MusicXml
     const differences = Object.keys(original).filter(
       key => JSON.stringify(original[key]) !== JSON.stringify(reopened[key])
     )
+    if (differences.length === 1 && differences[0] === 'hairpins' &&
+        preservesReorderedHairpins(score, roundTripScore)) return
     const diagnostic = `MusicXML 저장 검증에 실패했습니다. 저장하면 악보 내용이 달라질 수 있어 파일을 쓰지 않았습니다. (${differences.map(key=>key==='tempoEvents'?'위치별 빠르기(tempoEvents)':key==='navigation'?'재생 이동 지시(navigation)':key).join(', ')})`
     if (differences.includes('parts')) {
       const conflict = createMusicXmlRepeatConflictError(score, diagnostic)
@@ -10299,7 +11139,7 @@ function createSaveSignature(score: Score, explicitHairpinEnds: readonly boolean
     title: score.title,
     composer: score.composer ?? '',
     tempo: normalizeTempoForSaveSignature(score.tempo),
-    tempoEvents: orderMeasureMarkingSignatures((score.tempoEvents ?? []).map(event=>({
+    tempoEvents: orderMeasureMarkingSignatures(tempoEventsForMusicXml(score).map(event=>({
       measure:measureReferences.get(event.measureId),
       tick:event.tick,
       ...normalizeTempoForSaveSignature(event)
@@ -10362,34 +11202,63 @@ function createSaveSignature(score: Score, explicitHairpinEnds: readonly boolean
       measure: measureReferences.get(dynamic.measureId),
       value: dynamic.value
     }))),
-    hairpins: (score.hairpins ?? []).map((hairpin, index) => {
-      const start = locateEvent(score, hairpin.startEventId)
-      const end = hairpin.endEventId === undefined ? undefined : locateEvent(score, hairpin.endEventId)
-      if (hairpin.endTime) return {
-        type: hairpin.type,
-        start: eventReferences.get(hairpin.startEventId),
-        endTime: {
-          measure: measureReferences.get(hairpin.endTime.measureId),
-          voice: hairpin.endTime.voiceId,
-          tick: hairpin.endTime.tick
-        }
-      }
-      return {
-        type: hairpin.type,
-        start: eventReferences.get(hairpin.startEventId),
-        end: hairpin.endEventId === undefined ? undefined : eventReferences.get(hairpin.endEventId),
-        endAnchor: explicitHairpinEnds[index] ? hairpin.endAnchor : undefined,
-        endTick: start && end ? hairpinEndTick(hairpin.endAnchor,
-          { ...start, voiceId: start.address.voiceId }, { ...end, voiceId: end.address.voiceId }) : undefined
-      }
-    }),
+    hairpins: createHairpinSaveSignatures(score, eventReferences, measureReferences, explicitHairpinEnds),
     slurs: createSlurSaveSignature(score, eventReferences),
-    octaveShifts: (score.octaveShifts ?? []).map((octaveShift) => ({
-      type: octaveShift.type,
-      start: eventReferences.get(octaveShift.startEventId),
-      end: eventReferences.get(octaveShift.endEventId)
-    }))
+    // Import collects octave shifts when their markers close. Compare their
+    // musical endpoints and type, keeping every entry in the signature.
+    octaveShifts: (score.octaveShifts ?? [])
+      .map(octaveShift => ({
+        type: octaveShift.type,
+        start: eventReferences.get(octaveShift.startEventId),
+        end: eventReferences.get(octaveShift.endEventId)
+      }))
+      .sort((first, second) => compareEventReference(first.start, second.start) ||
+        compareEventReference(first.end, second.end) || first.type.localeCompare(second.type))
   })
+}
+
+function createHairpinSaveSignatures(
+  score: Score, eventReferences: ReadonlyMap<string, string>, measureReferences: ReadonlyMap<string, string>,
+  explicitHairpinEnds?: readonly boolean[]
+) {
+  return (score.hairpins ?? []).map((hairpin, index) => {
+    const start = eventReferences.get(hairpin.startEventId)
+    if (hairpin.endTime) return {
+      type: hairpin.type, start,
+      endTime: {
+        measure: measureReferences.get(hairpin.endTime.measureId),
+        voice: hairpin.endTime.voiceId,
+        tick: hairpin.endTime.tick
+      }
+    }
+    const startLocation = locateEvent(score, hairpin.startEventId)
+    const end = locateEvent(score, hairpin.endEventId)
+    return {
+      type: hairpin.type, start,
+      end: eventReferences.get(hairpin.endEventId),
+      endAnchor: explicitHairpinEnds === undefined || explicitHairpinEnds[index] ? hairpin.endAnchor : undefined,
+      endTick: startLocation && end ? hairpinEndTick(hairpin.endAnchor,
+        { ...startLocation, voiceId: startLocation.address.voiceId }, { ...end, voiceId: end.address.voiceId }) : undefined
+    }
+  })
+}
+
+function preservesReorderedHairpins(score: Score, reopened: Score): boolean {
+  const sourceEvents = createEventReferenceMap(score)
+  const reopenedEvents = createEventReferenceMap(reopened)
+  const spanKeys = (document: Score, references: ReadonlyMap<string, string>) =>
+    createHairpinSaveSignatures(document, references, createMeasureReferenceMap(document))
+      .map(span => JSON.stringify(span)).sort()
+  if (JSON.stringify(spanKeys(score, sourceEvents)) !== JSON.stringify(spanKeys(reopened, reopenedEvents))) return false
+
+  // MusicXML completes spans in file order. Overlapping hairpins can apply
+  // different velocity curves when evaluated in the new order.
+  const velocities = (document: Score, references: ReadonlyMap<string, string>) =>
+    createPlaybackTimeline(document).events.map(event => [
+      references.get(event.eventId), event.startBeat, event.durationBeats,
+      event.velocityStart, event.velocityEnd, event.velocityStartBeat, event.velocityEndBeat, event.sampleHairpinVelocity
+    ])
+  return JSON.stringify(velocities(score, sourceEvents)) === JSON.stringify(velocities(reopened, reopenedEvents))
 }
 
 function createSlurSaveSignature(
@@ -10512,6 +11381,7 @@ function createVoiceSaveSignature(
   const eventIndexes = new Map(
     events.map((event, index) => [event.id, index])
   )
+  const tupletIndexes = new Map(voice.tuplets?.map((group, index) => [group.id, index]))
 
   return {
     voiceNumber: readScoreVoiceNumber(voice.id),
@@ -10519,9 +11389,17 @@ function createVoiceSaveSignature(
     events: events.map((event) =>
       createEventSaveSignature(measure, voice, event)
     ),
+    ...(voice.tremoloPairs?.length ? {
+      tremoloPairs: voice.tremoloPairs.map(pair => ({
+        start: eventIndexes.get(pair.startEventId),
+        end: eventIndexes.get(pair.endEventId),
+        marks: pair.marks
+      })).sort((left, right) => (left.start ?? 0) - (right.start ?? 0))
+    } : {}),
     tuplets: (voice.tuplets ?? []).map((group) => ({
       actualNotes: group.actualNotes,
       normalNotes: group.normalNotes,
+      ...(group.parentId ? { parentIndex: tupletIndexes.get(group.parentId) } : {}),
       eventIndexes: group.eventIds.map((eventId) => eventIndexes.get(eventId))
     }))
   }
@@ -11060,7 +11938,20 @@ function describeMidiWarning(warning: MidiExportWarning): string {
     return `${describeMidiWarningPosition(warning)}꾸밈음의 별도 발음은 MIDI에 포함되지 않았습니다. 본음은 유지됩니다. 표기는 프로젝트 또는 MusicXML로 보관해 주세요.`
   }
   if (warning.code === 'unsupported-midi-expression') {
-    const kind = warning.path.endsWith('.tremolo') ? '트레몰로의 반복 음열' : warning.path.endsWith('.ornaments') ? '트릴의 교대 음열' : '장식 기호의 연주 음열'
+    const expanded = warning.ornament === 'tremolo' ? '트레몰로의 반복 음열'
+      : studioOrnamentOptions.find(option => option.value === warning.ornament)?.label
+    if (expanded && warning.ornamentOmission) {
+      const reasons = {
+        overlap: '같은 MIDI 채널에서 다른 음과 충돌해',
+        resolution: 'MIDI 시간 해상도에 장식 음열을 담을 수 없어',
+        'pitch-range': '보조음이 MIDI 음역을 벗어나'
+      }
+      const reason = reasons[warning.ornamentOmission]
+      const phrase = warning.ornament === 'tremolo' ? expanded : `${expanded}의 장식 음열`
+      return `${describeMidiWarningPosition(warning)}${phrase}은 ${reason} MIDI에 본음으로 기록했습니다.`
+    }
+    const kind = warning.path.endsWith('.tremolo') ? '트레몰로의 반복 음열'
+      : warning.path.endsWith('.ornaments') ? '트릴의 교대 음열' : '장식 기호의 연주 음열'
     return `${describeMidiWarningPosition(warning)}${kind}은 MIDI에 포함되지 않았습니다. 본음은 유지됩니다. 프로젝트 또는 MusicXML을 보관하고 내보낸 재생을 비교해 주세요.`
   }
   if (warning.code === 'unsupported-chord-tie') return describeUnsupportedChordTie(warning)
@@ -11078,6 +11969,11 @@ function describeMidiWarning(warning: MidiExportWarning): string {
 }
 
 function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
+  if (warning.code === 'nested-tuplet-compatibility') {
+    const location = /^part\[(\d+)\]\.staff\[(\d+)\]/.exec(warning.path)
+    const prefix = location ? `${location[1]}번째 파트 · ${location[2]}번째 보표 · ${warning.measureNumber}마디 · ` : ''
+    return `${prefix}다른 앱에서 열면 중첩 잇단음표의 괄호·음가·쉼표가 달라질 수 있습니다. 편집 원본은 Studio 프로젝트(.chromatics)로 보관하고, 상대 앱에서 이 마디의 박자를 확인하세요.`
+  }
   if (warning.code === 'native-grace-playback') return 'MusicXML에는 꾸밈음 표기가 들어갑니다. 앞꾸밈음 발음 설정을 보관하려면 프로젝트 파일도 저장해 주세요.'
   if (warning.code === 'converted-volta-passes') return '기존 2번 볼타의 재생을 보존하도록 회차 목록으로 내보냈습니다. 프로젝트의 괄호와 재생은 유지됩니다.'
   if (warning.code === 'unsupported-chord-tie') return describeUnsupportedChordTie(warning)
@@ -11097,7 +11993,9 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
   if (pizzicato) {
     const scope = pizzicato[1] === 'note' ? '이 음표' : '이후 음표'
     const action = pizzicato[2] === 'yes' ? '피치카토' : pizzicato[1] === 'note' ? '피치카토 해제' : '아르코'
-    pizzicatoMessage = `${scope}의 ${action} 지정은 보존하지 못했습니다. 현재 재생과 사본에는 이 지정이 적용되지 않습니다. 글자 표기와 연주 방식은 별개입니다. 원본 MusicXML을 보관하고 연주 지시와 다시 내보낸 파일을 비교해 주세요.`
+    pizzicatoMessage = 'repeatCondition' in warning && warning.repeatCondition === 'sound-pizzicato'
+      ? `${action}의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 이 주법이 적용되지 않습니다. 원본 MusicXML을 보관하고 각 회차의 재생과 악보에 표시된 글자를 비교해 주세요.`
+      : `${scope}의 ${action} 지정은 보존하지 못했습니다. 현재 재생과 사본에는 이 지정이 적용되지 않습니다. 글자 표기와 연주 방식은 별개입니다. 원본 MusicXML을 보관하고 연주 지시와 다시 내보낸 파일을 비교해 주세요.`
   }
   const performanceTimeAttribute = /^Unrepresented note performance (attack|release)=/.exec(warning.message)?.[1]
   const performanceTimeMessage = performanceTimeAttribute
@@ -11108,6 +12006,27 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
     : undefined
   const passSpecificTieMessage = warning.message.startsWith('Pass-specific tie ')
     ? '반복 차수별 타이 조건은 보존하지 못했습니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
+    : undefined
+  const passSpecificTempoMessage = 'repeatCondition' in warning && warning.repeatCondition === 'tempo'
+    ? '빠르기의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 해당 조건이 적용되지 않습니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
+    : undefined
+  const passSpecificDamperMessage = 'repeatCondition' in warning && warning.repeatCondition === 'damper-pedal'
+    ? '댐퍼 페달의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에서는 회차 구분 없이 페달이 적용됩니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
+    : undefined
+  const repeatCondition = 'repeatCondition' in warning ? warning.repeatCondition : undefined
+  const passSpecificLyricMessage = repeatCondition === 'lyric'
+    ? '가사의 반복 회차 조건은 보존하지 못했습니다. 원래 회차와 가사 위치는 기술 정보에서 확인하세요.'
+    : undefined
+  const lyricExtensionMessage = 'lyricExtensionLoss' in warning && warning.lyricExtensionLoss
+    ? '가사 멜리스마의 이어지는 위치를 보존하지 못했습니다. 원래 시작·이어짐·끝은 기술 정보에서 확인하세요.'
+    : undefined
+  const pedalName = repeatCondition === 'soft-pedal' ? '소프트 페달'
+    : repeatCondition === 'sostenuto-pedal' ? '소스테누토 페달' : undefined
+  const passSpecificOtherPedalMessage = pedalName
+    ? `${pedalName}의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 지원되는 댐퍼 페달 지시만 적용됩니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.`
+    : undefined
+  const passSpecificDynamicsMessage = repeatCondition === 'sound-dynamics'
+    ? '재생 셈여림의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본은 악보에 표시된 셈여림을 사용합니다. 원본 MusicXML을 보관하고 각 회차의 재생 세기를 비교해 주세요.'
     : undefined
   const barlineStyle = /^Explicit barline style "([^"]*)"/.exec(warning.message)?.[1]
   const barlineNames: Record<string, string> = { 'light-light':'이중 마디선', dashed:'대시 마디선', dotted:'점선 마디선',
@@ -11120,7 +12039,7 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
     segno: '세뇨 재생 위치', coda: '코다 재생 위치', tocoda: '코다로 재생 이동', fine: 'Fine 종료',
     'forward-repeat': '표시 없는 반복 시작' }
   const navigationMessage = navigationAttribute
-    ? `MusicXML의 ${navigationNames[navigationAttribute] ?? '재생 이동'} 지시는 아직 적용하지 않습니다. 일반 글자·기호 표시와 재생 이동은 별개입니다. 원본 MusicXML을 보관하고 재생 순서를 비교해 주세요.` : undefined
+    ? `MusicXML의 ${navigationNames[navigationAttribute] ?? '재생 이동'} 지시를 가져오지 못했습니다. 원래 지시와 위치는 기술 정보에서 확인하세요.` : undefined
   const creditContentPage = /^Unrepresented credit content \(page="([1-9]\d*)"/.exec(warning.message)?.[1]
   const creditContentMessage = warning.message.startsWith('Unrepresented credit content ')
     ? `원본 ${creditContentPage ? `${creditContentPage}쪽의` : '페이지의'} 추가 글자·음악 기호는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 페이지별 내용과 다시 내보낸 파일을 비교해 주세요.` : undefined
@@ -11165,7 +12084,7 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
     ['Unrepresented words font-size ','글자의 지정 크기는 보존하지 못했습니다. 글자 내용과 재생 의미는 유지됩니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
     ['Unrepresented words color ','글자의 지정 색은 보존하지 못했습니다. 글자 내용과 재생 의미는 유지됩니다. 원본 MusicXML을 보관하고 글자 색과 다시 내보낸 파일을 비교해 주세요.'],
     ['Unrepresented words font-style ','글자의 명시적 기울임 서식은 보존하지 못했습니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented swing playback scope or ratio.','스윙 재생의 적용 범위나 비율을 보존하지 못했습니다. 모든 파트의 시작에 일치하는 8분·16분, 2:1·3:2만 지원합니다. 원본 MusicXML을 보관하고 재생과 다시 내보낸 파일을 비교해 주세요.'],
+    ['Unrepresented swing playback scope or ratio.','원본의 스윙·스트레이트 재생 지시를 보존하지 못했습니다. 모든 파트의 시작에서 일치하는 8분·16분의 2:1·3:2 스윙을 지원합니다. 원래 지시의 값과 위치는 기술 정보에서 확인하세요.'],
     ['Swing playback setting retained but staff meters or lengths differ.','스윙 설정은 보존했지만 보표별 박자·마디 길이가 달라 직선 리듬으로 재생합니다. 원본 MusicXML을 보관하고 재생을 비교해 주세요.'],
     ['Unrepresented staff text font-weight ','보표 글자의 굵게 서식은 보존하지 못했습니다. 글자 내용은 유지됩니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
     ['Unrepresented individual staff size ','원본의 개별 보표 크기 또는 기보 배율 지정은 보존하지 못했습니다. PDF 전체 보표 크기 설정과는 다릅니다. 원본 MusicXML을 보관하고 보표와 다시 내보낸 파일을 비교해 주세요.'],
@@ -11248,6 +12167,15 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
     ['Independent sound tempo','표시 빠르기와 별도로 지정된 재생 빠르기는 지원하지 않습니다. 원본 MusicXML을 함께 보관하고 재생 전에 비교해 주세요.'],
     ['Independent tempo offset','빠르기 기호와 다른 재생 위치는 지원하지 않습니다. 원본 MusicXML과 재생 위치를 비교해 주세요.']
   ] as const).find(([prefix])=>warning.message.startsWith(prefix))?.[1]
+  const passSpecificMidiMessage = repeatCondition === 'sound-midi'
+    ? `MIDI 악기·장치 설정의 반복 회차 조건은 보존하지 못했습니다. ${playbackMessage ?? '원래 설정과 회차는 기술 정보에서 확인하세요.'}`
+    : undefined
+  const passSpecificTechniqueMessage = repeatCondition === 'sound-play-technique'
+    ? '재생 연주법의 반복 회차 조건은 보존하지 못했습니다. 현재 믹서의 음소거 설정은 유지됩니다. 원래 연주법과 회차는 기술 정보에서 확인하세요.'
+    : undefined
+  const passSpecificSwingMessage = repeatCondition === 'sound-swing'
+    ? '스윙·스트레이트의 반복 회차 조건은 보존하지 못했습니다. 지원되는 전역 스윙 설정이 있으면 모든 회차에 적용합니다. 원래 설정과 회차는 기술 정보에서 확인하세요.'
+    : undefined
   const knownMessages: Record<string, string> = {
     'Only single damper pedal start/stop/change playback is imported; other pedal types and line geometry are not represented.':
       '페달의 일부 종류와 선 모양은 가져오지 못했습니다. 지원하는 댐퍼 페달 재생 정보만 가져옵니다. 원본 MusicXML을 보관하고 표기를 비교해 주세요.',
@@ -11280,7 +12208,7 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
     'technical playing instructions are not imported yet.':
       '연주 기법 표기를 가져오지 못했습니다. 원본 악보와 비교해 주세요.'
   }
-  const message = knownMessages[warning.message] ?? textPositionMessage ?? pizzicatoMessage ?? performanceTimeMessage ?? passSpecificNoteMessage ?? workMovementMessage ?? convertedTempoMessage ?? normalizedTempoMessage ?? creatorMetadataMessage ?? creditContentMessage ?? creditImageMessage ?? rightsNoticeMessage ?? playbackMessage ?? passSpecificTieMessage ?? barlineMessage ?? navigationMessage ?? (
+  const message = knownMessages[warning.message] ?? textPositionMessage ?? pizzicatoMessage ?? performanceTimeMessage ?? passSpecificNoteMessage ?? workMovementMessage ?? convertedTempoMessage ?? normalizedTempoMessage ?? creatorMetadataMessage ?? creditContentMessage ?? creditImageMessage ?? rightsNoticeMessage ?? passSpecificMidiMessage ?? passSpecificTechniqueMessage ?? passSpecificSwingMessage ?? playbackMessage ?? passSpecificTieMessage ?? passSpecificLyricMessage ?? lyricExtensionMessage ?? passSpecificTempoMessage ?? passSpecificDamperMessage ?? passSpecificOtherPedalMessage ?? passSpecificDynamicsMessage ?? barlineMessage ?? navigationMessage ?? (
     warning.code === 'unsupported-layout'
       ? '일부 배치를 MusicXML에 보존하지 못했습니다. 프로젝트 파일을 함께 보관해 주세요.'
       : warning.code === 'unsupported-direction'
@@ -11316,6 +12244,20 @@ function formatMusicXmlWarningMeta(warning: MusicXmlReportWarning): string {
   return details.join(' · ')
 }
 
+function importedMusicXmlSaveContext(
+  file: ScoreFile & { origin?: MusicXmlOrigin },
+  report: MusicXmlImportReport
+): MusicXmlSaveContext {
+  const preserveSource = report.warnings.some(warning =>
+    warning.repeatCondition !== undefined || warning.swingPlaybackLoss || warning.navigationPlaybackLoss || warning.lyricExtensionLoss)
+  return {
+    filePath: file.filePath,
+    revision: file.revision,
+    origin: file.origin ?? (preserveSource ? { path: file.filePath } : undefined),
+    preserveSource
+  }
+}
+
 function describeMusicXmlImportResult(
   fileName: string,
   report: MusicXmlImportReport,
@@ -11327,6 +12269,38 @@ function describeMusicXmlImportResult(
 
   if (report.warnings.length === 0) {
     return baseMessage
+  }
+
+  const repeatNotices = [
+    ['note', '경고 상세에서 음표의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['tie', '경고 상세에서 반복 차수별 타이 조건을 확인해 주세요.'],
+    ['lyric', '경고 상세에서 가사의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['tempo', '경고 상세에서 빠르기의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['damper-pedal', '경고 상세에서 댐퍼 페달의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['soft-pedal', '경고 상세에서 소프트 페달의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sostenuto-pedal', '경고 상세에서 소스테누토 페달의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sound-dynamics', '경고 상세에서 재생 셈여림의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sound-pizzicato', '경고 상세에서 피치카토·아르코의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sound-midi', '경고 상세에서 MIDI 악기·장치 설정의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sound-play-technique', '경고 상세에서 재생 연주법의 반복 회차 조건 손실을 확인해 주세요.'],
+    ['sound-swing', '경고 상세에서 스윙·스트레이트의 반복 회차 조건 손실을 확인해 주세요.']
+  ] as const
+  const repeatNotice = repeatNotices.find(([condition]) =>
+    report.warnings.some(warning => warning.repeatCondition === condition))
+  if (repeatNotice) {
+    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. ${repeatNotice[1]} 원본을 보호하기 위해 다른 경로에 저장합니다.`
+  }
+
+  if (report.warnings.some(warning => warning.swingPlaybackLoss)) {
+    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 지원 범위를 벗어난 스윙·스트레이트 지시를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
+  }
+
+  if (report.warnings.some(warning => warning.navigationPlaybackLoss)) {
+    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 가져오지 못한 반복·재생 이동 지시를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
+  }
+
+  if (report.warnings.some(warning => warning.lyricExtensionLoss)) {
+    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 가사 멜리스마의 이어지는 위치를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
   }
 
   if (report.warnings.every(warning => warning.message.startsWith('Unrepresented pedal sign '))) {
@@ -11363,14 +12337,6 @@ function describeMusicXmlImportResult(
 
   if (report.warnings.some(warning => warning.message.startsWith('Unrepresented note performance '))) {
     return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음표의 연주 시점 조정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => warning.message.startsWith('Pass-specific note '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음표의 반복 회차 조건 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => warning.message.startsWith('Pass-specific tie '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 반복 차수별 타이 조건을 확인해 주세요.`
   }
 
   if (report.warnings.some(warning => warning.message === 'let-ring tie notation is not imported yet.')) {
@@ -11603,14 +12569,21 @@ function describeMusicXmlImportResult(
   return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: ${samples.join('; ')}${remainingMessage}`
 }
 
-function describeMusicXmlExportResult(
+function describeMusicXmlWriteResult(
   fileName: string,
-  report: MusicXmlExportReport
+  report: MusicXmlExportReport,
+  operation: 'save' | 'export'
 ): string {
-  const baseMessage = `${fileName}을 MusicXML로 내보냈습니다.`
+  const baseMessage = operation === 'save'
+    ? `${fileName}에 저장했습니다.`
+    : `${fileName}을 MusicXML로 내보냈습니다.`
 
   if (report.warnings.length === 0) {
     return baseMessage
+  }
+
+  if (report.warnings.some(warning => warning.code === 'nested-tuplet-compatibility')) {
+    return `${baseMessage} MusicXML 내보내기 경고 ${report.warnings.length}개. 중첩 잇단음표의 교환 안내는 경고 상세를 확인하세요.`
   }
 
   const samples = report.warnings
@@ -11650,7 +12623,8 @@ function describeMidiExportResult(
   }
 
   if (warnings.every(warning => warning.code === 'unsupported-midi-expression')) {
-    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 트릴·트레몰로 연주 차이를 확인해 주세요.`
+    const kinds = warnings.some(warning => warning.ornament) ? '장식 기호' : '트릴·트레몰로'
+    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 ${kinds} 연주 차이를 확인해 주세요.`
   }
   if (warnings.every(warning => warning.code === 'unsupported-midi-grace' || warning.code === 'unsupported-midi-expression')) {
     return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 꾸밈음·장식 기호 연주 차이를 확인해 주세요.`
@@ -11827,7 +12801,7 @@ function isNativeSchemaDiagnostic(reason: string): boolean {
   }
 }
 
-function describeNativeSaveFailure(error: unknown, postWriteStep: 'recent' | 'recovery' | undefined, newerChanges: boolean): string {
+function describeNativeSaveFailure(diagnostic: string, postWriteStep: 'recent' | 'recovery' | undefined, newerChanges: boolean): string {
   if (postWriteStep) {
     const stepMessage = postWriteStep === 'recent'
       ? '최근 악보 목록을 갱신하지 못했습니다.'
@@ -11835,10 +12809,12 @@ function describeNativeSaveFailure(error: unknown, postWriteStep: 'recent' | 're
     const pendingChanges = newerChanges ? ' 저장 중 변경사항은 아직 저장되지 않았습니다.' : ''
     return `프로젝트 파일은 저장했습니다. ${stepMessage}${pendingChanges} 기술 정보를 확인한 뒤 다시 시도해 주세요.`
   }
-  const diagnostic = getErrorMessage(error)
+  if (diagnostic === NATIVE_PROJECT_SIZE_LIMIT_ERROR) {
+    return `프로젝트 파일은 최대 ${MAX_PROJECT_BYTES / (1024 * 1024)} MiB까지 저장할 수 있습니다. 편집 내용은 유지됩니다. MusicXML로 내보낼 수 있는 악보는 파일 → 내보내기 설정 → MusicXML 내보내기에서 새 파일로 보관해 주세요.`
+  }
   const diskConflict = 'Native project changed on disk. Reopen it or save to another file.'
   // Electron prefixes the original main-process message.
-  if (diagnostic === diskConflict || diagnostic === `Error invoking remote method 'project:save': Error: ${diskConflict}`) {
+  if (diagnostic.startsWith(diskConflict) || diagnostic.startsWith(`Error invoking remote method 'project:save': Error: ${diskConflict}`)) {
     return '프로젝트 저장을 마무리하지 못했습니다. 파일이 앱 밖에서 변경되어 덮어쓰지 않았습니다. 편집 내용은 유지됩니다. 파일 → 프로젝트 다른 이름으로 저장을 선택해 새 파일로 보관해 주세요.'
   }
   return '프로젝트 저장을 마무리하지 못했습니다. 변경 사항은 유지됩니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.'
@@ -11890,9 +12866,12 @@ if (rootElement) {
 
 function describeMusicXmlSaveFailure(error: unknown, writeCompleted: boolean): string {
   const diagnostic = getErrorMessage(error)
+  if (!writeCompleted && diagnostic.endsWith('열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.')) {
+    return '원본 악보를 보존했습니다. 저장을 다시 실행하고 별도 경로를 선택해 주세요.'
+  }
   const diskConflict = 'MusicXML file changed on disk. Reopen it or save to another file.'
-  if (!writeCompleted && (diagnostic === diskConflict ||
-      diagnostic === `Error invoking remote method 'musicxml:save': Error: ${diskConflict}`)) {
+  if (!writeCompleted && (diagnostic.startsWith(diskConflict) ||
+      diagnostic.startsWith(`Error invoking remote method 'musicxml:save': Error: ${diskConflict}`))) {
     return 'MusicXML 저장을 마무리하지 못했습니다. 파일이 앱 밖에서 변경되어 덮어쓰지 않았습니다. 편집 내용은 유지됩니다. 파일 → 내보내기 설정 → MusicXML 내보내기에서 새 파일로 보관해 주세요.'
   }
   return 'MusicXML 저장을 마무리하지 못했습니다. 변경 사항은 유지됩니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.'

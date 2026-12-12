@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createMeasureStyleFixture, measureStyleCases } from '../../testing/measure-style-fixture'
@@ -36,7 +37,7 @@ it.each(measureStyleCases)('explains style loss in Korean and exposes original f
   openStudioWorkspace('파일')
   fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(supported)
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(supported)
 })
 
 it('keeps mixed beat/slash primary summaries Korean and technical paths undisclosed', async () => {

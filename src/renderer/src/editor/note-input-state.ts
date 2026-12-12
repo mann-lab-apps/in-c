@@ -1,5 +1,7 @@
+import { collectSpanEndpointIds, isRestBoundary } from '../../../score-core/span-references'
 import { isPersistablePitch } from './pitch-range'
 import { buildInsertMeasureAfter } from './measure-management'
+import { sortScoreVoices } from '../../../score-core/voice-order'
 import {
   applyScoreCommand,
   buildRhythmEditCommand,
@@ -12,6 +14,7 @@ import {
   decomposeDurationTicks,
   durationToTicks,
   effectiveAlterAt,
+  isFlatCompoundTupletMember,
   measureDurationTicks,
   nearestPitch,
   resolveNotePitch,
@@ -23,6 +26,7 @@ import {
   type ScoreCommand,
   type Tick,
   type TupletGroup,
+  type Voice,
   type VoiceAddress,
   type VoiceEvent
 } from '../../../score-core'
@@ -47,12 +51,14 @@ export interface NoteInputState {
       accidental?: Pitch['alter']
     }>
     baseDuration: Duration
+    nested?: { restId: string; parentId: string }
   }
 }
 
 export interface SequentialInputResult {
   command: ScoreCommand
   eventId: string
+  eventAddress?: VoiceAddress
   nextState: NoteInputState
   pending?: boolean
 }
@@ -77,11 +83,23 @@ export function createNoteInputState(input: {
   }
 }
 
+function compoundTupletRest(voice: Voice, event: VoiceEvent | undefined) {
+  return event?.type === 'rest' && event.duration.tuplet && isFlatCompoundTupletMember(voice, event.id)
+    ? event : undefined
+}
+
+export function currentCompoundInputRest(score: Score, state: NoteInputState | undefined) {
+  if (!state || state.tupletInput) return undefined
+  const voice = locateInputVoice(score, state.target)?.voice
+  return voice && compoundTupletRest(voice, voice.events.find(event => event.position.tick === state.tick))
+}
+
 export function beginTupletInput(
   state: NoteInputState,
   id: string,
   actualNotes = 3,
-  normalNotes = 2
+  normalNotes = 2,
+  score?: Score
 ): NoteInputState | undefined {
   if (
     state.tupletInput ||
@@ -92,23 +110,53 @@ export function beginTupletInput(
     return undefined
   }
 
-  return {
-    ...state,
-    duration: {
-      ...state.duration,
-      tuplet: {
-        actualNotes,
-        normalNotes
-      }
-    },
-    tupletInput: {
-      id,
-      actualNotes,
-      normalNotes,
-      baseDuration: stripTupletRatio(state.duration),
-      members: []
-    }
+  const location = score ? locateInputVoice(score, state.target) : undefined
+  const event = location?.voice.events.find(candidate => candidate.position.tick === state.tick)
+  const nestedTarget = score && location && event && actualNotes === 3 && normalNotes === 2
+    ? findNestedTupletRest(score, location.voice, event)
+    : undefined
+  if (event?.type === 'rest' && event.duration.tuplet && !nestedTarget) return undefined
+
+  const tupletInput: NonNullable<NoteInputState['tupletInput']> = {
+    id,
+    actualNotes,
+    normalNotes,
+    baseDuration: nestedTarget?.baseDuration ?? stripTupletRatio(state.duration),
+    members: [],
+    ...(nestedTarget ? { nested: { restId: nestedTarget.restId, parentId: nestedTarget.parentId } } : {})
   }
+  if (score && location && event?.type === 'rest' && !nestedTarget &&
+      hasProtectedRestInTupletRange(score, location.voice, state.tick, state.tick + tupletInputEffectiveTicks(tupletInput))) {
+    return undefined
+  }
+  return { ...state, duration: tupledDuration(tupletInput.baseDuration, tupletInput), tupletInput }
+}
+
+function hasProtectedRestInTupletRange(score: Score, voice: Voice, startTick: Tick, endTick: Tick): boolean {
+  const spanEndpointIds = collectSpanEndpointIds(score)
+  return voice.events.some(event =>
+    event.position.tick >= startTick && event.position.tick < endTick &&
+    isRestBoundary(event, spanEndpointIds)
+  )
+}
+
+function findNestedTupletRest(score: Score, voice: Voice, event: VoiceEvent) {
+  if (event.type !== 'rest' || event.fullMeasure ||
+    event.duration.dots !== 0 ||
+    event.duration.tuplet?.actualNotes !== 3 || event.duration.tuplet.normalNotes !== 2 ||
+    isRestBoundary(event, collectSpanEndpointIds(score))) return undefined
+  let value: Duration['value']
+  switch (event.duration.value) {
+    case 'quarter': value = 'eighth'; break
+    case 'eighth': value = '16th'; break
+    default: return undefined
+  }
+  const groups = voice.tuplets ?? []
+  if (groups.some(group => group.parentId && group.eventIds.includes(event.id))) return undefined
+  const parent = groups.find(group => !group.parentId && group.actualNotes === 3 &&
+    group.normalNotes === 2 && group.eventIds.includes(event.id))
+  if (!parent) return undefined
+  return { restId: event.id, parentId: parent.id, baseDuration: { value, dots: 0 } }
 }
 
 export function cancelTupletInput(state: NoteInputState): NoteInputState {
@@ -133,8 +181,8 @@ function tupledDuration(
   return {
     ...stripTupletRatio(duration),
     tuplet: {
-      actualNotes: tupletInput.actualNotes,
-      normalNotes: tupletInput.normalNotes
+      actualNotes: tupletInput.nested ? 9 : tupletInput.actualNotes,
+      normalNotes: tupletInput.nested ? 4 : tupletInput.normalNotes
     }
   }
 }
@@ -157,6 +205,50 @@ function tupletInputEffectiveTicks(
     tupletInput.actualNotes
 }
 
+function planNestedTuplet(
+  score: Score,
+  state: NoteInputState,
+  input: NonNullable<NoteInputState['tupletInput']>,
+  groupId: string,
+  idAt: (index: number) => string
+) {
+  const location = locateInputVoice(score, state.target)
+  const nested = input.nested
+  if (!location || !nested) return undefined
+  const rest = location.voice.events.find(event => event.id === nested.restId && event.position.tick === state.tick)
+  const target = rest && findNestedTupletRest(score, location.voice, rest)
+  if (!rest || !target || target.parentId !== nested.parentId ||
+    target.baseDuration.value !== input.baseDuration.value) return undefined
+
+  const duration = tupledDuration(input.baseDuration, input)
+  const stepTicks = durationToTicks(duration)
+  const events = location.voice.events.filter(event => event.id !== rest.id)
+  const eventIds: string[] = []
+  let lastPitch = state.lastPitch
+  for (let index = 0; index < input.actualNotes; index += 1) {
+    const member = input.members[index]
+    const id = idAt(index)
+    const tick = state.tick + index * stepTicks
+    const fields = { id, position: createTimePosition(tick), duration }
+    if (member?.mode === 'note' && member.step) {
+      lastPitch = createInputPitch(
+        { ...location, voice: { ...location.voice, events: sortVoiceEvents(events) } },
+        member.step, tick, member.accidental, lastPitch
+      )
+      if (!isPersistablePitch(lastPitch)) return undefined
+      events.push(createNote({ ...fields, pitch: lastPitch }))
+    } else {
+      events.push(createRest(fields))
+    }
+    eventIds.push(id)
+  }
+  const tuplets = location.voice.tuplets!.map(group => group.id === target.parentId
+    ? { ...group, eventIds: group.eventIds.flatMap(id => id === rest.id ? eventIds : [id]) }
+    : group)
+  tuplets.push({ id: groupId, parentId: target.parentId, actualNotes: input.actualNotes, normalNotes: input.normalNotes, eventIds })
+  return { events: sortVoiceEvents(events), tuplets, lastPitch, lastEventId: eventIds.at(-1)!, nextTick: state.tick + stepTicks * input.actualNotes }
+}
+
 export function createTupletInputPreviewScore(
   score: Score,
   state: NoteInputState
@@ -165,6 +257,12 @@ export function createTupletInputPreviewScore(
 
   if (!tupletInput || tupletInput.members.length === 0) {
     return score
+  }
+
+  if (tupletInput.nested) {
+    const groupId = `preview-${tupletInput.id}`
+    const plan = planNestedTuplet(score, state, tupletInput, groupId, index => `${groupId}-${index + 1}`)
+    return plan ? replaceWorkingVoiceContent(score, state.target, plan) : score
   }
 
   const location = locateInputVoice(score, state.target)
@@ -182,7 +280,8 @@ export function createTupletInputPreviewScore(
   if (
     !event ||
     event.type !== 'rest' ||
-    groupEndTick > measureDurationTicks(location.measure)
+    groupEndTick > measureDurationTicks(location.measure) ||
+    hasProtectedRestInTupletRange(score, location.voice, state.tick, groupEndTick)
   ) {
     return score
   }
@@ -196,6 +295,7 @@ export function createTupletInputPreviewScore(
   const spanCommand = buildRhythmEditCommand(score, {
     target: state.target,
     eventId: event.id,
+    preserveFollowingPositions: true,
     event: createRest({
       id: event.id,
       position: event.position,
@@ -300,23 +400,26 @@ export function buildSequentialInput(
   // Keep normal entry and pending tuplet previews inside the native project's
   // existing pitch contract (-1..9). Reject, rather than silently changing pitch
   // or letting an unsavable note enter score/history/caret state.
-  const pitchLocation = locateInputVoice(score, state.target)
-  if (!pitchLocation) return undefined
+  const location = locateInputVoice(score, state.target)
+  if (!location) return undefined
+  const event = location.voice.events.find(candidate => candidate.position.tick === state.tick)
+  const inputRest = state.tupletInput ? undefined : compoundTupletRest(location.voice, event)
+  const duration = inputRest?.duration ?? state.duration
   let reference = state.lastPitch
   let pitchTick = state.tick
   for (const member of [...(state.tupletInput?.members ?? []), {
-    mode: state.mode, step, accidental: state.accidental, duration: state.duration
+    mode: state.mode, step, accidental: state.accidental, duration
   }]) {
     if (member.mode === 'note' && member.step) {
-      reference = createInputPitch(pitchLocation, member.step, pitchTick, member.accidental, reference)
+      reference = createInputPitch(location, member.step, pitchTick, member.accidental, reference)
       if (!isPersistablePitch(reference)) return undefined
     }
     pitchTick += durationToTicks(member.duration)
   }
-  if (pitchLocation.voice.events.length === 0) {
+  if (location.voice.events.length === 0) {
     if (state.tick !== 0 || state.tupletInput || state.duration.tuplet ||
       (state.mode === 'note' && !step) ||
-      (state.mode === 'rest' && durationToTicks(state.duration) > measureDurationTicks(pitchLocation.measure))) return undefined
+      (state.mode === 'rest' && durationToTicks(state.duration) > measureDurationTicks(location.measure))) return undefined
 
     // Explicit entry into an authored empty voice uses the normal rhythm planner
     // for duration/remainder/caret rules. Only the user's resulting events enter
@@ -336,7 +439,7 @@ export function buildSequentialInput(
       if (command.type === 'score.batch') return { ...command, commands: command.commands.map(preserveAppendVoices) }
       if (command.type !== 'staff-measure.insert' || command.target.partId !== state.target.partId ||
         command.target.staffId !== state.target.staffId) return command
-      return { ...command, measure: { ...command.measure, voices: pitchLocation.measure.voices.map(voice =>
+      return { ...command, measure: { ...command.measure, voices: location.measure.voices.map(voice =>
         command.measure.voices.find(next => next.id === voice.id) ?? createVoice({
           id: voice.id, events: [createFullMeasureRest({ id: createId('event') })]
         })) } }
@@ -357,15 +460,6 @@ export function buildSequentialInput(
     return buildTupletSequentialInput(score, state, step, createId)
   }
 
-  const location = locateInputVoice(score, state.target)
-
-  if (!location) {
-    return undefined
-  }
-
-  const event = location.voice.events.find(
-    (candidate) => candidate.position.tick === state.tick
-  )
   const measureTicks = measureDurationTicks(location.measure)
 
   if (!event && state.tick === measureTicks) {
@@ -382,7 +476,15 @@ export function buildSequentialInput(
     return undefined
   }
 
-  const nextTick = state.tick + durationToTicks(state.duration)
+  const nextTick = state.tick + durationToTicks(duration)
+
+  if (inputRest && state.mode === 'rest') {
+    return {
+      command: { type: 'score.batch', commands: [] },
+      eventId: inputRest.id,
+      nextState: { ...state, tick: nextTick, accidental: undefined }
+    }
+  }
 
   if (nextTick > measureTicks) {
     return state.mode === 'note'
@@ -411,8 +513,10 @@ export function buildSequentialInput(
     ? createNote({
         id: event.id,
         position: event.position,
-        duration: state.duration,
-        pitch
+        duration,
+        pitch,
+        fermata: inputRest?.fermata,
+        breathMark: inputRest?.breathMark
       })
     : createRest({
         id: event.id,
@@ -479,6 +583,28 @@ function buildTupletSequentialInput(
     accidental: state.accidental
   }
   const members = [...tupletInput.members, member]
+  if (tupletInput.nested) {
+    const input = { ...tupletInput, members }
+    const restId = tupletInput.nested.restId
+    if (members.length < tupletInput.actualNotes) {
+      return {
+        command: { type: 'score.batch', commands: [] },
+        eventId: restId,
+        pending: true,
+        nextState: { ...state, accidental: undefined, tupletInput: input }
+      }
+    }
+    const plan = planNestedTuplet(score, state, input, input.id, index => index === 0 ? restId : createId('event'))
+    if (!plan) return undefined
+    return {
+      command: {
+        type: 'voice-content.replace', target: state.target,
+        events: plan.events, tuplets: plan.tuplets, editedEventId: plan.lastEventId
+      },
+      eventId: plan.lastEventId,
+      nextState: { ...cancelTupletInput(state), tick: plan.nextTick, accidental: undefined, lastPitch: plan.lastPitch }
+    }
+  }
   const location = locateInputVoice(score, state.target)
 
   if (!location) {
@@ -505,7 +631,8 @@ function buildTupletSequentialInput(
   if (
     !event ||
     event.type !== 'rest' ||
-    groupEndTick > measureDurationTicks(location.measure)
+    groupEndTick > measureDurationTicks(location.measure) ||
+    hasProtectedRestInTupletRange(score, location.voice, state.tick, groupEndTick)
   ) {
     return undefined
   }
@@ -548,6 +675,7 @@ function buildTupletSequentialInput(
   const spanCommand = buildRhythmEditCommand(score, {
     target: state.target,
     eventId: event.id,
+    preserveFollowingPositions: true,
     event: createRest({
       id: event.id,
       position: event.position,
@@ -660,36 +788,6 @@ function buildTupletSequentialInput(
     }
   }
 
-  const nextMeasure = location.staff.measures[location.measureIndex + 1]
-
-  if (nextMeasure) {
-    const nextVoice =
-      nextMeasure.voices.find((voice) => voice.id === state.target.voiceId) ??
-      nextMeasure.voices[0]
-
-    if (!nextVoice) {
-      return undefined
-    }
-
-    return {
-      command: contentCommand,
-      eventId: lastEventId,
-      nextState: {
-        ...state,
-        accidental: undefined,
-        duration: nextDuration,
-        lastPitch,
-        tupletInput: undefined,
-        target: {
-          ...state.target,
-          measureId: nextMeasure.id,
-          voiceId: nextVoice.id
-        },
-        tick: 0
-      }
-    }
-  }
-
   const next = ensureNextInputMeasure(
     score,
     state.target,
@@ -697,15 +795,12 @@ function buildTupletSequentialInput(
     createId
   )
 
-  if (!next?.command) {
+  if (!next) {
     return undefined
   }
 
   return {
-    command: {
-      type: 'score.batch',
-      commands: [contentCommand, next.command]
-    },
+    command: combineCommands(contentCommand, next.command),
     eventId: lastEventId,
     nextState: {
       ...state,
@@ -715,7 +810,8 @@ function buildTupletSequentialInput(
       tupletInput: undefined,
       target: {
         ...state.target,
-        measureId: next.measureId
+        measureId: next.measureId,
+        voiceId: next.voiceId
       },
       tick: 0
     }
@@ -845,6 +941,7 @@ function buildSequentialInputAfterMeasureEnd(
 
   return {
     ...input,
+    eventAddress: input.eventAddress ?? nextState.target,
     command: combineCommands(next.command, input.command)
   }
 }
@@ -1093,16 +1190,28 @@ function ensureNextInputMeasure(
   const nextMeasure = location.staff.measures[location.measureIndex + 1]
 
   if (nextMeasure) {
-    const nextVoice =
-      nextMeasure.voices.find((voice) => voice.id === target.voiceId) ??
-      nextMeasure.voices[0]
+    const nextVoice = nextMeasure.voices.find(voice => voice.id === target.voiceId)
+    if (nextVoice) return { measureId: nextMeasure.id, voiceId: nextVoice.id }
 
-    return nextVoice
-      ? {
+    if (/^voice-[1-9]\d*$/.test(target.voiceId)) {
+      const voice = createVoice({
+        id: target.voiceId,
+        events: [createFullMeasureRest({ id: createId('event') })]
+      })
+      return {
+        measureId: nextMeasure.id,
+        voiceId: voice.id,
+        command: {
+          type: 'staff-measure.voices.replace',
+          target: { partId: target.partId, staffId: target.staffId },
           measureId: nextMeasure.id,
-          voiceId: nextVoice.id
+          voices: sortScoreVoices([...nextMeasure.voices, voice])
         }
-      : undefined
+      }
+    }
+
+    const firstVoice = nextMeasure.voices[0]
+    return firstVoice ? { measureId: nextMeasure.id, voiceId: firstVoice.id } : undefined
   }
 
   const aligned = buildAlignedInputAppend(score, { ...target, measureId: location.measure.id }, createId)

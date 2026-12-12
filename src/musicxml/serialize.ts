@@ -1,3 +1,4 @@
+import { LEGACY_TICK_SCALE, scoreNeedsFineTicks } from '../project/tick-resolution'
 import { hairpinEndTick } from '../score-core/span-references'
 import { hairpinEndMarkerPrefix } from './hairpin-end-marker'
 import { readScoreVoiceNumber, sortScoreVoices } from '../score-core/voice-order'
@@ -9,25 +10,33 @@ import { XMLBuilder } from 'fast-xml-parser'
 import { buildMusicXmlPageDefaults } from './page-layout'
 import { musicXmlPartIdentifiers } from './part-identifiers'
 import { assertMusicXmlOutputCharacters } from './xml-output-characters'
+import { tempoEventsForMusicXml } from './tempo-measure-reference'
 
 import {
   resolveNotePitch,
+  pairedTremoloDuration,
+  resolveTremoloPairs,
+  tremoloPairEndpoints,
   collectMeasureNavigation,
   collectTiePairs,
   collectUnsupportedChordTieWarnings,
   convertOctaveShiftPitches,
   measureDurationTicks,
+  nestedTupletBaseValue,
   shouldDisplayAccidental,
   sortVoiceEvents,
+  tupletBaseValue,
   validateTieRelations,
   validateMeasureRhythm,
   validateVoiceTuplets,
   voiceEventDurationTicks,
   voltaNumberText,
   type Measure,
+  type DurationValue,
   type Pitch,
   type RhythmFeelMarking,
   type Score,
+  type TremoloEndpoint,
   type VoiceEvent,
   type Voice,
 } from '../score-core'
@@ -75,6 +84,8 @@ export function musicXmlPrintBreaksKey(score: Score): string {
 
 export function serializeMusicXml(score: Score): string {
   score = convertOctaveShiftPitches(score, 'performed')
+  const tempoEvents = tempoEventsForMusicXml(score)
+  if (score.tempoEvents && tempoEvents !== score.tempoEvents) score = { ...score, tempoEvents }
   const tieErrors = validateTieRelations(score)
   const spanLocations = collectSpanLocations(score)
   const noteBoundaries: NoteBoundaries = {
@@ -140,6 +151,7 @@ export function serializeMusicXml(score: Score): string {
     })
   ]
 
+  if (!scoreNeedsFineTicks(score)) writeLegacyMusicXmlTicks(document)
   assertMusicXmlOutputCharacters(document)
   // XML processors normalize literal CR/CRLF before parsing (XML 1.0 §2.11).
   // Encode CR after normal escaping so Native text survives unchanged, while
@@ -170,6 +182,7 @@ function validatePartStructure(part: Score['parts'][number]): void {
 export interface MusicXmlExportWarning {
   code: 'unsupported-layout' | 'unsupported-chord-tie' | 'converted-part-id' | 'converted-volta-passes'
     | 'trailing-grace-placement' | 'ambiguous-trailing-grace' | 'native-grace-playback'
+    | 'nested-tuplet-compatibility'
   measureNumber?: number
   message: string
   path: string
@@ -188,6 +201,7 @@ export function serializeMusicXmlWithReport(score: Score): {
     contents: serializeMusicXml(score),
     report: {
       warnings: [
+        ...collectNestedTupletCompatibilityWarnings(score),
         ...collectUnsupportedMusicXmlExportWarnings(score),
         ...(score.gracePlayback ? [{
           code: 'native-grace-playback' as const,
@@ -204,6 +218,25 @@ export function serializeMusicXmlWithReport(score: Score): {
       ]
     }
   }
+}
+
+function collectNestedTupletCompatibilityWarnings(score: Score): MusicXmlExportWarning[] {
+  const warnings: MusicXmlExportWarning[] = []
+  for (const [partIndex, part] of score.parts.entries()) {
+    for (const [staffIndex, staff] of part.staves.entries()) {
+      for (const measure of staff.measures) {
+        if (!measure.voices.some(voice => voice.tuplets?.some(group => group.parentId))) continue
+        warnings.push({
+          code: 'nested-tuplet-compatibility',
+          measureId: measure.id,
+          measureNumber: measure.number,
+          path: `part[${partIndex + 1}].staff[${staffIndex + 1}].measure[${measure.number}].tuplets`,
+          message: 'Nested tuplet markers and durations are included. MuseScore 4.7.5 can change the rhythm and flatten the nested groups on import.'
+        })
+      }
+    }
+  }
+  return warnings
 }
 
 function collectTrailingGraceExportWarnings(score: Score): MusicXmlExportWarning[] {
@@ -354,7 +387,9 @@ function buildMeasureElement(
       ...score,
       tempo: staffIndex === 0 ? score.tempo : undefined,
       rhythmFeel: staffIndex === 0 ? score.rhythmFeel : undefined,
-      tempoEvents: staffIndex === 0 ? score.tempoEvents : undefined,
+      tempoEvents: staffIndex === 0
+        ? score.tempoEvents?.filter(event => matchesMeasureReference(event.measureId, measure))
+        : undefined,
       pedalEvents: local(score.pedalEvents),
       rehearsalMarks: staffIndex === 0 ? score.rehearsalMarks : undefined,
       systemTexts: staffIndex === 0 ? score.systemTexts : undefined,
@@ -363,22 +398,31 @@ function buildMeasureElement(
     }
     const staff = measures.length > 1 ? { staff: staffIndex + 1 } : {}
     const pedals = scopedScore.pedalEvents?.filter(event => event.measureId === measure.id) ?? []
+    // Some readers collapse directions at the same cursor even when their offsets differ.
+    const positionTempos = primaryPart &&
+      Boolean(scopedScore.tempoEvents?.some((event, _index, events) => event.tick !== events[0].tick))
     let pedalIndex = 0
     return [
-      ...buildMeasureDirections(scopedScore, measure, spanDirections, initialMeasure).map(direction => {
+      ...buildMeasureDirections(scopedScore, measure, spanDirections, initialMeasure, positionTempos).map(direction => {
         // Direction's staff precedes sound/listening, including a tempo in a
         // grand staff. Object insertion order is XML child order here.
         const { sound, listening, ...body } = direction as Record<string, unknown>
         const pedal = sound && typeof sound === 'object' && '@_damper-pedal' in sound
           ? pedals[pedalIndex++] : undefined
+        const offset = positionTempos && sound && typeof sound === 'object' && '@_tempo' in sound
+          ? (body.offset as { '#text'?: number } | undefined)?.['#text']
+          : undefined
+        const tempoCursor = offset !== undefined && offset > 0 && offset <= measureDurationTicks(measure) ? offset : undefined
+        if (tempoCursor !== undefined) delete body.offset
         return {
           element: xmlElement('direction', { ...body, ...staff,
             ...(sound ? { sound } : {}), ...(listening ? { listening } : {}) }),
-          pedal
+          pedal,
+          tempoCursor
         }
       }),
       ...buildMeasureHarmonies(scopedScore, measure).map(harmony => ({
-        element: xmlElement('harmony', { ...harmony, ...staff }), pedal: undefined
+        element: xmlElement('harmony', { ...harmony, ...staff }), pedal: undefined, tempoCursor: undefined
       }))
     ]
   })
@@ -404,6 +448,13 @@ function buildMeasureElement(
   // Jump instructions are at the measure boundary even if the last serialized
   // staff or voice ended earlier.
   const endOffset = measureDurationTicks(primaryMeasure) - cursor.currentCursorTicks
+  // Legacy readers, including Studio's importer, may turn bare Swing words
+  // into a triplet glyph. A formal straight direction preserves the literal
+  // words when the current score carries no global swing playback.
+  const playbackSwing = score.swingPlayback
+    ? { first: score.swingPlayback.ratio === '2:1' ? 2 : 3, second: score.swingPlayback.ratio === '2:1' ? 1 : 2,
+        'swing-type': score.swingPlayback.unit }
+    : /^swing(?:$| 16ths$|:)/i.test(score.rhythmFeel?.text?.trim() ?? '') ? { straight: {} } : undefined
 
   return xmlElement(
     'measure',
@@ -414,12 +465,14 @@ function buildMeasureElement(
       })] : []),
       ...barlines.filter(barline => barline['@_location'] === 'left').map(barline => xmlElement('barline', barline)),
       xmlElement('attributes', buildAttributes(measures, hasTransposition)),
-      ...(initialMeasure && score.swingPlayback ? [xmlElement('sound', {
-        swing: { first: score.swingPlayback.ratio === '2:1' ? 2 : 3, second: score.swingPlayback.ratio === '2:1' ? 1 : 2,
-          'swing-type': score.swingPlayback.unit }
-      })] : []),
+      ...(initialMeasure && playbackSwing ? [xmlElement('sound', { swing: playbackSwing })] : []),
       ...buildNavigationElements(measures, 'start', 0),
-      ...annotations.map(({ element }) => element),
+      // Give each tempo change its own cursor position and restore it before writing the score.
+      ...annotations.flatMap(({ element, tempoCursor }) => tempoCursor === undefined ? [element] : [
+        xmlElement('forward', { duration: tempoCursor }),
+        element,
+        xmlElement('backup', { duration: tempoCursor })
+      ]),
       ...playback,
       ...buildNavigationElements(measures, 'end', endOffset),
       ...barlines.filter(barline => barline['@_location'] === 'right').map(barline => xmlElement('barline', barline))
@@ -497,6 +550,7 @@ function buildMeasurePlaybackElements(
   const wrapDirection = (direction: SpanDirection) => xmlElement('direction', { ...direction, ...staff })
   return sortScoreVoices(measure.voices).flatMap((voice, voiceIndex) => {
     const voiceEvents = sortVoiceEvents(voice.events)
+    const tremoloEndpoints = tremoloPairEndpoints(voice)
     const voiceElements = voiceEvents.flatMap((event) => [
       ...(spanDirections.beforeEvent.get(event.id) ?? []).map(wrapDirection),
       ...buildNoteElements(
@@ -507,7 +561,8 @@ function buildMeasurePlaybackElements(
         staffNumber,
         tupletBoundariesByVoice.get(voice.id)?.get(event.id),
         noteBoundaries.slurs.get(event.id),
-        noteBoundaries.respelledTieStops.has(event.id)
+        noteBoundaries.respelledTieStops.has(event.id),
+        tremoloEndpoints.get(event.id)
       ).map((noteElement) => xmlElement('note', noteElement)),
       ...(spanDirections.afterEvent.get(event.id) ?? []).map(wrapDirection)
     ])
@@ -574,10 +629,10 @@ function buildMeasureHarmonies(score: Score, measure: Measure) {
     })
 }
 
-function buildMeasureDirections(score: Score, measure: Measure, spanDirections: SpanDirections, initialMeasure: boolean) {
-  const tempoEventDirections = (score.tempoEvents ?? [])
-    .filter((event) => matchesMeasureReference(event.measureId, measure))
-    .map((event) => buildTempoDirection(event, event.tick))
+function buildMeasureDirections(score: Score, measure: Measure, spanDirections: SpanDirections, initialMeasure: boolean, positionTempos: boolean) {
+  const tempoEvents = score.tempoEvents ?? []
+  if (positionTempos) tempoEvents.sort((a, b) => a.tick - b.tick)
+  const tempoEventDirections = tempoEvents.map(event => buildTempoDirection(event, event.tick))
   const spans = spanDirections.atMeasureStart.get(measure) ?? []
 
   return [
@@ -1034,21 +1089,28 @@ function buildClefAttributes(clef: ReturnType<typeof clefToMusicXml>) {
   }
 }
 
+type TupletDescription = { actualNotes: number; normalNotes: number; base?: DurationValue }
+
+type TupletBoundary = {
+  start?: boolean
+  stop?: boolean
+  describedGroup?: TupletDescription
+  marks?: { type: 'start' | 'stop'; number: string; details?: TupletDescription }[]
+}
+
 function buildNoteElements(
   event: VoiceEvent,
   measure: Measure,
   voice: Voice,
   voiceNumber: number,
   staffNumber: number | undefined,
-  tupletBoundary?: {
-    start?: boolean
-    stop?: boolean
-  },
+  tupletBoundary?: TupletBoundary,
   slurBoundary?: {
     starts?: string[]
     stops?: string[]
   },
-  respelledTieStop = false
+  respelledTieStop = false,
+  tremoloEndpoint?: TremoloEndpoint
 ): unknown[] {
   if (event.type === 'note') {
     const notePitches = event.pitches?.length
@@ -1090,10 +1152,12 @@ function buildNoteElements(
       false,
       tupletBoundary,
       slurBoundary,
-      respelledTieStop
+      respelledTieStop,
+      tremoloEndpoint
     )
+    const chordTuplet = tupletBoundary?.describedGroup ? { describedGroup: tupletBoundary.describedGroup } : undefined
     const chordNotes = notePitches.slice(1).map((pitch) =>
-      buildNote(event, measure, voice, pitch, voiceNumber, staffNumber, true)
+      buildNote(event, measure, voice, pitch, voiceNumber, staffNumber, true, chordTuplet, undefined, false, tremoloEndpoint)
     )
 
     return [...before, mainNote, ...chordNotes, ...after]
@@ -1161,17 +1225,20 @@ function buildNote(
   voiceNumber: number,
   staffNumber: number | undefined,
   isChordTone: boolean,
-  tupletBoundary?: {
-    start?: boolean
-    stop?: boolean
-  },
+  tupletBoundary?: TupletBoundary,
   slurBoundary?: {
     starts?: string[]
     stops?: string[]
   },
-  respelledTieStop = false
+  respelledTieStop = false,
+  tremoloEndpoint?: TremoloEndpoint
 ) {
   const dots = Array.from({ length: event.duration.dots }, () => '')
+  const ratio = event.duration.tuplet
+  const performedRatio = tremoloEndpoint
+    ? { actualNotes: 2 * (ratio?.actualNotes ?? 1), normalNotes: ratio?.normalNotes ?? 1 }
+    : ratio
+  const writtenType = tremoloEndpoint ? pairedTremoloDuration(event.duration.value, 'written')! : event.duration.value
   const isFullMeasureRest = event.type === 'rest' && event.fullMeasure
   const displaysAccidental =
     event.type === 'note' &&
@@ -1184,9 +1251,9 @@ function buildNote(
           ...(event.ties?.start ? ['start'] as const : [])
         ]
       : []
-  const notationTuplets = [
-    ...(tupletBoundary?.start ? ['start'] as const : []),
-    ...(tupletBoundary?.stop ? ['stop'] as const : [])
+  const notationTuplets = tupletBoundary?.marks ?? [
+    ...(tupletBoundary?.start ? [{ type: 'start', details: tupletBoundary.describedGroup }] : []),
+    ...(tupletBoundary?.stop ? [{ type: 'stop' }] : [])
   ]
   const notationSlurs = [
     ...(slurBoundary?.starts ?? []).map((number) => ({
@@ -1208,7 +1275,9 @@ function buildNote(
   const ornamentNotations =
     event.type === 'note'
       ? {
-          ...(event.tremolo
+          ...(tremoloEndpoint && !isChordTone ? {
+            tremolo: { '@_type': tremoloEndpoint.type, '#text': tremoloEndpoint.pair.marks }
+          } : event.tremolo
             ? {
                 tremolo: {
                   '@_type': 'single',
@@ -1268,14 +1337,15 @@ function buildNote(
       : durationToTicks(event.duration),
     ...(tieTypes.length > 0 ? { tie: tieTypes.map(type => ({ '@_type': type })) } : {}),
     voice: voiceNumber,
-    type: event.duration.value,
+    type: writtenType,
     ...(dots.length > 0 ? { dot: dots } : {}),
     ...(displaysAccidental ? { accidental: toMusicXmlAccidental(pitch!.alter!) } : {}),
-    ...(event.duration.tuplet
+    ...(performedRatio
       ? {
           'time-modification': {
-            'actual-notes': event.duration.tuplet.actualNotes,
-            'normal-notes': event.duration.tuplet.normalNotes
+            'actual-notes': performedRatio.actualNotes,
+            'normal-notes': performedRatio.normalNotes,
+            ...(tupletBoundary?.describedGroup?.base ? { 'normal-type': tupletBoundary.describedGroup.base } : {})
           }
         }
       : {}),
@@ -1292,9 +1362,17 @@ function buildNote(
               : {}),
             ...(notationTuplets.length > 0
               ? {
-                  tuplet: notationTuplets.map((type) => ({
-                    '@_type': type
-                  }))
+                  tuplet: notationTuplets.map(mark => {
+                    const group = mark.details
+                    const identity = { '@_type': mark.type, ...('number' in mark ? { '@_number': mark.number } : {}) }
+                    if (!group) return identity
+                    const base = group.base ? { 'tuplet-type': group.base } : {}
+                    return {
+                      ...identity,
+                      'tuplet-actual': { 'tuplet-number': group.actualNotes, ...base },
+                      'tuplet-normal': { 'tuplet-number': group.normalNotes, ...base }
+                    }
+                  })
                 }
               : {}),
             ...(notationSlurs.length > 0
@@ -1352,10 +1430,26 @@ function buildNote(
   }
 }
 
-function createTupletBoundaries(
-  voice: Voice
-): Map<string, { start?: boolean; stop?: boolean }> {
-  const boundaries = new Map<string, { start?: boolean; stop?: boolean }>()
+function createTupletBoundaries(voice: Voice): Map<string, TupletBoundary> {
+  const boundaries = new Map<string, TupletBoundary>()
+  if (voice.tuplets?.some(group => group.parentId)) {
+    for (const group of [...voice.tuplets].sort((a, b) => Number(!!a.parentId) - Number(!!b.parentId))) {
+      const number = group.parentId ? '2' : '1'
+      const details = { actualNotes: group.actualNotes, normalNotes: group.normalNotes,
+        base: nestedTupletBaseValue(voice, group) }
+      for (const id of group.eventIds) boundaries.set(id, { ...boundaries.get(id), describedGroup: details })
+      const first = boundaries.get(group.eventIds[0])!
+      const last = boundaries.get(group.eventIds.at(-1)!)!
+      ;(first.marks ??= []).push({ type: 'start', number, details })
+      ;(last.marks ??= []).push({ type: 'stop', number })
+    }
+    for (const boundary of boundaries.values()) boundary.marks?.sort((a, b) =>
+      a.type !== b.type ? (a.type === 'start' ? -1 : 1) : a.type === 'start'
+        ? Number(a.number) - Number(b.number) : Number(b.number) - Number(a.number))
+    return boundaries
+  }
+  const paired = tremoloPairEndpoints(voice)
+  const durations = new Map(voice.tuplets?.length ? voice.events.map(event => [event.id, event.duration] as const) : [])
 
   for (const group of voice.tuplets ?? []) {
     const firstId = group.eventIds[0]
@@ -1365,6 +1459,15 @@ function createTupletBoundaries(
       continue
     }
 
+    const lengths = group.eventIds.map(id => durationToTicks({ ...durations.get(id)!, tuplet: undefined }))
+    const sum = lengths.reduce((total, length) => total + length, 0)
+    if (group.eventIds.some(id => paired.has(id)) || Math.min(...lengths) * group.actualNotes !== sum) {
+      // A tremolo head, dotted member or subdivision can differ from the
+      // containing tuplet's reference unit.
+      const base = tupletBaseValue(sum, group.actualNotes)
+      const describedGroup = { actualNotes: group.actualNotes, normalNotes: group.normalNotes, base }
+      for (const id of group.eventIds) boundaries.set(id, { describedGroup })
+    }
     boundaries.set(firstId, {
       ...boundaries.get(firstId),
       start: true
@@ -1448,6 +1551,9 @@ function sortLyricsByNumber(
 }
 
 function validateMeasure(measure: Measure): void {
+  if (measure.voices.some(voice => voice.tremoloPairs && resolveTremoloPairs(voice).length !== voice.tremoloPairs.length)) {
+    throw new Error(`${measure.number}마디의 교대 트레몰로 끝점이 올바르지 않습니다.`)
+  }
   const rhythm = validateMeasureRhythm(measure)
   const tupletErrors = measure.voices.flatMap((voice) =>
     validateVoiceTuplets(voice)
@@ -1466,6 +1572,19 @@ function validateMeasure(measure: Measure): void {
   }
 }
 
+
+function writeLegacyMusicXmlTicks(elements: unknown[]): void {
+  for (const element of elements) {
+    if (!element || typeof element !== 'object') continue
+    for (const [key, children] of Object.entries(element)) {
+      if (!Array.isArray(children)) continue
+      if (key === 'divisions' || key === 'duration' || key === 'offset') {
+        const text = children[0]
+        if (typeof text?.['#text'] === 'number') text['#text'] /= LEGACY_TICK_SCALE
+      } else writeLegacyMusicXmlTicks(children)
+    }
+  }
+}
 
 function xmlElement(
   name: string,

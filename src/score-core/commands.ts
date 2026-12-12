@@ -11,8 +11,33 @@ import type {
 } from './types'
 import { sortVoiceEvents, validateMeasureRhythm } from './timing'
 import { validateVoiceTuplets } from './tuplets'
+import { resolveTremoloPairs } from './alternating-tremolo'
 
 export function applyScoreCommand(score: Score, command: ScoreCommand): CommandResult {
+  const result = applyCommand(score, command)
+  if (result.score.parts === score.parts) return result
+
+  // A note edit may remove or retime one endpoint. Remove its pair in the
+  // same transaction and restore it only after undo restores the endpoints.
+  let nextScore = result.score
+  const restore: ScoreCommand[] = []
+  for (const part of result.score.parts) for (const staff of part.staves) for (const measure of staff.measures) {
+    for (const voice of measure.voices) {
+      if (!voice.tremoloPairs?.length) continue
+      const kept = resolveTremoloPairs(voice)
+      if (kept.length === voice.tremoloPairs.length) continue
+      const target = { partId: part.id, staffId: staff.id, measureId: measure.id, voiceId: voice.id }
+      const old = score.parts.find(item => item.id === part.id)?.staves.find(item => item.id === staff.id)
+        ?.measures.find(item => item.id === measure.id)?.voices.find(item => item.id === voice.id)
+      nextScore = replaceVoiceTremolos(nextScore, target, kept.length ? kept : undefined).score
+      if (old?.tremoloPairs?.length) restore.push({ type: 'voice-tremolos.replace', target, tremoloPairs: old.tremoloPairs })
+    }
+  }
+  return nextScore === result.score ? result : { score: nextScore,
+    undo: restore.length ? { type: 'score.batch', commands: [result.undo, ...restore] } : result.undo }
+}
+
+function applyCommand(score: Score, command: ScoreCommand): CommandResult {
   switch (command.type) {
     case 'score-metadata.update':
       return updateScoreMetadata(score, command.title, command.composer)
@@ -64,6 +89,8 @@ export function applyScoreCommand(score: Score, command: ScoreCommand): CommandR
       return removeVoiceEvent(score, command.target, command.eventId)
     case 'voice-event.replace':
       return replaceVoiceEvent(score, command.target, command.eventId, command.event)
+    case 'voice-tremolos.replace':
+      return replaceVoiceTremolos(score, command.target, command.tremoloPairs)
     case 'voice-events.replace':
       return replaceVoiceEvents(
         score,
@@ -88,6 +115,8 @@ export function applyScoreCommand(score: Score, command: ScoreCommand): CommandR
       )
     case 'staff-measure.remove':
       return removeStaffMeasure(score, command.target, command.measureId)
+    case 'staff-measure.voices.replace':
+      return replaceMeasureVoices(score, command.target, command.measureId, command.voices)
     case 'staff-measures.replace':
       return replaceStaffMeasures(score, command.target, command.measures)
     case 'score.batch':
@@ -431,7 +460,7 @@ function applyCommandBatch(
   const undoCommands: ScoreCommand[] = []
 
   for (const command of commands) {
-    const result = applyScoreCommand(nextScore, command)
+    const result = applyCommand(nextScore, command)
     nextScore = result.score
     undoCommands.unshift(result.undo)
   }
@@ -487,6 +516,28 @@ function updateStaffMeasures(
     },
     undo
   }
+}
+
+function replaceMeasureVoices(
+  score: Score, target: StaffAddress, measureId: string, voices: Voice[]
+): CommandResult {
+  return updateStaffMeasures(score, target, measures => {
+    const previous = measures.find(measure => measure.id === measureId)
+    if (!previous) throw new Error(`Measure not found: ${measureId}`)
+    return {
+      measures: measures.map(measure => measure === previous ? { ...measure, voices } : measure),
+      undo: { type: 'staff-measure.voices.replace', target, measureId, voices: previous.voices }
+    }
+  })
+}
+
+function replaceVoiceTremolos(score: Score, target: VoiceAddress, tremoloPairs: Voice['tremoloPairs']): CommandResult {
+  return updateVoice(score, target, voice => {
+    const next = { ...voice }
+    if (tremoloPairs?.length) next.tremoloPairs = tremoloPairs
+    else delete next.tremoloPairs
+    return { voice: next, undo: { type: 'voice-tremolos.replace', target, tremoloPairs: voice.tremoloPairs } }
+  })
 }
 
 function replaceVoiceEvents(

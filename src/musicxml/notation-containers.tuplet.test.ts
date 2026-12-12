@@ -31,7 +31,7 @@ it.each(['start', 'stop'])('still rejects a genuinely missing %s marker', type =
   expect(() => parseMusicXmlWithReport(xml)).toThrow(/MusicXML.*tuplet/)
 })
 
-it('keeps unsupported nested group starts rejected even in a later notation container', () => {
+it('rejects an incomplete nested group even in a later notation container', () => {
   const xml = fixture().replace('<step>D</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>', '<step>D</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification><notations/><notations><tuplet type="start" number="2"/></notations>')
-  expect(() => parseMusicXmlWithReport(xml)).toThrow('중첩 또는 비율 없는 tuplet은 지원하지 않습니다')
+  expect(() => parseMusicXmlWithReport(xml)).toThrow('중첩 잇단음표를 열 수 없습니다')
 })

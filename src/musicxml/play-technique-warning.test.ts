@@ -55,3 +55,44 @@ it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates every sou
     }
   } finally { rmSync(dir, { recursive: true, force: true }) }
 })
+
+it.each([
+  ['multiple', 1, 'sound[1]', ['off', 'attack']],
+  ['direction', 2, 'direction[1].sound', ['high']]
+] as const)('records each %s sound play instruction with its repeat visits', (kind, partNumber, location, values) => {
+  const fixture = createPlayTechniqueFixture(kind)
+  const conditional = fixture.xml.replace('<sound>', '<sound time-only="1, 3">')
+  const ordinary = parseMusicXmlWithReport(fixture.xml)
+  const { score, report } = parseMusicXmlWithReport(conditional)
+  const warnings = report.warnings.filter(warning => warning.message.startsWith('Unrepresented playback technique '))
+
+  expect(warnings).toHaveLength(values.length)
+  warnings.forEach((warning, index) => {
+    expect(warning).toMatchObject({
+      code: 'unsupported-direction', partNumber, measureNumber: 1,
+      repeatCondition: 'sound-play-technique',
+      path: `part[${partNumber}].measure[1].${location}.play[${index + 1}]`
+    })
+    expect(warning.message).toContain(values[index])
+    expect(warning.message).toContain(`instrument="P${partNumber}-I1"`)
+    expect(warning.message).toContain('time-only="1, 3"')
+  })
+  expect(ordinary.report.warnings.every(warning => warning.repeatCondition === undefined)).toBe(true)
+  expect(score).toEqual(ordinary.score)
+  expect(serializeMidi(score)).toEqual(serializeMidi(ordinary.score))
+})
+
+it('keeps a note-local play instruction separate from the note repeat condition', () => {
+  const fixture = createPlayTechniqueFixture('note-mute')
+  const { report } = parseMusicXmlWithReport(fixture.xml.replace('<note>', '<note time-only="2">'))
+  expect(report.warnings.filter(warning => warning.repeatCondition).map(warning => warning.repeatCondition)).toEqual(['note'])
+  expect(report.warnings.find(warning => warning.path.endsWith('.play[1]'))).toMatchObject({
+    eventIndex: 1, message: expect.stringContaining('owner="note"')
+  })
+})
+
+it('keeps an empty play container from adding a technique warning', () => {
+  const fixture = createPlayTechniqueFixture('direct')
+  const empty = fixture.xml.replace('<sound>', '<sound time-only="2">').replace('<mute>off</mute>', '')
+  expect(parseMusicXmlWithReport(empty).report.warnings).toEqual([])
+})

@@ -1,4 +1,4 @@
-import { TICKS_PER_QUARTER as q } from '../score-core'
+import { LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER as q } from '../score-core'
 import { serializeMusicXml } from '../musicxml/serialize'
 import { singleHarmonyFixture } from './single-harmony-fixture'
 
@@ -51,7 +51,7 @@ export function createMeasureIdentityFixture(partIndex: number, labels: readonly
   let xml = serializeMusicXml(score), currentPart = -1
   xml = xml.replace(/<part(?=\s|>)[^>]*>[\s\S]*?<\/part>/g, part => {
     currentPart += 1
-    return currentPart === 0 ? part.replace(/<measure number="2"[^>]*>/, tag => tag + `<sound tempo="72"><offset>${3 * q}</offset></sound>`) : part
+    return currentPart === 0 ? part.replace(/<measure number="2"[^>]*>/, tag => tag + `<sound tempo="72"><offset>${3 * LEGACY_TICKS_PER_QUARTER}</offset></sound>`) : part
   })
   const control = replaceMeasureLabels(xml, partIndex === 0 ? 1 : 0, ['10', '20', '30', '40'])
   return { control, source: replaceMeasureLabels(control, partIndex, labels), partIndex, labels }

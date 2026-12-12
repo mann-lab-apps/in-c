@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
@@ -40,7 +40,7 @@ it.each([1, 2, 64])('creates exactly %i bars per new staff and preserves note un
   const { dialog, field, form } = await wizard()
   if (count === 2) fireEvent.click(dialog.getByRole('button', { name: '피아노 grand staff 템플릿' }))
   fireEvent.change(field, { target: { value: String(count) } }); fireEvent.submit(form)
-  expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument()
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument())
   const empty = structuredClone(playbackMockState.lastScore!)
   const staves = empty.parts.flatMap(p => p.staves)
   expect(staves).toHaveLength(count === 2 ? 2 : 1)

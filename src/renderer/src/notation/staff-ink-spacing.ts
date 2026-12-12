@@ -8,17 +8,37 @@ type Bounds = Pick<SystemInk, 'x' | 'y' | 'width' | 'height'>
 const valid = (b: StaffInk) => [b.x,b.y,b.width,b.height,b.staffIndex,b.systemIndex].every(Number.isFinite) &&
   b.width>0 && b.height>0 && Number.isInteger(b.staffIndex) && b.staffIndex>=0 && Number.isInteger(b.systemIndex) && b.systemIndex>=0
 
-export function resolveStaffInkSpacing(notes: readonly StaffInk[], text: readonly StaffInk[], existing: ReadonlyMap<number,number>): ReadonlyMap<number,number> {
-  const deficits=new Map<number,number>()
-  for(const lower of text)for(const upper of notes){
-    if(!valid(lower)||!valid(upper)||upper.systemIndex!==lower.systemIndex||upper.staffIndex>=lower.staffIndex||
-      Math.min(upper.x+upper.width,lower.x+lower.width)<=Math.max(upper.x,lower.x))continue
-    const deficit=upper.y+upper.height+8-lower.y
-    if(deficit>0.05)deficits.set(lower.staffIndex-1,Math.max(deficits.get(lower.staffIndex-1)??0,deficit))
+export function resolveStaffInkSpacing(
+  notes: readonly StaffInk[],
+  text: readonly StaffInk[],
+  existing: ReadonlyMap<number, number>
+): ReadonlyMap<number, number> {
+  if (!notes.length || !text.length) return existing
+  const notesBySystem = new Map<number, StaffInk[]>()
+  for (const note of notes) {
+    if (!valid(note)) continue
+    const system = notesBySystem.get(note.systemIndex)
+    if (system) system.push(note)
+    else notesBySystem.set(note.systemIndex, [note])
   }
-  if(!deficits.size)return existing
-  const next=new Map(existing)
-  for(const [index,deficit] of deficits)next.set(index,(existing.get(index)??0)+Math.ceil(deficit*100)/100)
+  const deficits = new Map<number, number>()
+  for (const lower of text) {
+    if (!valid(lower) || lower.staffIndex === 0) continue
+    const system = notesBySystem.get(lower.systemIndex)
+    if (!system) continue
+    for (const upper of system) {
+      if (upper.staffIndex >= lower.staffIndex ||
+        Math.min(upper.x + upper.width, lower.x + lower.width) <= Math.max(upper.x, lower.x)) continue
+      const deficit = upper.y + upper.height + 8 - lower.y
+      if (deficit > 0.05) {
+        const gap = lower.staffIndex - 1
+        deficits.set(gap, Math.max(deficits.get(gap) ?? 0, deficit))
+      }
+    }
+  }
+  if (!deficits.size) return existing
+  const next = new Map(existing)
+  for (const [index, deficit] of deficits) next.set(index, (existing.get(index) ?? 0) + Math.ceil(deficit * 100) / 100)
   return next
 }
 
@@ -51,9 +71,48 @@ function toRoot(node: SVGGraphicsElement, bounds: Bounds): Bounds | undefined {
   return{x,y,width:Math.max(...points.map(p=>p.x))-x,height:Math.max(...points.map(p=>p.y))-y}
 }
 
+const simpleStaffText = /^[!-~가-힣][ -~가-힣]*$/
+const deferredStaffText = new WeakMap<SVGTextContentElement, string>()
+
+export function deferLongStaffText(node: SVGTextElement): void {
+  const text = node.textContent
+  // Imported text can exceed the 120-character editor limit. Keep a single
+  // text node for the synchronous layout passes so they can use the usual
+  // numeric position without asking SVG to shape the full run each time.
+  if (!text || text.length <= 120 || !simpleStaffText.test(text) || document.fonts?.status !== 'loaded') return
+  deferredStaffText.set(node, text)
+  node.textContent = 'A'
+}
+
+export function showDeferredStaffText(node: SVGTextContentElement): void {
+  const text = deferredStaffText.get(node)
+  if (text === undefined) return
+  deferredStaffText.delete(node)
+  node.textContent = text
+}
+
+function staffTextStart(node: SVGTextContentElement, text: string, style: CSSStyleDeclaration) {
+  // Studio staff text has one numeric position and starts on the alphabetic
+  // baseline. Reading it directly avoids laying out the full SVG text run.
+  if (node.tagName.toLowerCase() !== 'text' || !node.classList.contains('notation-staff-text') ||
+    node.childNodes.length !== 1 || node.firstChild?.nodeType !== Node.TEXT_NODE ||
+    !simpleStaffText.test(text) ||
+    style.direction !== 'ltr' || style.writingMode !== 'horizontal-tb' || style.textAnchor !== 'start' ||
+    style.dominantBaseline !== 'auto' || style.alignmentBaseline !== 'auto' ||
+    style.baselineShift !== '0px' || style.unicodeBidi !== 'normal' ||
+    style.getPropertyValue('x') !== '0px' || style.getPropertyValue('y') !== '0px' ||
+    ['dx', 'dy', 'rotate', 'textLength'].some(name => node.hasAttribute(name))) return undefined
+  const { x, y } = node as SVGTextElement
+  if (x?.animVal.numberOfItems !== 1 || y?.animVal.numberOfItems !== 1) return undefined
+  const left = x.animVal.getItem(0), top = y.animVal.getItem(0)
+  if (left.unitType !== left.SVG_LENGTHTYPE_NUMBER || top.unitType !== top.SVG_LENGTHTYPE_NUMBER) return undefined
+  return { x: left.value, y: top.value }
+}
+
 /** SVG text getBBox includes the music font's large em box, not glyph ink. */
 export function readSvgTextInk(node: SVGTextContentElement, context: CanvasRenderingContext2D): Bounds | undefined {
-  if(!node.textContent||!visible(node))return undefined
+  const text = deferredStaffText.get(node) ?? node.textContent
+  if(!text||!visible(node))return undefined
   try{
     const s=getComputedStyle(node)
     const stroke=isVisibleSvgPaint(s.stroke)&&s.strokeOpacity!=='0'?(parseFloat(s.strokeWidth)||0)/2:0
@@ -62,7 +121,10 @@ export function readSvgTextInk(node: SVGTextContentElement, context: CanvasRende
     context.textAlign='start';context.textBaseline='alphabetic';context.direction=s.direction==='rtl'?'rtl':'ltr'
     if('letterSpacing' in context)context.letterSpacing=s.letterSpacing==='normal'?'0px':s.letterSpacing
     if('wordSpacing' in context)context.wordSpacing=s.wordSpacing==='normal'?'0px':s.wordSpacing
-    const b=context.measureText(node.textContent),p=node.getStartPositionOfChar(0)
+    const b=context.measureText(text),start=staffTextStart(node,text,s)
+    // SVG must see the full authored content when it supplies the position.
+    if (!start) showDeferredStaffText(node)
+    const p=start ?? node.getStartPositionOfChar(0)
     const bounds={x:p.x-b.actualBoundingBoxLeft-stroke,y:p.y-b.actualBoundingBoxAscent-stroke,
       width:b.actualBoundingBoxLeft+b.actualBoundingBoxRight+2*stroke,height:b.actualBoundingBoxAscent+b.actualBoundingBoxDescent+2*stroke}
     if(![bounds.x,bounds.y,bounds.width,bounds.height].every(Number.isFinite)||bounds.width<=0||bounds.height<=0)return undefined

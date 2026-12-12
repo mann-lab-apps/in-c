@@ -727,6 +727,51 @@ describe('App component shell', () => {
     )
   })
 
+  it('playback.cursor-selection-sync selects the beat reached by pause before a visual frame catches up', async () => {
+    window.history.replaceState({}, '', '/?fixture=demo')
+    const previous = { eventId: 'note-g4', partId: 'piano', staffId: 'piano-staff', measureId: 'measure-2', voiceId: 'voice-1' }
+    const next = { ...previous, eventId: 'note-a4' }
+    playbackMockState.value = {
+      activeEvent: previous, activeEventId: previous.eventId,
+      positionBeat: 4, status: 'playing', totalBeats: 8
+    }
+    const { App } = await import('./App')
+    const { rerender } = render(<App />)
+    const notation = screen.getByTestId('notation-preview')
+    expect(notation).toHaveAttribute('data-selected-event-id', previous.eventId)
+
+    playbackMockState.value = {
+      activeEvent: next, activeEventId: next.eventId,
+      positionBeat: 4.5, status: 'paused', totalBeats: 8
+    }
+    rerender(<App />)
+    expect(notation).toHaveAttribute('data-playback-event-id', next.eventId)
+    expect(notation).toHaveAttribute('data-selected-event-id', next.eventId)
+    expect(notation).toHaveAttribute('data-selected-event-address', 'piano:piano-staff:measure-2:voice-1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'note-g4 선택' }))
+    playbackMockState.value = { ...playbackMockState.value, positionBeat: 4.6, activeEvent: { ...next } }
+    rerender(<App />)
+    expect(notation).toHaveAttribute('data-selected-event-id', previous.eventId)
+  })
+
+  it('playback.cursor-selection-sync keeps the last selection when pause lands without an active note', async () => {
+    window.history.replaceState({}, '', '/?fixture=demo')
+    const previous = { eventId: 'note-g4', partId: 'piano', staffId: 'piano-staff', measureId: 'measure-2', voiceId: 'voice-1' }
+    playbackMockState.value = {
+      activeEvent: previous, activeEventId: previous.eventId,
+      positionBeat: 4, status: 'playing', totalBeats: 8
+    }
+    const { App } = await import('./App')
+    const { rerender } = render(<App />)
+    playbackMockState.value = {
+      activeEvent: undefined, activeEventId: undefined,
+      positionBeat: 4.2, status: 'paused', totalBeats: 8
+    }
+    rerender(<App />)
+    expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id', previous.eventId)
+  })
+
   it('playback.cursor-selection-sync keeps editing selection stable after stop and jump-to-start', async () => {
     window.history.replaceState({}, '', '/?fixture=demo')
     playbackMockState.value = {
@@ -788,6 +833,7 @@ describe('App component shell', () => {
     const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
 
     playbackMockState.value = {
       activeEvent: {
@@ -940,6 +986,7 @@ describe('App component shell', () => {
     const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     // Give the activity assertion a real sounding event, not an all-rest cursor.
     const quartet = structuredClone(playbackMockState.lastScore!)
     const celloVoice = quartet.parts.find(part => part.id === 'cello')!.staves[0].measures[0].voices[0]
@@ -2131,7 +2178,10 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     fireEvent.keyDown(filter,{key:'Enter'});fireEvent.keyDown(filter,{key:'End'});fireEvent.keyDown(filter,{key:'Enter'})
     expect(filter).toHaveTextContent('쉼표만')
-    expect(within(root).getByRole('button',{name:'음표 지우기'})).toBeDisabled()
+    const clear = within(root).getByRole('button',{name:'음표 지우기'})
+    expect(clear).toHaveAttribute('aria-disabled', 'true')
+    expect(clear).toHaveAccessibleDescription('선택 필터와 일치하는 이벤트를 선택해 주세요.')
+    fireEvent.click(clear)
     expect(playbackMockState.lastScore).toEqual(original)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     expect(document.querySelector('.editor-status')).toHaveTextContent('정지')
@@ -2251,7 +2301,7 @@ describe('App component shell', () => {
     fireEvent.change(q.getByRole('spinbutton',{name:'마디 수'}),{target:{value:'3'}})
     fireEvent.change(q.getByRole('spinbutton',{name:'빠르기'}),{target:{value:'88'}})
     fireEvent.submit(q.getByRole('form',{name:'새 악보 만들기'}))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     const created=playbackMockState.lastScore!
     expect(created.title).toBe('설정 보존');expect(created.composer).toBe('작성자')
     expect(created.parts[0]!.staves).toHaveLength(2)
@@ -2290,6 +2340,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button',{name:'새 악보 만들기'}))
     fireEvent.click(within(screen.getByRole('dialog',{name:'새 악보 만들기'})).getByRole('button',{name:'만들기'}))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button',{name:'음표 입력 전환, 단축키 N'}))
     fireEvent.keyDown(window,{key:'c',code:'KeyC'})
     const preview=screen.getByTestId('notation-preview')
@@ -2318,6 +2369,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button',{name:'새 악보 만들기'}))
     fireEvent.click(within(screen.getByRole('dialog',{name:'새 악보 만들기'})).getByRole('button',{name:'만들기'}))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}))
     await waitFor(()=>expect(window.inC.autosave.clear).toHaveBeenCalled())
@@ -2344,6 +2396,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     const inputToggle = screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' })
     await waitFor(() => expect(inputToggle).toHaveFocus())
     fireEvent.click(inputToggle)
@@ -2385,6 +2438,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC' })
     const preview = screen.getByTestId('notation-preview'), pitches = preview.getAttribute('data-event-pitches'), selected = preview.getAttribute('data-selected-event-id')
@@ -2510,6 +2564,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC' })
     const preview = screen.getByTestId('notation-preview')
@@ -2567,6 +2622,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
     fireEvent.keyDown(window, { key: '3', code: 'Digit3', ctrlKey: true })
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC' })
@@ -2585,6 +2641,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
     await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
@@ -2605,6 +2662,7 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button', {name:/새 악보 만들기/}))
     const dialog=screen.getByRole('dialog', {name:'새 악보 만들기'})
     fireEvent.click(within(dialog).getByRole('button', {name:'만들기'}))
+    await screen.findByTestId('notation-preview')
     expect(screen.getByRole('note', {name:'첫 입력 안내'})).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', {name:'음표 입력 전환, 단축키 N'}))
     expect(screen.getByRole('note', {name:'첫 입력 안내'})).toHaveTextContent('A–G')
@@ -2647,6 +2705,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC' })
     openStudioWorkspace('파일')
@@ -2690,6 +2749,7 @@ describe('App component shell', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', {name:/새 악보 만들기/}))
     fireEvent.click(within(screen.getByRole('dialog', {name:'새 악보 만들기'})).getByRole('button', {name:'만들기'}))
+    await screen.findByTestId('notation-preview')
     fireEvent.click(screen.getByRole('button', {name:'음표 입력 전환, 단축키 N'}))
     fireEvent.keyDown(window, {code:'KeyC',key:'c'})
     openStudioWorkspace('파일')
@@ -3057,6 +3117,41 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('셋잇단음표 1/3')
   })
 
+  it('studio.report-navigation returns to an unfinished tuplet after a MIDI report without committing it', async () => {
+    window.history.replaceState({}, '', '/?fixture=release-test')
+    const { App } = await import('./App')
+    render(<App />)
+    const preview = screen.getByTestId('notation-preview')
+    const score = structuredClone(playbackMockState.lastScore)
+    const rest = preview.getAttribute('data-all-event-pitches')!.split(',').filter(value => value.endsWith(':rest')).at(-1)!.split(':')[4]
+    fireEvent.click(screen.getByRole('button', {name: `${rest} 선택`}))
+    fireEvent.click(screen.getByRole('button', {name: '음표 입력 전환, 단축키 N'}))
+    fireEvent.click(screen.getByRole('button', {name: /셋잇단음표 적용 또는 입력 준비/}))
+    fireEvent.keyDown(window, {key: 'c', code: 'KeyC'})
+    const draft = preview.getAttribute('data-all-event-pitches')
+    const status = document.querySelector('.editor-status')
+    expect(status).toHaveTextContent('셋잇단음표 1/3')
+
+    vi.mocked(window.inC.midi.save).mockRejectedValueOnce(new Error('Output target is a directory'))
+    openStudioWorkspace('내보내기')
+    fireEvent.click(screen.getByRole('button', {name: 'MIDI 내보내기'}))
+    const report = within(await screen.findByRole('region', {name: 'MIDI 오류 상세'}))
+    const details = report.getByRole('button', {name: '기술 정보'})
+    const canvas = screen.getByLabelText('악보 캔버스')
+    canvas.scrollIntoView = vi.fn()
+    fireEvent.click(details)
+    details.focus()
+    fireEvent.keyDown(details, {key: 'F6', code: 'F6'})
+    expect(canvas).toHaveFocus()
+    expect(status).toHaveTextContent('셋잇단음표 1/3')
+    expect(status).toHaveTextContent('0회 수정')
+    expect(preview).toHaveAttribute('data-all-event-pitches', draft)
+    expect(playbackMockState.lastScore).toEqual(score)
+    fireEvent.keyDown(canvas, {key: 'd', code: 'KeyD'})
+    expect(status).toHaveTextContent('셋잇단음표 2/3')
+    expect(playbackMockState.lastScore).toEqual(score)
+  })
+
   it.each(['range', 'measure'] as const)('studio.r3 F6 returns to the active %s target rather than the first SVG event', async kind => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { App } = await import('./App')
@@ -3190,6 +3285,56 @@ describe('App component shell', () => {
     expect(filter).toHaveAttribute('aria-expanded', 'true')
     expect(preview).toHaveAttribute('data-all-event-pitches', before)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+  })
+
+  it.each([
+    ['PDF 페이지 설정', 'combobox', 'PDF 설정 프리셋', 'PDF 여백 mm'],
+    ['내보내기 작업', 'combobox', 'PNG 페이지', 'PDF 목표 장수'],
+    ['내보내기 작업', 'button', 'MIDI 내보내기', 'PDF 목표 장수']
+  ] as const)('studio.export-workspace-navigation F6 returns from %s / %s %s', async (region, role, label, numberLabel) => {
+    window.history.replaceState({}, '', '/?fixture=release-test')
+    const { App } = await import('./App')
+    render(<App />)
+    const preview = screen.getByTestId('notation-preview')
+    const selection = preview.getAttribute('data-selected-event-id')
+    const score = structuredClone(playbackMockState.lastScore)
+    // The preview mock has no focusable SVG events.
+    const target = document.createElement('button')
+    target.className = 'notation-event is-selected'
+    target.scrollIntoView = vi.fn()
+    preview.append(target)
+    openStudioWorkspace('내보내기')
+    const tools = within(screen.getByRole('region', {name: region}))
+    const control = tools.getByRole(role, {name: label})
+    await waitFor(() => expect(screen.getByRole('combobox', {name: 'PDF 설정 프리셋'})).toHaveFocus())
+    control.focus()
+    for (const guard of [{isComposing: true}, {keyCode: 229}, {ctrlKey: true}, {altKey: true}, {metaKey: true}]) {
+      fireEvent.keyDown(control, {key: 'F6', code: 'F6', ...guard})
+      expect(control).toHaveFocus()
+    }
+    if (role === 'combobox') {
+      fireEvent.keyDown(control, {key: 'ArrowDown', code: 'ArrowDown'})
+      expect(control).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.keyDown(control, {key: 'F6', code: 'F6'})
+      expect(control).toHaveFocus()
+      expect(control).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.keyDown(control, {key: 'Escape', code: 'Escape'})
+      expect(control).toHaveAttribute('aria-expanded', 'false')
+    }
+    fireEvent.keyDown(control, {key: 'F6', code: 'F6'})
+    expect(target).toHaveFocus()
+
+    const number = tools.getByRole('spinbutton', {name: numberLabel})
+    number.focus()
+    fireEvent.change(number, {target: {value: '13'}})
+    fireEvent.keyDown(number, {key: 'F6', code: 'F6'})
+    expect(number).toHaveFocus()
+    expect(number).toHaveValue(13)
+    expect(playbackMockState.lastScore).toEqual(score)
+    expect(preview).toHaveAttribute('data-selected-event-id', selection)
+    expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+    expect(window.inC.midi.save).not.toHaveBeenCalled()
+    expect(playbackMockState.play).not.toHaveBeenCalled()
   })
 
   it('studio.status-view F6 returns from lower view controls without stealing open choices or IME', async () => {

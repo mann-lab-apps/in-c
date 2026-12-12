@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createDuration, createMeasure, createNote, createRest, createPart, createScore, createStaff,
-  createTimePosition, createVoice, TICKS_PER_QUARTER } from '../score-core'
+  createTimePosition, createVoice, LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER } from '../score-core'
 import { parseMusicXml } from './parse'
 import { serializeMusicXml } from './serialize'
 import { createNativeProject, encodeNativeProject, decodeNativeProject } from '../project/schema'
@@ -129,7 +129,7 @@ describe('direction span timing and voice', () => {
 
   it('does not silently round an offset between supported note anchors', () => {
     const score = scoreWithSpans()
-    const xml = serializeMusicXml(score).replace(`<offset>${q}</offset>`, `<offset>${q / 2}</offset>`)
+    const xml = serializeMusicXml(score).replace(`<offset>${LEGACY_TICKS_PER_QUARTER}</offset>`, `<offset>${LEGACY_TICKS_PER_QUARTER / 2}</offset>`)
     expect(() => parseMusicXml(xml)).toThrow('연결할 note가 없습니다')
   })
 })

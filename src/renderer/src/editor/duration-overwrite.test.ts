@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest'
-import {applyScoreCommand,resolveNotePitch,validateMeasureRhythm} from '../../../score-core'
+import {TICKS_PER_QUARTER,applyScoreCommand,resolveNotePitch,validateMeasureRhythm} from '../../../score-core'
 import {createStudioEditingFixture} from '../../../testing/studio-editing-fixture'
 import {buildDurationCommand,locateEvent} from './editor-state'
 import {buildDurationOverwrite} from './duration-overwrite'
@@ -13,7 +13,7 @@ it.each([0,1])('explicit overwrite preserves bar, unaffected positions and exact
  expect(validateMeasureRhythm(measure).isExact).toBe(true)
  expect(measure.voices[0].events.find(e=>e.id==='editing-third')?.position).toEqual(before.parts[0].staves[0].measures[0].voices[0].events[2].position)
  if(dots===0)expect(measure.voices[0].events.find(e=>e.id==='editing-host')).toBeUndefined()
- else expect(measure.voices[0].events.find(e=>e.id==='editing-host')).toMatchObject({type:'rest',duration:{value:'eighth'},position:{tick:20160}})
+ else expect(measure.voices[0].events.find(e=>e.id==='editing-host')).toMatchObject({type:'rest',duration:{value:'eighth'},position:{tick:1.5 * TICKS_PER_QUARTER}})
  if(dots===1)expect(measure.voices[0].events.some(e=>e.type==='rest')).toBe(true)
  expect(applyScoreCommand(applied.score,applied.undo).score).toEqual(before)
 })

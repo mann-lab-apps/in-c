@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { useEffect } from "react"
 import {act,cleanup,renderHook} from '@testing-library/react'
 import {afterEach,beforeEach,expect,it,vi} from 'vitest'
 import {createPracticeLoopFixture} from '../../../testing/practice-loop-fixture'
@@ -67,4 +68,79 @@ it('owns a deferred piano pump error, pauses at the wrapped beat and allows expl
  const {result}=setup();await play(result);const piano=owned.samplers[0];piano.noteOn.mockImplementationOnce(()=>{throw Error('Owned practice pump failure')})
  advance(.4);expect(result.current.status).toBe('paused');expect(result.current.audioState).toBe('error');expect(result.current.audioError).toContain('연습 구간');expect(vi.getTimerCount()).toBe(0)
  await play(result);expect(result.current.status).toBe('playing');expect(result.current.audioError).toBe('');expect(owned.contexts).toHaveLength(1)
+})
+
+it("sets the loop clock after preparing the notation surface", async () => {
+  const score = createPracticeLoopFixture()
+  const { result } = renderHook(() => {
+    const playback = useScorePlayback(score, undefined, undefined, undefined, true, loop)
+    const showingPlayback = playback.status === "playing" || Boolean(playback.preparingLoopNotation)
+    useEffect(() => {
+      if (showingPlayback) owned.contexts[0].currentTime = 1.3
+    }, [showingPlayback])
+    return playback
+  })
+
+  expect(result.current.status).toBe("stopped")
+  await play(result)
+  expect(result.current.status).toBe("playing")
+  expect(Boolean(result.current.preparingLoopNotation)).toBe(false)
+  expect(owned.samplers[0].noteOn.mock.calls[0][3]).toBeCloseTo(1.33)
+  expect(owned.contexts[0].nodes[0].start.mock.calls[0][0]).toBeCloseTo(1.33)
+})
+
+it('reserves notes and clicks before notation work and cancels the reservation on pause', async () => {
+  const {result}=setup(true)
+  await play(result)
+  const context=owned.contexts[0]
+  const piano=owned.samplers[0]
+  const pianoTimes=()=>piano.noteOn.mock.calls.map((call:any[])=>call[3])
+  const clickTimes=()=>context.nodes.map((node:any)=>node.start.mock.calls[0][0])
+  expect(clickTimes()).toEqual([.03,.53])
+
+  context.currentTime=.22
+  act(()=>result.current.reservePracticeAudioForLayout?.())
+  expect(clickTimes()).toEqual([.03,.53,1.03,1.53])
+  expect(pianoTimes()).toContain(1.53)
+  const reservedNotes=pianoTimes()
+  act(()=>result.current.reservePracticeAudioForLayout?.())
+  expect(pianoTimes()).toEqual(reservedNotes)
+  expect(clickTimes()).toEqual([.03,.53,1.03,1.53])
+
+  advance(1.12)
+  expect(result.current.positionBeat).toBeCloseTo(1.18)
+  act(()=>result.current.pause())
+  const pausedCount=pianoTimes().length
+  expect(piano.stopAll).toHaveBeenCalled()
+  for (const node of context.nodes) expect(node.stop.mock.calls.at(-1)[0]).toBe(context.currentTime)
+  act(()=>result.current.reservePracticeAudioForLayout?.())
+  expect(pianoTimes()).toHaveLength(pausedCount)
+  expect(vi.getTimerCount()).toBe(0)
+
+  await play(result)
+  expect(result.current.status).toBe('playing')
+  expect(result.current.positionBeat).toBeCloseTo(1.18)
+})
+
+it('uses the preceding paint duration to reserve a bounded practice window', async () => {
+  const {result}=setup(true)
+  await play(result)
+  const context=owned.contexts[0]
+  const piano=owned.samplers[0]
+  const noteTimes=()=>piano.noteOn.mock.calls.map((call:any[])=>call[3])
+  const clickTimes=()=>context.nodes.map((node:any)=>node.start.mock.calls[0][0])
+
+  context.currentTime=.22
+  act(()=>result.current.reservePracticeAudioForLayout(1.6))
+  expect(clickTimes()).toContain(3.53)
+  expect(noteTimes()).toContain(3.53)
+
+  act(()=>result.current.reservePracticeAudioForLayout(15))
+  expect(clickTimes()).toContain(4.03)
+  expect(noteTimes()).toContain(4.03)
+  expect(Math.max(...clickTimes(),...noteTimes())).toBeLessThanOrEqual(4.22)
+  const stopCalls=piano.stopAll.mock.calls.length
+  act(()=>result.current.stop())
+  expect(piano.stopAll.mock.calls.length).toBeGreaterThan(stopCalls)
+  for (const node of context.nodes) expect(node.stop.mock.calls.at(-1)[0]).toBe(context.currentTime)
 })

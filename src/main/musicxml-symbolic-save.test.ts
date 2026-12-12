@@ -1,9 +1,30 @@
 import { chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import * as outputTarget from './output-file-target'
 import { MusicXmlFileSession } from './musicxml-files'
 import { decodeMusicXmlFile, encodeMusicXmlFile } from '../musicxml/container'
+
+const afterOwnedRead = vi.hoisted(() => ({ run: undefined as ((file: unknown) => Promise<void>) | undefined }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    open: async (...args: Parameters<typeof fs.open>) => {
+      const handle = await fs.open(...args)
+      if (args[1] === 'r' && afterOwnedRead.run) {
+        const readFile = handle.readFile.bind(handle)
+        handle.readFile = (async () => {
+          const bytes = await readFile()
+          await afterOwnedRead.run?.(args[0])
+          return bytes
+        }) as typeof handle.readFile
+      }
+      return handle
+    }
+  }
+})
 
 const first = '<score-partwise><work><work-title>Before</work-title></work></score-partwise>'
 const next = first.replace('Before', 'After')
@@ -154,3 +175,82 @@ it.skipIf(process.platform === 'win32').each(['musicxml', 'mxl'])(
     } finally { await rm(folder, { recursive: true, force: true }) }
   }
 )
+
+
+it.each(['musicxml', 'mxl'])('rejects a %s copy if the selected output no longer resolves to the checked destination', async ext => {
+  const folder = await mkdtemp(join(tmpdir(), 'studio-copy-destination-'))
+  const source = join(folder, `source.${ext}`)
+  const chosen = join(folder, `chosen.${ext}`)
+  const retry = join(folder, `retry.${ext}`)
+  const normalizedSource = join(await realpath(folder), `source.${ext}`)
+  const checked = join(await realpath(folder), `checked.${ext}`)
+  const oldSource = Buffer.from(encodeMusicXmlFile(first, source))
+  const session = new MusicXmlFileSession(async () => {})
+  try {
+    await writeFile(source, oldSource)
+    await session.open(source)
+
+    const resolveTarget = outputTarget.resolveOutputFileTarget
+    let sourceChecked = false
+    const resolution = vi.spyOn(outputTarget, 'resolveOutputFileTarget').mockImplementation(async filePath => {
+      if (filePath === source) sourceChecked = true
+      if (filePath === chosen) return sourceChecked ? normalizedSource : checked
+      return resolveTarget(filePath)
+    })
+    try {
+      await expect(session.exportCopy(chosen, next)).rejects.toThrow(/changed on disk/)
+      expect(await readFile(source)).toEqual(oldSource)
+      expect((await readdir(folder)).sort()).toEqual([`source.${ext}`])
+    } finally {
+      resolution.mockRestore()
+    }
+
+    await session.exportCopy(retry, next)
+    expect(decodeMusicXmlFile(await readFile(retry), retry)).toBe(next)
+    expect(await readFile(source)).toEqual(oldSource)
+  } finally {
+    await rm(folder, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform === 'win32').each(
+  ['musicxml', 'mxl'].flatMap(ext => (['during open', 'after open'] as const).map(when => ({ ext, when })))
+)('keeps the opened $ext destination protected when its source link is redirected $when', async ({ ext, when }) => {
+    const folder = await mkdtemp(join(tmpdir(), 'studio-copy-opened-project-'))
+    const source = join(folder, `original.${ext}`)
+    const selected = join(folder, `opened.${ext}`)
+    const newer = join(folder, `moved-selection.${ext}`)
+    const retry = join(folder, `retry.${ext}`)
+    const session = new MusicXmlFileSession(async () => {})
+    try {
+      const original = Buffer.from(encodeMusicXmlFile(first, source))
+      const newerBytes = Buffer.from(encodeMusicXmlFile(first.replace('Before', 'Other score'), newer))
+      await writeFile(source, original)
+      await writeFile(newer, newerBytes)
+      await symlink(`original.${ext}`, selected)
+      const redirect = async () => {
+        await rm(selected)
+        await symlink(`moved-selection.${ext}`, selected)
+      }
+      const resolvedSource = await realpath(source)
+      if (when === 'during open') {
+        afterOwnedRead.run = async file => {
+          if (file !== selected && file !== resolvedSource) return
+          afterOwnedRead.run = undefined
+          await redirect()
+        }
+      }
+      expect(await session.open(selected)).toBe(first)
+      if (when === 'after open') await redirect()
+      expect(await readlink(selected)).toBe(`moved-selection.${ext}`)
+
+      await expect(session.exportCopy(source, next)).rejects.toThrow(/원본 악보/)
+      expect(await readFile(source)).toEqual(original)
+      expect(await readFile(newer)).toEqual(newerBytes)
+      await session.exportCopy(retry, next)
+      expect(decodeMusicXmlFile(await readFile(retry), retry)).toBe(next)
+    } finally {
+      afterOwnedRead.run = undefined
+      await rm(folder, {recursive:true, force:true})
+    }
+  })

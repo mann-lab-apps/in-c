@@ -26,7 +26,8 @@ import {
   buildDotCommand,
   buildDurationCommand,
   buildFilteredDeleteCommand,
-  buildFilteredRangeClipboard,
+  buildFilteredDeleteResult,
+  buildFilteredRangeCopyResult,
   buildFilteredRangePasteCommand,
   buildNoteEntryCommand,
   buildRangeClipboard,
@@ -44,6 +45,55 @@ import {
 } from './editor-state'
 
 describe('editor state', () => {
+  it.each([
+    { operation: 'R conversion', preserve: true },
+    { operation: 'notes-filtered delete', preserve: false },
+    { operation: 'plain delete', preserve: false }
+  ] as const)('handles marked notes during range $operation', ({ operation, preserve }) => {
+    const quarter = TICKS_PER_QUARTER
+    const voice = createVoice({ id: 'voice-1', events: [
+      createNote({ id: 'first', pitch: { step: 'F', octave: 4 }, fermata: true, breathMark: 'breath' }),
+      createNote({ id: 'second', position: createTimePosition(quarter),
+        pitch: { step: 'G', octave: 4 }, breathMark: 'caesura' }),
+      createNote({ id: 'outside', position: createTimePosition(2 * quarter),
+        pitch: { step: 'C', octave: 5 }, duration: createDuration('half') })
+    ] })
+    const peer = createVoice({ id: 'voice-2', events: [
+      createNote({ id: 'peer-note', pitch: { step: 'A', octave: 3 }, duration: createDuration('half') }),
+      createRest({ id: 'peer-rest', position: createTimePosition(2 * quarter),
+        duration: createDuration('half'), breathMark: 'caesura' })
+    ] })
+    const measure = createMeasure({ voices: [voice, peer] })
+    const score = createScore({ parts: [createPart({ staves: [createStaff({ measures: [measure] })] })] })
+    score.hairpins = [{ id: 'peer-hairpin', type: 'crescendo', startEventId: 'peer-note', endEventId: 'peer-rest' }]
+    const selection = createRangeSelection(score, 'first', 'second')!
+    const snapshot = structuredClone(score)
+    const command = preserve
+      ? buildRangeRestCommand(score, selection)
+      : operation === 'notes-filtered delete'
+        ? buildFilteredDeleteCommand(score, selection, { eventTypes: 'notes' })
+        : buildDeleteCommand(score, selection)
+    const edit = applyScoreCommand(score, command!)
+    const edited = edit.score.parts[0].staves[0].measures[0]
+    const replaced = edited.voices[0].events.filter(event => event.position.tick < 2 * quarter)
+
+    expect(replaced.every(event => event.type === 'rest')).toBe(true)
+    if (preserve) {
+      expect(replaced).toMatchObject(voice.events.slice(0, 2).map(({ id, position, duration, fermata, breathMark }) => ({
+        type: 'rest', id, position, duration, fermata, breathMark
+      })))
+    } else {
+      expect(replaced.every(event => !event.fermata && !event.breathMark)).toBe(true)
+    }
+    expect(edited.voices[0].events.at(-1)).toEqual(voice.events.at(-1))
+    expect(edited.voices[1]).toEqual(peer)
+    expect(edit.score.hairpins).toEqual(score.hairpins)
+    expect(validateMeasureRhythm(edited).isExact).toBe(true)
+    const undo = applyScoreCommand(edit.score, edit.undo)
+    expect(undo.score).toEqual(snapshot)
+    expect(applyScoreCommand(undo.score, undo.undo).score).toEqual(edit.score)
+  })
+
   it.each([
     { operation: 'single delete', range: false, convert: false, fifths: 0, alter: 1, midi: 66 },
     { operation: 'single rest conversion', range: false, convert: true, fifths: 1, alter: 0, midi: 65 },
@@ -335,8 +385,39 @@ describe('editor state', () => {
       voiceTwoAddress
     )
 
-    expect(buildFilteredDeleteCommand(score, selection!, { eventTypes: 'rests' }))
-      .toBeUndefined()
+    expect(buildFilteredDeleteResult(score, selection!, { eventTypes: 'rests' }))
+      .toEqual({ deleteBlockedBy: 'filter-mismatch' })
+  })
+
+  it('distinguishes separated rests, an unchanged rest, and a successful merge after filtering', () => {
+    const quarter = createDuration('quarter')
+    const createScoreWithRestPositions = (positions: number[]) => {
+      const events = [0, 1, 2, 3].map(index => {
+        const event = { id: `event-${index}`, position: createTimePosition(index * TICKS_PER_QUARTER), duration: quarter }
+        return positions.includes(index) ? createRest(event) : createNote({ ...event, pitch: { step: 'C', octave: 4 } })
+      })
+      const measure = createMeasure({ voices: [createVoice({ events })] })
+      return createScore({ parts: [createPart({ staves: [createStaff({ measures: [measure] })] })] })
+    }
+    const filter = { eventTypes: 'rests' } as const
+    const separated = createScoreWithRestPositions([0, 2])
+    const separatedSelection = createRangeSelection(separated, 'event-0', 'event-2')!
+    expect(buildFilteredDeleteResult(separated, separatedSelection, filter))
+      .toEqual({ deleteBlockedBy: 'noncontiguous-range' })
+    const isolatedSelection = createRangeSelection(separated, 'event-0', 'event-1')!
+    expect(buildFilteredDeleteResult(separated, isolatedSelection, filter))
+      .toEqual({ deleteBlockedBy: 'unchanged-rest' })
+
+    const adjacent = createScoreWithRestPositions([1, 2])
+    const adjacentSelection = createRangeSelection(adjacent, 'event-0', 'event-2')!
+    const result = buildFilteredDeleteResult(adjacent, adjacentSelection, filter)
+    expect(result.filteredEventCount).toBe(2)
+    expect(result.command).toBeDefined()
+    const applied = applyScoreCommand(adjacent, result.command!)
+    const events = applied.score.parts[0].staves[0].measures[0].voices[0].events
+    expect(events.map(event => [event.type, event.duration.value]))
+      .toEqual([['note', 'quarter'], ['rest', 'half'], ['note', 'quarter']])
+    expect(applyScoreCommand(applied.score, applied.undo).score).toEqual(adjacent)
   })
 
   it('keeps range selection ordered when extending backward', () => {
@@ -442,7 +523,7 @@ describe('editor state', () => {
     expect(readEvent(restResult.score, 'split-rest')).toMatchObject({
       type: 'rest',
       position: {
-        tick: 3_360
+        tick: TICKS_PER_QUARTER / 4
       }
     })
     expect(
@@ -544,7 +625,7 @@ describe('editor state', () => {
     })
     expect(readEvent(added.score, 'rest-half')).toMatchObject({
       type: 'rest',
-      position: { tick: 30_240 }
+      position: { tick: TICKS_PER_QUARTER * 2.25 }
     })
 
     const remove = buildDotCommand(
@@ -654,7 +735,7 @@ describe('editor state', () => {
           value: 'eighth',
           tuplet: { actualNotes: 3, normalNotes: 2 }
         },
-        position: { tick: 4_480 }
+        position: { tick: TICKS_PER_QUARTER / 3 }
       },
       {
         id: 'tuplet-remainder',
@@ -663,11 +744,11 @@ describe('editor state', () => {
           value: 'eighth',
           tuplet: { actualNotes: 3, normalNotes: 2 }
         },
-        position: { tick: 8_960 }
+        position: { tick: (TICKS_PER_QUARTER * 2) / 3 }
       },
       {
         id: 'note-b4',
-        position: { tick: 13_440 },
+        position: { tick: TICKS_PER_QUARTER },
         duration: { value: 'eighth' }
       }
     ])
@@ -757,16 +838,16 @@ describe('editor state', () => {
       {
         id: 'note-a4',
         duration: { value: 'eighth' },
-        position: { tick: 6_720 }
+        position: { tick: TICKS_PER_QUARTER / 2 }
       },
       {
         id: 'note-b4',
         duration: { value: 'eighth' },
-        position: { tick: 13_440 }
+        position: { tick: TICKS_PER_QUARTER }
       },
       {
         id: 'note-c5',
-        position: { tick: 20_160 }
+        position: { tick: TICKS_PER_QUARTER * 1.5 }
       }
     ])
     expect(validateMeasureRhythm(measure).isExact).toBe(true)
@@ -807,12 +888,12 @@ describe('editor state', () => {
           value: 'quarter',
           tuplet: { actualNotes: 3, normalNotes: 2 }
         },
-        position: { tick: 4_480 }
+        position: { tick: TICKS_PER_QUARTER / 3 }
       },
       {
         id: 'note-b4',
         duration: { value: 'eighth' },
-        position: { tick: 13_440 }
+        position: { tick: TICKS_PER_QUARTER }
       }
     ])
     expect(voice.events.some((event) => event.id === 'tuplet-remainder')).toBe(
@@ -868,7 +949,7 @@ describe('editor state', () => {
           value: 'eighth',
           tuplet: { actualNotes: 3, normalNotes: 2 }
         },
-        position: { tick: 4_480 }
+        position: { tick: TICKS_PER_QUARTER / 3 }
       },
       {
         id: 'restored-triplet-rest-1',
@@ -877,12 +958,12 @@ describe('editor state', () => {
           value: 'eighth',
           tuplet: { actualNotes: 3, normalNotes: 2 }
         },
-        position: { tick: 8_960 }
+        position: { tick: (TICKS_PER_QUARTER * 2) / 3 }
       },
       {
         id: 'note-b4',
         duration: { value: 'eighth' },
-        position: { tick: 13_440 }
+        position: { tick: TICKS_PER_QUARTER }
       }
     ])
     expect(voice.tuplets?.[0]).toMatchObject({
@@ -1431,7 +1512,7 @@ describe('editor state', () => {
       'v2-rest',
       voiceTwoAddress
     )
-    const clipboard = buildFilteredRangeClipboard(score, source!, {
+    const { clipboard } = buildFilteredRangeCopyResult(score, source!, {
       eventTypes: 'notes'
     })
     const command = buildFilteredRangePasteCommand(
@@ -1496,9 +1577,17 @@ describe('editor state', () => {
     ])
     const selection = createRangeSelection(score, 'note-1', 'note-2')
 
-    expect(
-      buildFilteredRangeClipboard(score, selection!, { eventTypes: 'notes' })
-    ).toBeUndefined()
+    expect(buildFilteredRangeCopyResult(score, selection!, { eventTypes: 'notes' }))
+      .toEqual({ blockedBy: 'filtered-gap' })
+    expect(buildFilteredRangeCopyResult(score, selection!, { eventTypes: 'notes-and-rests' }).clipboard?.eventCount)
+      .toBe(3)
+    const narrowed = createRangeSelection(score, 'rest-1', 'note-2')!
+    expect(buildFilteredRangeCopyResult(score, narrowed, { eventTypes: 'notes' }).clipboard?.eventCount).toBe(1)
+    const tied = structuredClone(score)
+    const events = tied.parts[0].staves[0].measures[0].voices[0].events
+    if (events[0].type !== 'note') throw new Error('Expected a note')
+    events[0].ties = { start: true }
+    expect(buildFilteredRangeCopyResult(tied, selection!, { eventTypes: 'notes' })).toEqual({})
   })
 
   it('copies a single whole note and pastes it over a full-measure rest', () => {

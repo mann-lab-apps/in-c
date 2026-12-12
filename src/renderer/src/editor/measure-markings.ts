@@ -175,6 +175,37 @@ export function buildMeasureMarkingClipboard(
   return undefined
 }
 
+export function getMeasureMarkingPasteBlock(
+  score: Score,
+  targetMeasureId: string,
+  clipboard: MeasureMarkingClipboard,
+  targetTick = 0
+): 'unavailable-measure' | 'invalid-clipboard' | 'first-staff-only' | 'positions-outside-measure' | undefined {
+  if (!hasUniqueMeasure(score, targetMeasureId)) return 'unavailable-measure'
+  if (clipboard.pasteMode === 'replace-measure' &&
+    !(clipboard.type === 'dynamics' && clipboard.dynamics.length === 1)) return 'invalid-clipboard'
+  const appendSingle = clipboard.pasteMode === 'append-single'
+  if (appendSingle && !(
+    (clipboard.type === 'staff-texts' && clipboard.staffTexts.length === 1) ||
+    (clipboard.type === 'system-texts' && clipboard.systemTexts.length === 1) ||
+    (clipboard.type === 'rehearsal-marks' && clipboard.rehearsalMarks.length === 1) ||
+    (clipboard.type === 'expression-texts' && clipboard.expressionTexts.length === 1) ||
+    (clipboard.type === 'harmonies' && clipboard.harmonies.length === 1)
+  )) return 'invalid-clipboard'
+
+  // The existing XML importer reads these global markings from the first staff.
+  if ((clipboard.type === 'rehearsal-marks' || clipboard.type === 'system-texts') &&
+    !score.parts[0]?.staves[0]?.measures.some(measure => measure.id === targetMeasureId)) return 'first-staff-only'
+
+  if (clipboard.type === 'harmonies' || clipboard.type === 'expression-texts') {
+    const markings = clipboard.type === 'harmonies' ? clipboard.harmonies : clipboard.expressionTexts
+    if (!timedMarkingsFitTarget(score, targetMeasureId, appendSingle ? [{ tick: targetTick }] : markings)) {
+      return 'positions-outside-measure'
+    }
+  }
+  return undefined
+}
+
 export function buildMeasureMarkingPasteCommand(
   score: Score,
   targetMeasureId: string,
@@ -182,18 +213,10 @@ export function buildMeasureMarkingPasteCommand(
   createId: () => string,
   targetTick = 0
 ): ScoreCommand | undefined {
-  if (!hasUniqueMeasure(score, targetMeasureId)) return undefined
-  if(clipboard.pasteMode==='replace-measure'&&!(clipboard.type==='dynamics'&&clipboard.dynamics.length===1))return undefined
-  const appendSingle=clipboard.pasteMode==='append-single'
-  if(appendSingle&&!((clipboard.type==='staff-texts'&&clipboard.staffTexts.length===1)||
-    (clipboard.type==='system-texts'&&clipboard.systemTexts.length===1)||
-    (clipboard.type==='rehearsal-marks'&&clipboard.rehearsalMarks.length===1)||
-    (clipboard.type==='expression-texts'&&clipboard.expressionTexts.length===1)||
-    (clipboard.type==='harmonies'&&clipboard.harmonies.length===1)))return undefined
+  if (getMeasureMarkingPasteBlock(score, targetMeasureId, clipboard, targetTick)) return undefined
+  const appendSingle = clipboard.pasteMode === 'append-single'
 
   if (clipboard.type === 'rehearsal-marks') {
-    // Keep new global markings on the staff read by the existing XML importer.
-    if (!score.parts[0]?.staves[0]?.measures.some(measure => measure.id === targetMeasureId)) return undefined
     const resolve = createGlobalMeasureResolver(score)
     const rehearsalMarks = [...(score.rehearsalMarks ?? []).filter(mark => appendSingle || resolve(mark.measureId) !== targetMeasureId),
       ...clipboard.rehearsalMarks.map(mark => ({ ...mark, id: `rehearsal-${createId()}`, measureId: targetMeasureId }))]
@@ -219,9 +242,6 @@ export function buildMeasureMarkingPasteCommand(
   }
 
   if (clipboard.type === 'system-texts') {
-    // Existing XML import reads system markings from the score's first staff.
-    // Do not create a new off-primary marking that cannot round-trip safely.
-    if (!score.parts[0]?.staves[0]?.measures.some(measure => measure.id === targetMeasureId)) return undefined
     const resolve = createGlobalMeasureResolver(score)
     const systemTexts = [...(score.systemTexts ?? []).filter(text => appendSingle || resolve(text.measureId) !== targetMeasureId),
       ...clipboard.systemTexts.map(text => ({ ...text, id: `system-text-${createId()}`, measureId: targetMeasureId }))]
@@ -237,7 +257,6 @@ export function buildMeasureMarkingPasteCommand(
   if (clipboard.type === 'expression-texts') {
     // A single marking is the relative origin;lists retain their recorded ticks.
     const snapshot=clipboard.expressionTexts.map(text=>({...text,tick:appendSingle?targetTick:text.tick}))
-    if (!timedMarkingsFitTarget(score, targetMeasureId, snapshot)) return undefined
     const expressionTexts = [...(score.expressionTexts ?? []).filter(text => appendSingle || text.measureId !== targetMeasureId),
       ...snapshot.map(text => ({ ...text, id: `expression-text-${createId()}`, measureId: targetMeasureId }))]
     return { type: 'score-expression-texts.update', expressionTexts }
@@ -246,7 +265,6 @@ export function buildMeasureMarkingPasteCommand(
   const snapshot = clipboard.harmonies.map(harmony => ({
     ...structuredClone(harmony), tick: appendSingle ? targetTick : harmony.tick
   }))
-  if (!timedMarkingsFitTarget(score, targetMeasureId, snapshot)) return undefined
   const otherHarmonies = (score.harmonies ?? []).filter(
     (harmony) => appendSingle || harmony.measureId !== targetMeasureId
   )

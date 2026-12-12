@@ -84,6 +84,7 @@ describe('App component shell', () => {
     expect(input).toHaveValue('')
     if (composer) fireEvent.change(input, { target: { value: composer } })
     fireEvent.click(dialog.getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
     await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score.composer).toBe(composer)
@@ -114,7 +115,7 @@ describe('App component shell', () => {
       )
     )
 
-    expect(screen.getByTestId('notation-preview')).toHaveAttribute(
+    expect(await screen.findByTestId('notation-preview')).toHaveAttribute(
       'data-event-count',
       '8'
     )
@@ -130,7 +131,7 @@ describe('App component shell', () => {
     chooseNewScoreTemplate('piano-grand-staff')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
-    expect(screen.getByTestId('notation-preview')).toHaveAttribute(
+    expect(await screen.findByTestId('notation-preview')).toHaveAttribute(
       'data-part-structure',
       'part-1:Piano:2'
     )
@@ -150,7 +151,7 @@ describe('App component shell', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
     fireEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'part-1-staff-2-measure-1-full-measure-rest 선택'
       })
     )
@@ -210,7 +211,7 @@ describe('App component shell', () => {
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
-    expect(screen.getByTestId('notation-preview')).toHaveAttribute(
+    expect(await screen.findByTestId('notation-preview')).toHaveAttribute(
       'data-part-structure',
       'violin-1:Violin I:1|violin-2:Violin II:1|viola:Viola:1|cello:Cello:1'
     )
@@ -251,7 +252,7 @@ describe('App component shell', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
-    expect(screen.getByTestId('notation-preview')).toHaveAttribute(
+    expect(await screen.findByTestId('notation-preview')).toHaveAttribute(
       'data-part-structure',
       'violin-1:Violin I:1|violin-2:Violin II:1|viola:Viola:1|cello:Cello:1'
     )
@@ -275,6 +276,7 @@ describe('App component shell', () => {
     const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('악보')
 
     chooseScoreView('악보 보기', 'part')
@@ -736,7 +738,7 @@ describe('App component shell', () => {
     ['title', '악보 제목 수정', '악보 제목'],
     ['composer', '작곡가 수정', '작곡가'],
     ['partTitle', '파트보 제목 수정', '파트보 제목 입력']
-  ] as const)('metadata.document-scope discards a pending %s draft when another native document arrives', async (_field, action, inputLabel) => {
+  ] as const)('metadata.document-scope preserves a pending %s draft and isolates its callbacks after retry', async (_field, action, inputLabel) => {
     window.history.replaceState({}, '', '/?fixture=single-voice-mvp')
     const { createNativeProject, encodeNativeProject, decodeNativeProject } = await import('../../project/schema')
     const first = createNativeProject(parseMusicXml(richPartExportMusicXml))
@@ -759,7 +761,16 @@ describe('App component shell', () => {
     const oldInput = screen.getByRole('textbox', { name: inputLabel })
     fireEvent.compositionStart(oldInput)
     fireEvent.change(oldInput, { target: { value: '이전 문서의 미확정 초안' } })
-    await act(async () => finish({ filePath: '/scores/second.chromatics', fileName: 'second.chromatics', contents: encodeNativeProject(second) }))
+    const secondFile = { filePath: '/scores/second.chromatics', fileName: 'second.chromatics', contents: encodeNativeProject(second) }
+    await act(async () => finish(secondFile))
+    await screen.findByText('미확정 입력을 확정하거나 취소한 뒤 악보를 열어 주세요.')
+    expect(oldInput).toHaveValue('이전 문서의 미확정 초안')
+    expect(playbackMockState.lastScore).toEqual(first.score)
+
+    fireEvent.compositionEnd(oldInput)
+    fireEvent.keyDown(oldInput, { key: 'Escape' })
+    vi.mocked(window.inC.project.open).mockResolvedValueOnce(secondFile)
+    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
     await screen.findByText('second.chromatics을 열었습니다.')
     expect(screen.queryByRole('textbox', { name: inputLabel })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '악보 제목 수정' })).toHaveTextContent('Second document')
@@ -1536,7 +1547,7 @@ describe('App component shell', () => {
     expect(window.inC.project.save).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
-    expect(screen.queryByText(diagnostic)).not.toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByText(diagnostic)).not.toBeInTheDocument())
   })
 
   it('studio.recovery-feedback preserves edits and one undo through background failure and manual project save', async () => {
@@ -1544,7 +1555,7 @@ describe('App component shell', () => {
     const { App } = await import('./App'); render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
     fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
-    fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
+    fireEvent.click(await screen.findByRole('button', { name: '음표 입력 전환, 단축키 N' }))
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC' })
     const preview = screen.getByTestId('notation-preview'), pitches = preview.getAttribute('data-event-pitches'), selected = preview.getAttribute('data-selected-event-id')
     const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
@@ -1585,7 +1596,7 @@ describe('App component shell', () => {
       fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
       await screen.findByText('최근 응답보다 새 문서')
     }
-    const status = screen.getByRole('status', { name: '편집 및 파일 상태' }), before = status.textContent
+    const status = await screen.findByRole('status', { name: '편집 및 파일 상태' }), before = status.textContent
     const preview = screen.getByTestId('notation-preview'), selected = preview.getAttribute('data-selected-event-id')
     await act(async () => fail(new Error('QA obsolete startup list error')))
     expect(status).toHaveTextContent(before!)
@@ -1594,7 +1605,7 @@ describe('App component shell', () => {
     expect(preview).toHaveAttribute('data-selected-event-id', selected)
   })
 
-  it.each(['success', 'failure'] as const)('ignores late startup recovery %s after opening another document', async outcome => {
+  it.each(['success', 'failure'] as const)('checks late startup recovery %s before opening another document', async outcome => {
     window.history.replaceState({}, '', '/')
     const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
     const project = createNativeProject(parseMusicXml(richPartExportMusicXml))
@@ -1605,7 +1616,7 @@ describe('App component shell', () => {
     const { App } = await import('./App')
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-    await screen.findByText('Expanded Part Export')
+    expect(screen.queryByText('Expanded Part Export')).not.toBeInTheDocument()
     await act(async () => {
       if (outcome === 'success') finish({ score: project.score, project, metadata: { title: 'Previous session', updatedAt: '2026-09-13T00:00:00Z', version: 'test' } })
       else fail(new Error('Stale recovery read'))
@@ -1613,10 +1624,11 @@ describe('App component shell', () => {
     expect(screen.queryByRole('dialog', { name: '자동저장 복구' })).not.toBeInTheDocument()
     expect(screen.queryByText(/Stale recovery read/)).not.toBeInTheDocument()
     expect(window.inC.autosave.clear).not.toHaveBeenCalled()
-    expect(screen.getByText('Expanded Part Export')).toBeInTheDocument()
+    expect(await screen.findByText('Expanded Part Export')).toBeInTheDocument()
+    expect(window.confirm).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0)
   })
 
-  it.each(['success', 'failure'] as const)('keeps a confirmed new score after late startup recovery %s', async outcome => {
+  it.each(['success', 'failure'] as const)('checks late startup recovery %s before accepting a new score', async outcome => {
     window.history.replaceState({}, '', '/')
     const { createNativeProject } = await import('../../project/schema')
     const project = createNativeProject(parseMusicXml(richPartExportMusicXml))
@@ -1629,16 +1641,16 @@ describe('App component shell', () => {
     const wizard=within(screen.getByRole('dialog', { name: '새 악보 만들기' }))
     fireEvent.change(wizard.getByRole('textbox', { name: '제목' }), { target: { value: 'Current confirmed score' } })
     fireEvent.click(wizard.getByRole('button', { name: '만들기' }))
-    const current=structuredClone(playbackMockState.lastScore)
-    const address=screen.getByTestId('notation-preview').getAttribute('data-selected-event-address')
+    expect(screen.queryByTestId('notation-preview')).not.toBeInTheDocument()
     await act(async () => {
       if(outcome==='success')finish({ score: project.score, project,
         metadata: { title: 'Previous recovery', updatedAt: '2026-10-27T00:00:00Z', version: 'test' } })
       else fail(new Error('Old startup recovery failure'))
     })
-    expect(playbackMockState.lastScore).toEqual(current)
+    expect(window.confirm).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0)
     expect(screen.getByRole('button', { name: '악보 제목 수정' })).toHaveTextContent('Current confirmed score')
-    expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-address',address!)
+    const current = structuredClone(playbackMockState.lastScore)
+    expect(current?.title).toBe('Current confirmed score')
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     expect(screen.queryByRole('dialog', { name: '자동저장 복구' })).toBeNull()
     expect(screen.queryByText(/Old startup recovery failure|Previous recovery/)).toBeNull()
@@ -2163,6 +2175,7 @@ describe('App component shell', () => {
     const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('악보')
     chooseScoreView('악보 보기', 'part')
     chooseScoreView('파트보 선택', 'cello')
@@ -2232,6 +2245,7 @@ describe('App component shell', () => {
     const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
     chooseNewScoreTemplate('duet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('악보')
 
     const partName = screen.getByLabelText('현재 파트 이름')
@@ -2793,6 +2807,7 @@ describe('App component shell', () => {
         { name: '만들기' }
       )
     )
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
 
@@ -2872,7 +2887,7 @@ describe('App component shell', () => {
       fileName: selectedFile.fileName
     })
     expect(
-      await screen.findByText('sketch.musicxml을 MusicXML로 내보냈습니다.')
+      await screen.findByText('sketch.musicxml에 저장했습니다.')
     ).toBeInTheDocument()
   })
 
@@ -3326,10 +3341,13 @@ describe('App component shell', () => {
     expect(selectionFilter).toHaveTextContent('전체')
     chooseSelectionFilter('선택 필터', 'rests')
     expect(within(contextStrip).getByText('쉼표만')).toBeInTheDocument()
-    expect(fileTools.getByLabelText('음표 지우기')).toBeDisabled()
+    const clearNote = fileTools.getByLabelText('음표 지우기')
+    expect(clearNote).toHaveAttribute('aria-disabled', 'true')
+    expect(clearNote).toHaveAccessibleDescription('선택 필터와 일치하는 이벤트를 선택해 주세요.')
     chooseSelectionFilter('선택 필터', 'notes')
     expect(within(contextStrip).getByText('음표만')).toBeInTheDocument()
-    expect(fileTools.getByLabelText('음표 지우기')).not.toBeDisabled()
+    expect(clearNote).toBeEnabled()
+    expect(clearNote).not.toHaveAttribute('aria-disabled', 'true')
     expect(
       within(workspace).queryByRole('button', { name: 'PDF 변환' })
     ).not.toBeInTheDocument()

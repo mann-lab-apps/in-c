@@ -22,4 +22,28 @@ describe('application menu command focus ownership',()=>{
   const item=screen.getByRole('menuitem',{name:'제목 편집'});item.focus();fireEvent.click(item)
   expect(owner).toBe(trigger);expect(screen.getByRole('textbox',{name:'실제 편집 필드'})).toHaveFocus()
  })
+ it('lets keyboard navigation reach an explained disabled command without dispatching it', () => {
+  const clear = vi.fn()
+  const settings = vi.fn()
+  const reason = '잇단음표 그룹을 유지하기 위해 선택한 쉼표를 지울 수 없습니다.'
+  render(<StudioApplicationMenu theme="dark" menus={[{ id: 'edit', label: '편집', commands: [
+    { id: 'undo', label: '실행 취소', disabled: true, onSelect: vi.fn() },
+    { id: 'clear', label: '선택 범위 지우기', disabled: true, disabledReason: reason, onSelect: clear },
+    { id: 'settings', label: '단축키 설정…', onSelect: settings }
+  ] }]} />)
+  const trigger = screen.getByRole('button', { name: '편집' })
+  fireEvent.click(trigger)
+  const command = screen.getByRole('menuitem', { name: '선택 범위 지우기' })
+  expect(screen.getByText(reason)).toBeVisible()
+  expect(command).toHaveAccessibleDescription(reason)
+  expect(command).toHaveAttribute('aria-disabled', 'true')
+  screen.getByRole('menuitem', { name: '단축키 설정…' }).focus()
+  fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+  expect(command).toHaveFocus()
+  fireEvent.click(command)
+  expect(clear).not.toHaveBeenCalled()
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.keyDown(command, { key: 'Escape' })
+  expect(trigger).toHaveFocus()
+ })
 })

@@ -14,7 +14,7 @@ interface Props {
   edits: number
   playback: string
   beat: string
-  result?: { tone: string; message: string }
+  result?: { tone: string; message: string; notice?: string }
   technicalDetails?: ReactNode
 }
 
@@ -60,6 +60,7 @@ export function StudioStatusBar(props: Props) {
     <Text variant="numeric">{props.edits}회 수정</Text>
     <Text variant="description">{props.playback}</Text>
     <Text variant="numeric">{props.beat}</Text>
+    {props.result?.notice ? <Text variant="description">{props.result.notice}</Text> : null}
     {props.result ? <Text variant="description"
       className={`editor-status__result studio-status__result${props.result.tone === 'error' ? ' is-error' : ''}`}>
       {props.result.message}

@@ -30,5 +30,6 @@ it('keeps invalid pickup drafts local and protects IME before creation',async()=
  for(const value of ['0','-1','1.5','','8','999']){fireEvent.change(f,{target:{value}});fireEvent.submit(form);expect(f).toHaveAttribute('aria-invalid','true');expect(playbackMockState.lastScore).toEqual(before)}
  fireEvent.change(f,{target:{value:'2'}});fireEvent.compositionStart(f);fireEvent.submit(form);expect(playbackMockState.lastScore).toEqual(before);fireEvent.compositionEnd(f)
  fireEvent.click(d.getByRole('checkbox',{name:'첫 마디를 못갖춘마디로 만들기'}));fireEvent.submit(form)
+ await waitFor(()=>expect(screen.queryByRole('dialog',{name:'새 악보 만들기'})).not.toBeInTheDocument())
  expect(playbackMockState.lastScore!.parts[0].staves[0].measures[0].timing).toEqual({type:'regular'})
 })

@@ -103,3 +103,85 @@ it.each(['success', 'failure'].flatMap(result => ['confirm', 'cancel'].map(actio
     noUndo()
   }
 )
+
+it.each([
+  { result: 'success', cancelBeforeResponse: false },
+  { result: 'failure', cancelBeforeResponse: false },
+  { result: 'success', cancelBeforeResponse: true },
+])('studio.metadata-guide-lifecycle handles earlier copy $result with cancel before response $cancelBeforeResponse', async ({result, cancelBeforeResponse}) => {
+  const source = await setup()
+  let completeCopy!: (value: { filePath: string; fileName: string }) => void
+  let failCopy!: (error: Error) => void
+  const copy = vi.mocked(window.inC.musicXml.exportCopy)
+  copy.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    completeCopy = resolve
+    failCopy = reject
+  }))
+  openStudioWorkspace('내보내기')
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  await waitFor(() => expect(copy).toHaveBeenCalledOnce())
+
+  const input = edit('악보 제목')
+  await blocked(input)
+  const cancelTitle = () => {
+    fireEvent.keyDown(input, { key: 'Escape' })
+    fireEvent.blur(input)
+  }
+  if (cancelBeforeResponse) cancelTitle()
+
+  await act(async () => {
+    if (result === 'success') completeCopy({ filePath: '/fixture/earlier.mxl', fileName: 'earlier.mxl' })
+    else failCopy(new Error('Earlier MusicXML copy failed'))
+  })
+
+  if (cancelBeforeResponse) {
+    expect(status()).toHaveTextContent('earlier.mxl로 MusicXML을 내보냈습니다.')
+  } else {
+    expect(status()).toHaveTextContent(guidance)
+    expect(screen.queryByRole('group', { name: 'MusicXML 내보내기 기술 정보' })).not.toBeInTheDocument()
+    expect(input).toHaveValue('새 정보')
+    expect(input).toHaveFocus()
+    cancelTitle()
+    expect(status()).toHaveTextContent('악보 정보 입력을 취소했습니다.')
+  }
+
+  expect(window.inC.project.save).not.toHaveBeenCalled()
+  expect(playbackMockState.lastScore).toEqual(source.score)
+  await act(async () => shortcut())
+  expect(window.inC.project.save).toHaveBeenCalledOnce()
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)).toEqual(source)
+})
+
+it.each(['pending', 'cancel', 'confirm'] as const)(
+  'reports only the appropriate omissions when a MusicXML copy settles with a %s draft',
+  async action => {
+    await setup()
+    let complete!: (file: { filePath: string; fileName: string }) => void
+    const copy = vi.mocked(window.inC.musicXml.exportCopy)
+    copy.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
+    openStudioWorkspace('내보내기')
+    fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+    await waitFor(() => expect(copy).toHaveBeenCalledOnce())
+    expect(copy.mock.calls[0][0].contents).toContain('Original part title')
+    const input = edit('파트보 제목 입력')
+    fireEvent.change(input, { target: { value: '늦게 입력한 제목' } })
+    if (action !== 'pending') fireEvent.keyDown(input, { key: action === 'confirm' ? 'Enter' : 'Escape' })
+
+    await act(async () => complete({ filePath: '/fixture/first-copy.mxl', fileName: 'first-copy.mxl' }))
+    expect(status()).toHaveTextContent('first-copy.mxl로 MusicXML을 내보냈습니다.')
+    expect(copy.mock.calls[0][0].contents).not.toContain('늦게 입력한 제목')
+    if (action === 'pending') {
+      expect(status()).toHaveTextContent('입력 중인 미확정 값은 포함되지 않았습니다.')
+      expect(status()).toHaveTextContent('다시 내보내세요.')
+      expect(input).toHaveValue('늦게 입력한 제목')
+      expect(input).toHaveFocus()
+    } else {
+      expect(status()).not.toHaveTextContent('입력 중인 미확정 값은 포함되지 않았습니다.')
+    }
+    if (action === 'confirm') {
+      expect(status()).toHaveTextContent('내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.')
+    } else {
+      expect(status()).not.toHaveTextContent('내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.')
+    }
+  }
+)

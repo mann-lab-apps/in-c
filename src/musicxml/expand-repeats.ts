@@ -42,7 +42,15 @@ export function expandScoreRepeatsForMusicXml(score:Score):Score {
     for(const v of m.voices){
       // A voice is a continuing owner, not a per-measure event identity.
       for(const e of v.events){const original=e.id;e.id=id('event',occurrence,original);eventSource.set(e.id,original);if(e.type==='note')delete e.ties}
-      for(const t of v.tuplets??[]){t.id=id('tuplet',occurrence,t.id);t.eventIds=t.eventIds.map(e=>id('event',occurrence,e))}
+      for (const group of v.tuplets ?? []) {
+        group.id = id('tuplet', occurrence, group.id)
+        if (group.parentId) group.parentId = id('tuplet', occurrence, group.parentId)
+        group.eventIds = group.eventIds.map(event => id('event', occurrence, event))
+      }
+      for (const pair of v.tremoloPairs ?? []) {
+        pair.startEventId = id('event', occurrence, pair.startEventId)
+        pair.endEventId = id('event', occurrence, pair.endEventId)
+      }
     }
     return m
   })}))}))

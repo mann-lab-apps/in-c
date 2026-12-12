@@ -58,4 +58,60 @@ describe('Restored print source completion', () => {
    expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(current)
   })
  }
+
+ for (const format of ['PDF', 'PNG'] as const) {
+  it.each(['pending', 'canceled', 'confirmed'] as const)(`print completion includes the appropriate ${format} notices for a %s draft`, async action => {
+   window.history.replaceState({}, '', '/?fixture=release-test')
+   const { App } = await import('./App')
+   render(<App />)
+   const before = structuredClone(playbackMockState.lastScore!)
+   let finish!: () => void
+   if (format === 'PDF') {
+    vi.mocked(window.inC.pdf.save).mockImplementationOnce(() => new Promise(resolve => {
+     finish = () => resolve({ fileName: 'first.pdf' })
+    }))
+   } else {
+    vi.mocked(window.inC.png.save).mockImplementationOnce(() => new Promise(resolve => {
+     finish = () => resolve({ filePath: '/scores/first.png', fileName: 'first.png', pageCount: 1, kind: 'file' })
+    }))
+   }
+   openStudioWorkspace('내보내기')
+   fireEvent.click(screen.getByRole('button', { name: format === 'PDF' ? 'PDF 변환' : 'PNG 내보내기' }))
+   await waitFor(() => expect(finish).toBeDefined())
+   const snapshot = document.querySelector(format === 'PDF' ? '.studio-pdf-snapshot' : '.studio-image-snapshot')!
+   expect(snapshot.querySelector('.metadata-display--title')).toHaveTextContent(before.title!)
+   fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
+   fireEvent.click(screen.getByRole('button', { name: '악보 제목 편집' }))
+   const field = screen.getByRole<HTMLInputElement>('textbox', { name: '악보 제목' })
+   act(() => field.focus())
+   fireEvent.change(field, { target: { value: 'Draft print title' } })
+   if (action !== 'pending') fireEvent.keyDown(field, { key: action === 'confirmed' ? 'Enter' : 'Escape' })
+
+   await act(async () => finish())
+   const footer = document.querySelector('.studio-status__result')!
+   const messages = [footer]
+   if (format === 'PNG') messages.push(screen.getByRole('region', { name: '내보내기 작업' }))
+   for (const item of messages) {
+    expect(item).toHaveTextContent(`first.${format.toLowerCase()}`)
+    if (action === 'pending') {
+     expect(item).toHaveTextContent('입력 중인 미확정 값은 포함되지 않았습니다.')
+     expect(item).toHaveTextContent('다시 출력하세요.')
+    } else {
+     expect(item).not.toHaveTextContent('입력 중인 미확정 값은 포함되지 않았습니다.')
+    }
+    if (action === 'confirmed') {
+     expect(item).toHaveTextContent('출력 시작 이후의 수정')
+    } else {
+     expect(item).not.toHaveTextContent('출력 시작 이후의 수정')
+    }
+   }
+   if (action === 'pending') {
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('Draft print title')
+   }
+   expect(playbackMockState.lastScore!.title).toBe(action === 'confirmed' ? 'Draft print title' : before.title)
+   expect(window.inC.autosave.clear).not.toHaveBeenCalled()
+  })
+ }
+
 })

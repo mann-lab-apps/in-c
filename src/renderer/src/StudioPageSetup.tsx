@@ -1,6 +1,6 @@
 import { Button, Checkbox, IconButton, Input, Select, Slider, Text, Tooltip } from '@ddirori/ui'
 import { RotateCcw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEventHandler } from 'react'
 import type { ScorePageSetup } from '../../score-core'
 import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
@@ -9,6 +9,7 @@ import './studio-page-setup.css'
 type Setup = Required<ScorePageSetup>
 interface Props {
   theme: 'light' | 'dark'
+  onNavigationKeyDown?: KeyboardEventHandler<HTMLElement>
   value: Setup
   preset: string
   presets: readonly {value: string; label: string}[]
@@ -32,6 +33,7 @@ export function StudioPageSetup(props: Props) {
       if(event.nativeEvent.isComposing || event.keyCode === 229) event.stopPropagation()
     }}
     onKeyDown={event => {
+      props.onNavigationKeyDown?.(event)
       if(!event.ctrlKey && !event.metaKey && !event.altKey &&
         ((event.target as HTMLElement).closest('[role="combobox"]') || event.key === 'Enter' || event.key === ' ')) event.stopPropagation()
     }}>

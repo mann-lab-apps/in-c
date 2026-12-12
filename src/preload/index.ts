@@ -3,6 +3,8 @@ import { studioDisplayName } from '../desktop-identity'
 import type { NativeProject } from '../project/schema'
 import type { NativeBackupEntry } from '../project/backups'
 import type { PngExportInput, PngExportResult } from '../image-export/png'
+import type { MusicXmlOrigin } from '../main/autosave-files'
+export type { MusicXmlOrigin }
 
 const openMusicXmlChannel = 'musicxml:open'
 const saveMusicXmlChannel = 'musicxml:save'
@@ -33,6 +35,7 @@ export interface ScoreFile {
 
 type OpenScoreFile = ScoreFile & { contents: string }
 type SaveScoreFileInput = { filePath?: string; expectedRevision?: string; suggestedName: string; contents: string }
+type MusicXmlFile = ScoreFile & { origin?: MusicXmlOrigin }
 
 const api = {
   appName: studioDisplayName,
@@ -51,13 +54,14 @@ const api = {
     electron: process.versions.electron
   },
   musicXml: {
-    exportCopy: (input: { filePath?: string; suggestedName: string; contents: string }) =>
+    exportCopy: (input: { filePath?: string; suggestedName: string; contents: string; protectedOrigin?: MusicXmlOrigin }) =>
       ipcRenderer.invoke(exportMusicXmlChannel, input) as Promise<{
         filePath: string
         fileName: string
       } | null>,
-    open: () => ipcRenderer.invoke(openMusicXmlChannel) as Promise<OpenScoreFile | null>,
-    save: (input: SaveScoreFileInput) => ipcRenderer.invoke(saveMusicXmlChannel, input) as Promise<ScoreFile | null>
+    open: () => ipcRenderer.invoke(openMusicXmlChannel) as Promise<(MusicXmlFile & { contents: string }) | null>,
+    save: (input: SaveScoreFileInput & { protectedOrigin?: MusicXmlOrigin }) =>
+      ipcRenderer.invoke(saveMusicXmlChannel, input) as Promise<MusicXmlFile | null>
   },
   pdf: {
     save: (input: { filePath?: string; suggestedName: string }) =>
@@ -82,13 +86,16 @@ const api = {
       ipcRenderer.invoke(readAutosaveChannel) as Promise<{
         score: unknown
         project?: NativeProject
+        musicXmlOrigin?: MusicXmlOrigin
         metadata: {
           title: string
           updatedAt: string
           version: string
         }
       } | null>,
-    write: (input: { score: unknown; title: string; project?: NativeProject }) =>
+    write: (input: {
+      score: unknown; title: string; project?: NativeProject; allowScoreOnlyFallback?: boolean; musicXmlOrigin?: MusicXmlOrigin
+    }) =>
       ipcRenderer.invoke(writeAutosaveChannel, input) as Promise<{
         title: string
         updatedAt: string
@@ -106,7 +113,8 @@ const api = {
         addRecentMusicXmlChannel,
         input
       ) as Promise<RecentMusicXmlFile[]>,
-    open: (input: { filePath: string }) => ipcRenderer.invoke(openRecentMusicXmlChannel, input) as Promise<OpenScoreFile>,
+    open: (input: { filePath: string }) =>
+      ipcRenderer.invoke(openRecentMusicXmlChannel, input) as Promise<OpenScoreFile & { origin?: MusicXmlOrigin }>,
     remove: (input: { filePath: string }) =>
       ipcRenderer.invoke(
         removeRecentMusicXmlChannel,

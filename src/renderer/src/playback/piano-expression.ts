@@ -31,9 +31,9 @@ export function expressPianoScore(score: Score, timeline: PlaybackTimeline, natu
     const isBeat = source ? Math.abs(source.beat / source.unit - Math.round(source.beat / source.unit)) < 1e-6 : false
     const expression = natural ? (isDownbeat ? 1.03 : isBeat ? 1 : .98) : 1
     const accent = articulation.includes('marcato') ? 1.18 : articulation.includes('accent') ? 1.1 : 1
-    const durationScale = articulation.includes('staccato') && !event.tiedEvents?.length ? .5 : 1
+    const durationScale = !event.alternatingTremolo && articulation.includes('staccato') && !event.tiedEvents?.length ? .5 : 1
     const durationBeats = event.durationBeats * durationScale
-    const shift = event.tremolo || event.ornaments?.length ? 0 : offsets.get(event.startBeat) ?? 0
+    const shift = event.alternatingTremolo || event.tremolo || event.ornaments?.length ? 0 : offsets.get(event.startBeat) ?? 0
     return { ...event, startBeat: Math.max(0, event.startBeat + shift), durationBeats,
       velocityStart: Math.min(.24, event.velocityStart * expression * accent),
       velocityEnd: Math.min(.24, event.velocityEnd * expression * accent) }

@@ -14,10 +14,15 @@ it('explains each ornament performance scope in the actual Help handbook without
   fireEvent.change(within(dialog).getByRole('searchbox', { name: '사용설명서 검색' }), { target: { value: '모르덴트' } })
   fireEvent.click(within(dialog).getByRole('button', { name: /트릴·모르덴트·턴과 트레몰로$/ }))
   const article = within(dialog).getByRole('article', { name: '사용설명서 본문' })
-  for (const label of ['모르덴트', '프랄트릴러', '턴']) {
+  for (const [label, notes] of [
+    ['모르덴트', '본음·아래 보조음·본음'],
+    ['프랄트릴러', '본음·위 보조음·본음'],
+    ['턴', '위 보조음·본음·아래 보조음·본음']
+  ]) {
     const row = within(article).getByRole('row', { name: new RegExp('^' + label + ' ') })
-    expect(row).toHaveTextContent('별도 음열 없음·본음 유지')
     expect(row).toHaveTextContent('표기·저장 지원')
+    expect(row).toHaveTextContent(`지원되는 단일 음표에서 ${notes}`)
+    expect(row).toHaveTextContent('장식 음열 포함·충돌 또는 해상도 한계 시 본음과 안내')
   }
   expect(within(article).getByRole('row', { name: /^트릴 / })).toHaveTextContent('보조음과 교대')
   const midiHelp = within(article).getByRole('link', { name: 'MIDI 손실 안내' })

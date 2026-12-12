@@ -36,3 +36,44 @@ it('owns a loop pump failure and cancels future work before reporting it',()=>{
  transport.start(fixture(),1,120,{},false,loop);s.noteOn.mockImplementation(()=>{throw error});s.context.currentTime=.4
  vi.advanceTimersByTime(20);expect(fail).toHaveBeenCalledExactlyOnceWith(error);expect(vi.getTimerCount()).toBe(0);expect(s.stopAll).toHaveBeenCalled()
 })
+
+it.each([1, 1.5])('finishes the initial loop plan before starting the audio clock at beat %s', fromBeat => {
+  const s = sampler()
+  const timeline = fixture()
+  const events = timeline.events
+  let planningStarted = false
+  Object.defineProperty(timeline, 'events', {
+    get() {
+      if (!planningStarted) {
+        planningStarted = true
+        s.context.currentTime += .06
+      }
+      return events
+    }
+  })
+  const transport = new PianoTransport(s as unknown as PianoSampler)
+  const origin = transport.start(timeline, fromBeat, 120, {}, false, loop)
+  expect(planningStarted).toBe(true)
+  expect(origin).toBeCloseTo(.09)
+  expect(s.noteOn.mock.calls[0]?.[3]).toBeCloseTo(origin)
+  expect(s.noteOn.mock.calls[0]?.[4]).toBeCloseTo((fromBeat - 1) * .5)
+  expect(s.limitNoteAt.mock.calls[0]?.[1]).toBeCloseTo(origin + (3 - fromBeat) * .5)
+})
+
+it('prepares the following lap before arming the clock when both laps fit in the lookahead', () => {
+  const s = sampler()
+  const timeline = fixture()
+  const filter = timeline.events.filter.bind(timeline.events)
+  const prepare = vi.spyOn(timeline.events, 'filter').mockImplementation((...args) => {
+    s.context.currentTime += .06
+    return filter(...args)
+  })
+  const transport = new PianoTransport(s as unknown as PianoSampler)
+  const origin = transport.start(timeline, 1, 120, {}, false, { ...loop, endBeat: 2 })
+  expect(prepare).toHaveBeenCalledTimes(2)
+  expect(origin).toBeCloseTo(.15)
+  const attacks = s.noteOn.mock.calls.filter(call => call[1] === 61)
+  expect(attacks.map(call => call[0])).toEqual(['loop:0:1:0:0', 'loop:1:1:0:0'])
+  expect(attacks[0]?.[3]).toBeCloseTo(origin)
+  expect(attacks[1]?.[3]).toBeCloseTo(origin + .5)
+})

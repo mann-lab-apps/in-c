@@ -1,3 +1,4 @@
+import { TICKS_PER_QUARTER } from '../score-core'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { parseMusicXml } from '../musicxml/parse'
@@ -44,9 +45,10 @@ describe('native project schema', () => {
   })
 
   it('migrates version 1 without changing its source and preserves version 2 span geometry', () => {
-    const legacy = { ...source(), version: 1 }
+    const projectBeforeMigration = source()
+    const legacy = { ...JSON.parse(encodeNativeProject(projectBeforeMigration)), version: 1 }
     const contents = JSON.stringify(legacy)
-    expect(decodeNativeProject(contents)).toEqual({ ...legacy, version: 2 })
+    expect(decodeNativeProject(contents)).toEqual(projectBeforeMigration)
     expect(JSON.stringify(legacy)).toBe(contents)
     const project = source()
     project.score.hairpins![0].engraving = { placement: 'above', offsetX: 0.5, offsetY: -1, height: 3 }
@@ -118,4 +120,28 @@ describe('native project schema', () => {
     part.staves[0]!.measures[0]!.voices[0]!.events = []
     expect(() => validateNativeProject(snapshot)).not.toThrow()
   })
+})
+
+it('keeps legacy tick values on disk and uses v6 for an exact non-legacy anchor', () => {
+  const project = source()
+  const part = project.score.parts[0]
+  const staff = part.staves[0]
+  const measure = staff.measures[0]
+  const tick = TICKS_PER_QUARTER
+  project.score.tempoEvents = [{ id: 'tempo-two', measureId: measure.id, tick, bpm: 100, beatUnit: 'quarter', dots: 0 }]
+  project.score.pedalEvents = [{ id: 'pedal-two', partId: part.id, staffId: staff.id, measureId: measure.id, tick, value: 0 }]
+  project.score.expressionTexts = [{ id: 'text-two', measureId: measure.id, tick, text: 'poco' }]
+  project.score.harmonies = [{ id: 'harmony-two', measureId: measure.id, tick, text: 'C' }]
+  const contents = encodeNativeProject(project)
+  const wire = JSON.parse(contents)
+  expect(wire.version).toBe(2)
+  for (const key of ['tempoEvents', 'pedalEvents', 'expressionTexts', 'harmonies']) {
+    expect(wire.score[key][0].tick).toBe(13440)
+  }
+  expect(decodeNativeProject(contents)).toEqual(project)
+  const fine = structuredClone(project.score)
+  fine.tempoEvents![0].tick = 4 * tick / 9
+  const upgraded = createNativeProject(fine)
+  expect(upgraded.version).toBe(6)
+  expect(decodeNativeProject(encodeNativeProject(upgraded))).toEqual(upgraded)
 })

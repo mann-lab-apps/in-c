@@ -1,6 +1,7 @@
 // Shared App integration harness; product mocks and hooks unchanged.
 import '@testing-library/jest-dom/vitest'
 
+import { eventMarkLabel, eventMarks, eventMarkSelectionKey, type EventMarkReference } from './editor/notation-navigation'
 import { useMemo } from 'react'
 
 import {
@@ -188,6 +189,8 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
     onSelectEventRange,
     onSelectLyric,
     onSelectRehearsalMark,
+    selectedEventMark,
+    onSelectEventMark,
     selectedRehearsalMarkId,
     onSelectSystemText,
     selectedSystemTextId,
@@ -250,6 +253,8 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
     ) => void
     onSelectLyric?: (eventId: string, verse: number) => void
     onSelectRehearsalMark?: (reference: {id:string;measureId:string}) => void
+    selectedEventMark?: EventMarkReference
+    onSelectEventMark?: (reference: EventMarkReference) => void
     selectedRehearsalMarkId?:string
     onSelectSystemText?:(reference:{id:string;measureId:string})=>void
     inputPosition?:{address:{partId:string;staffId:string;measureId:string;voiceId:string};tick:number}
@@ -267,7 +272,7 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
       measureId: string,
       position: { x: number; y: number }
     ) => void
-    onSelectMeasure: (measureId: string) => void
+    onSelectMeasure: (measureId: string, extendRange?: boolean) => void
     selectedEventId?: string
     selectedEventIds?: string[]
     selectedMeasureId?: string
@@ -497,7 +502,7 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
         <button
           aria-label={`${measure.number}마디 선택`}
           key={`${measure.id}-select`}
-          onClick={() => onSelectMeasure(measure.id)}
+          onClick={event => onSelectMeasure(measure.id, event.shiftKey)}
           onContextMenu={(event) => {
             event.preventDefault()
             onOpenMeasureContextMenu(measure.id, {
@@ -513,7 +518,7 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
         partIndex === 0 && staffIndex === 0 ? [] : staff.measures.map(measure => (
           <button key={`${part.id}-${staff.id}-${measure.id}-context`}
             aria-label={`${part.name} 보표 ${staffIndex + 1} · ${measure.number}마디 선택`}
-            onClick={() => onSelectMeasure(measure.id)}
+            onClick={event => onSelectMeasure(measure.id, event.shiftKey)}
             onContextMenu={event => {
               event.preventDefault()
               onOpenMeasureContextMenu(measure.id, { x: event.clientX, y: event.clientY })
@@ -600,6 +605,18 @@ vi.mock('./notation/NotationPreview', async importOriginal => ({
             if(measure)onSelectSystemText?.({id:text.id,measureId:measure.id})
           }}/>
         </span>
+      ))}
+      {onSelectEventMark && score.parts.flatMap(part => part.staves.flatMap(staff =>
+        staff.measures.flatMap(measure => measure.voices.flatMap(voice =>
+          voice.events.flatMap(event => eventMarks(event).map(mark => {
+            const reference = { id: event.id, address: { partId: part.id, staffId: staff.id, measureId: measure.id, voiceId: voice.id }, ...mark }
+            const key = eventMarkSelectionKey(reference)
+            const label = eventMarkLabel(mark)
+            return <button key={key} type="button" aria-label={`${label} 선택`}
+              aria-pressed={selectedEventMark ? eventMarkSelectionKey(selectedEventMark) === key : false}
+              onClick={() => onSelectEventMark(reference)} />
+          }))
+        ))
       ))}
       {(score.harmonies??[]).map(mark=><button key={mark.id} type="button" className="notation-harmony-target" data-harmony-id={mark.id} aria-label={`코드 심벌 ${mark.text} 속성 열기`} aria-pressed={selectedHarmonyId===mark.id} onClick={()=>onSelectHarmony?.({...mark,edit:false})} onDoubleClick={()=>onSelectHarmony?.({...mark,edit:true})}/>) }
       {(score.expressionTexts ?? []).map((text) => (

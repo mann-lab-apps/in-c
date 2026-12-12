@@ -17,6 +17,7 @@ describe('deferred new-score focus ownership', () => {
       const first = render(<App />)
       fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
       fireEvent.click(within(screen.getByRole('dialog', { name: '새 악보 만들기' })).getByRole('button', { name: '만들기' }))
+      await screen.findByRole('navigation', { name: '앱 메뉴' })
       if (target === 'new-app') {
         first.unmount()
         window.history.replaceState({}, '', '/?fixture=release-test')

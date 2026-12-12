@@ -44,16 +44,29 @@ for (const name of [...manifest.chapters.map(c => c.file), 'README.md', 'feature
 }
 const appSource = read('src/renderer/src/App.tsx')
 const app = ts.createSourceFile('App.tsx', appSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
-const unwrap = n => ts.isAsExpression(n) || ts.isSatisfiesExpression(n) ? unwrap(n.expression) : n
+const unwrap = n => ts.isAsExpression(n) || ts.isSatisfiesExpression(n) || ts.isParenthesizedExpression(n)
+  ? unwrap(n.expression) : n
 const field = (n, key) => n.properties.find(p => p.name && (p.name.text ?? p.name.getText(app)) === key)?.initializer
 const str = n => n && ts.isStringLiteral(n) ? n.text : undefined
 let menuArray
 function visit(n) { if (ts.isVariableDeclaration(n) && n.name.getText(app) === 'applicationMenus') menuArray = unwrap(n.initializer); ts.forEachChild(n, visit) }
 visit(app); assert(menuArray && ts.isArrayLiteralExpression(menuArray))
+function commandObjects(expression) {
+  const node = unwrap(expression)
+  if (ts.isConditionalExpression(node)) {
+    return [...commandObjects(node.whenTrue), ...commandObjects(node.whenFalse)]
+  }
+  assert(ts.isArrayLiteralExpression(node), 'Expected an array of menu commands')
+  return node.elements.flatMap(item => {
+    if (ts.isSpreadElement(item)) return commandObjects(item.expression)
+    assert(ts.isObjectLiteralExpression(item), 'Expected a menu command object')
+    return [item]
+  })
+}
 const actual = []
 for (const menu of menuArray.elements) {
   const menuId = str(field(menu, 'id'))
-  for (const command of field(menu, 'commands').elements) actual.push(`${menuId}:${str(field(command, 'id'))}`)
+  for (const command of commandObjects(field(menu, 'commands'))) actual.push(`${menuId}:${str(field(command, 'id'))}`)
 }
 assert.deepEqual([...Object.keys(entries.menus)].sort(), actual.sort(), 'Every actual menu command needs a mapped manual task')
 for (const id of Object.values(entries.menus)) assert(ids.has(id) || id === 'shortcut-reference', `Unmapped task ${id}`)

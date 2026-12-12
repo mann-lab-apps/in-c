@@ -105,3 +105,80 @@ it('studio.metadata-save-draft an unmodified composition blocks document save wi
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(guidance)
   fireEvent.compositionEnd(input); await save()
 })
+
+it.each(['before restore', 'during backup read'] as const)(
+  'keeps a composing title %s and allows backup recovery after canceling the draft',
+  async (timing) => {
+    const source = await setup()
+    const backup = structuredClone(source)
+    backup.score.title = 'Backup title'
+    vi.mocked(window.inC.project.listBackups).mockResolvedValue([
+      { id: 'backup.chromatics', fileName: 'backup.chromatics', title: backup.score.title, updatedAt: '' }
+    ])
+    const backupFile = { contents: encodeNativeProject(backup) }
+    let resolveRead!: (file: typeof backupFile) => void
+    const readBackup = vi.mocked(window.inC.project.readBackup).mockResolvedValue(backupFile)
+    if (timing === 'during backup read') {
+      readBackup.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve }))
+    }
+    const compose = () => {
+      const input = edit('악보 제목')
+      fireEvent.compositionStart(input)
+      fireEvent.change(input, { target: { value: '조합 중인 제목' } })
+      return input
+    }
+    const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
+    const restore = async () => {
+      fireEvent.click(menus.getByRole('button', { name: '파일' }))
+      fireEvent.click(menus.getByRole('menuitem', { name: '프로젝트 백업' }))
+      const dialog = screen.getByRole('dialog', { name: '프로젝트 백업' })
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Backup title 복구' }))
+    }
+    let input: HTMLElement
+    if (timing === 'before restore') {
+      input = compose()
+      await restore()
+      expect(readBackup).not.toHaveBeenCalled()
+    } else {
+      await restore()
+      expect(readBackup).toHaveBeenCalledOnce()
+      input = compose()
+      await act(async () => resolveRead(backupFile))
+    }
+    await screen.findByText('미확정 입력을 확정하거나 취소한 뒤 백업을 복구해 주세요.')
+    expect(screen.queryByRole('dialog', { name: '프로젝트 백업' })).not.toBeInTheDocument()
+    expect(input).toHaveValue('조합 중인 제목')
+    expect(playbackMockState.lastScore).toEqual(source.score)
+
+    fireEvent.compositionEnd(input)
+    fireEvent.keyDown(input, { key: 'Escape' })
+    await restore()
+    await screen.findByText('백업을 복구했습니다. 새 프로젝트 파일로 저장해 주세요.')
+    expect(playbackMockState.lastScore).toEqual(backup.score)
+  }
+)
+
+it('keeps a composing title when opening the new score wizard is attempted', async () => {
+  const source = await setup()
+  const input = edit('악보 제목')
+  fireEvent.compositionStart(input)
+  fireEvent.change(input, { target: { value: '조합 중인 제목' } })
+  const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
+  const newScore = () => {
+    fireEvent.click(menus.getByRole('button', { name: '파일' }))
+    fireEvent.click(menus.getByRole('menuitem', { name: '새 악보 만들기' }))
+  }
+  newScore()
+  expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument()
+  expect(input).toHaveValue('조합 중인 제목')
+  expect(document.querySelector('.studio-status__result')).toHaveTextContent('미확정 입력을 확정하거나 취소한 뒤 새 악보를 만들어 주세요.')
+  expect(playbackMockState.lastScore).toEqual(source.score)
+
+  fireEvent.compositionEnd(input)
+  fireEvent.keyDown(input, { key: 'Escape' })
+  newScore()
+  const wizard = screen.getByRole('dialog', { name: '새 악보 만들기' })
+  fireEvent.click(within(wizard).getByRole('button', { name: '취소' }))
+  expect(wizard).not.toBeInTheDocument()
+  expect(playbackMockState.lastScore).toEqual(source.score)
+})

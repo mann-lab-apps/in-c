@@ -53,7 +53,7 @@ it.each(['musicxml', 'mxl'])('retains lossy source bytes through real backup fai
     fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true }); expect(playbackMockState.lastScore).toEqual(edited)
     failBackup = false
     fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
-    await waitFor(() => expect(document.querySelector('.studio-status__result')).toHaveTextContent('educational.' + extension + '을 MusicXML로 내보냈습니다.'))
+    await waitFor(() => expect(document.querySelector('.studio-status__result')).toHaveTextContent('educational.' + extension + '에 저장했습니다.'))
     expect(window.inC.musicXml.save).toHaveBeenCalledTimes(2)
     const saved = await readFile(source), preserved = await readFile(backup)
     expect(preserved).toEqual(Buffer.from(original))

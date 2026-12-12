@@ -83,3 +83,39 @@ it.each(['left','right'] as const)('rejects real %s ink overflow only on affecte
     expect(root.innerHTML).toBe(before)
   }finally{canvas.mockRestore();root.remove()}
 })
+
+it('reports horizontal lyric overflow for PDF while still guarding other ink and page splits', () => {
+  const root = document.createElement('div')
+  root.innerHTML = '<div class="score-page"><div class="notation-preview"><svg><text class="notation-lyric" fill="black">가사</text></svg></div></div>'
+  document.body.append(root)
+  const host = root.querySelector<HTMLElement>('.score-page')!
+  const svg = root.querySelector('svg')!
+  const lyric = root.querySelector('text')!
+  const rect = { left: 0, top: 0, width: 190, height: 600 } as DOMRect
+  host.getBoundingClientRect = svg.getBoundingClientRect = () => rect
+  Object.defineProperty(svg, 'viewBox', { value: { baseVal: { x: 0, y: 0, width: 190, height: 600 } } })
+  const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse() { return this }, multiply() { return this } } as unknown as DOMMatrix
+  svg.getCTM = lyric.getCTM = () => identity
+  const context = { measureText: () => ({
+    actualBoundingBoxLeft: 0, actualBoundingBoxRight: 20,
+    actualBoundingBoxAscent: 10, actualBoundingBoxDescent: 2
+  }) } as unknown as CanvasRenderingContext2D
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context)
+  const paper = { pageSize: 'a4' as const, orientation: 'portrait' as const, pageMarginMm: 10, staffSizePercent: 100, systemSpacingPercent: 100 }
+  const pdf = { warnForHorizontalLyricOverflow: true }
+  try {
+    lyric.getStartPositionOfChar = () => ({ x: -2, y: 200 } as DOMPoint)
+    expect(assertPrintPageInk(root, paper, 'all', pdf)).toEqual({ lyricClipped: true })
+    expect(() => assertPrintPageInk(root, paper)).toThrow('가로 출력 영역')
+    lyric.getStartPositionOfChar = () => ({ x: 20, y: 200 } as DOMPoint)
+    expect(assertPrintPageInk(root, paper, 'all', pdf)).toEqual({ lyricClipped: false })
+    lyric.getStartPositionOfChar = () => ({ x: -2, y: 280 } as DOMPoint)
+    expect(() => assertPrintPageInk(root, paper, 'all', pdf)).toThrow('1–2쪽 사이')
+    lyric.getStartPositionOfChar = () => ({ x: -2, y: 200 } as DOMPoint)
+    lyric.classList.remove('notation-lyric')
+    expect(() => assertPrintPageInk(root, paper, 'all', pdf)).toThrow('가로 출력 영역')
+  } finally {
+    canvas.mockRestore()
+    root.remove()
+  }
+})

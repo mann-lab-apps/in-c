@@ -2,7 +2,7 @@
 
 기준 2026-11-08 · 0.1.0-alpha.39 · HEAD 8415163b36df4027a33976307db7a7384989437f. 현재 배포의 기능 범위는 앱 사용설명서에서 확인한다.
 
-정본은 같은 이름의 JSON이다. 이 문서와 앱의 지원 차이 장은 검증 스크립트가 생성·대조한다. 공식 [핸드북](https://handbook.musescore.org/)과 [목차](https://handbook.musescore.org/llms.txt)의 US/UK 중복을 제외한 153개 항목 중 98개를 아래 57개 상위 작업 묶음에 연결했다. 별도로 213개 하위 슬라이스를 추적한다. 나머지 55개는 상세 대조 대기이며 미지원이라고 판정하지 않았다. 목차 항목 수와 원자적 기능 수는 다르다.
+정본은 같은 이름의 JSON이다. 이 문서와 앱의 지원 차이 장은 검증 스크립트가 생성·대조한다. 공식 [핸드북](https://handbook.musescore.org/)과 [목차](https://handbook.musescore.org/llms.txt)의 US/UK 중복을 제외한 153개 항목 중 98개를 아래 57개 상위 작업 묶음에 연결했다. 별도로 217개 하위 슬라이스를 추적한다. 나머지 55개는 상세 대조 대기이며 미지원이라고 판정하지 않았다. 목차 항목 수와 원자적 기능 수는 다르다.
 
 현재 소스·공개 UI와 가져온 값 보존/내부 재생/교환 출력은 서로 구분한다. queued는 자동 완성 약속이 아니라 현행 확인 후 작은 구현을 선택할 후보이며, needs-design은 기존 승인 정책을 바꾸기 전 범위를 정해야 한다. 외부·물리 검수 미완은 기능 부재가 아니다. 기존 로컬 roadmap/work-queue ID로 중복을 연결했고 원격 이슈는 만들지 않았다.
 
@@ -176,7 +176,7 @@
 | SMG-011-003 | P1 | 시스템별 슬러·헤어핀 조각의 포커스 복원 | 일부 지원 | done | CV1-X-SPAN-PROPERTIES |
 | SMG-011-004 | P1 | 선택과 다른 Tab 표기의 포커스 소유권 | 일부 지원 | done | CV1-X-SPAN-PROPERTIES |
 | SMG-011-005 | P1 | span 선택 중 Tab 음표의 포커스 보존 | 일부 지원 | done | CV1-X-SPAN-PROPERTIES |
-| SMG-035-006 | P2 | 마디·표기 단위의 키보드 탐색 | 일부 지원 | needs-design | CV1-X-OBJECT-FILTERS, CV1-X-COMMANDS-SHORTCUTS |
+| SMG-035-006 | P2 | 마디·표기 단위의 키보드 탐색 | 일부 지원 | in-progress | CV1-X-OBJECT-FILTERS, CV1-X-COMMANDS-SHORTCUTS |
 | SMG-028-010 | P1 | MusicXML 코드 구성음의 손실 안내 | 일부 지원 | done | CV1-X-PART-XML |
 | SMG-028-011 | P1 | MusicXML 상대 화성 표기의 손실 안내 | 일부 지원 | done | CV1-X-PART-XML |
 | SMG-028-012 | P1 | MusicXML 코드 종류 접미사의 근음·베이스 표시 | 일부 지원 | done | CV1-X-PART-XML |
@@ -239,6 +239,10 @@
 | SMG-025-021 | P1 | 복수 표기 묶음의 슬러 가져오기 | 일부 지원 | done | MS-NOTATION-001 |
 | SMG-025-022 | P1 | 복수 표기 묶음의 타이 읽기와 화음 손실 안내 | 일부 지원 | done | MS-NOTATION-001 |
 | SMG-006-005 | P1 | 복수 표기 묶음의 기존 잇단음표 가져오기 | 일부 지원 | done | MS-NOTATION-001 |
+| SMG-006-006 | P1 | 3:2 안의 3:2와 교대 트레몰로 가져오기 | 일부 지원 | done | 직접 연결 없음 |
+| SMG-006-007 | P1 | 가져온 중첩 잇단음표의 안쪽 음가 편집 | 일부 지원 | done | 직접 연결 없음 |
+| SMG-006-008 | P1 | 중첩 잇단음표의 바깥 구성음 음가 편집 | 일부 지원 | done | 직접 연결 없음 |
+| SMG-006-009 | P1 | 바깥 4분·8분쉼표에서 안쪽 셋잇단음표 입력 | 일부 지원 | done | 직접 연결 없음 |
 | SMG-025-023 | P1 | 복수 표기 묶음의 기존 장식음 가져오기 | 일부 지원 | done | MS-NOTATION-001 |
 | SMG-025-024 | P1 | 내부 반복 표기 묶음의 손실 안내 | 일부 지원 | done | MS-NOTATION-001 |
 | SMG-025-025 | P1 | 기존 단일 트레몰로의 기본형·묶음 가져오기 | 일부 지원 | done | MS-NOTATION-001 |
@@ -557,8 +561,8 @@
 
 ## SMG-006 · 셋잇단음표 외 비율·중첩 잇단음표
 
-- 현재: 기존3:2와미배포고정2:3/5:4/7:4입력preset이있다.
-- 남은 범위: 고정2:3/5:4/7:4 입력과 문맥 안내의 누적 gate는 완료했다. 임의 비율·중첩·일반 속성은 별도 모델/입력/파일 정책 설계다.
+- 현재: 고정 3:2·2:3·5:4·7:4 입력을 지원한다. MusicXML에서 3:2 안의 3:2와 교대 트레몰로를 가져와 안쪽과 바깥 그룹에 직접 속한 음표·쉼표의 음가를 편집할 수 있다.
+- 남은 범위: 다른 음가의 중첩 그룹 입력, 3단 이상, 전용 표시 속성은 별도 검증과 설계가 필요하다.
 - 정책 변경 검토: 필요. 기존 승인 범위를 넘는 부분만 별도 제안하고 독립 작업은 계속한다.
 - 의존성: 없음
 - 소스: [src/renderer/src/StudioNoteToolbar.tsx](../../src/renderer/src/StudioNoteToolbar.tsx), [src/renderer/src/editor/note-input-state.ts](../../src/renderer/src/editor/note-input-state.ts), [src/score-core/types.ts](../../src/score-core/types.ts)
@@ -3564,7 +3568,7 @@
 ## SMG-025-006 · 네 장식음의 표기·내부 연주·MIDI 지원 구분
 
 - 현재: 현행 core4와 실제 도움말 red B→App1, 관련3파일8 PASS. 실제 최종 H960/I1400은397/137 native가드·12조건·마지막 MIDI열 keyboard/복귀·원본 상태 보존. 생성4XSD/type/build/문서 gate를 확인했다. 후속 누적BC512파일/4937·Node5와3690입력 불변 PASS.
-- 남은 범위: 지원 범위 안내만 완료했다. 모르덴트·프랄트릴러·턴의 새 발음이나 모든 장식의 외부 호환성은 구현하지 않았다. BB4928은 신규5검사 전이며 후속 BC에 포함됐다.
+- 남은 범위: 지원되는 단일 음표의 트릴·턴·모르덴트·프랄트릴러와 한 음표 또는 한 화음의 트레몰로를 앱과 MIDI에서 연주한다. 같은 마디·보표·성부의 인접한 두 음·화음 교대도 표기, 편집, MusicXML·Native와 재생·MIDI에서 지원한다. 같은 잇단음표 그룹 안의 교대 트레몰로를 지원한다. 중첩 잇단음표, 타이·꾸밈음과 결합한 교대 트레몰로 및 외부 앱의 세부 발음 차이는 후속 범위다.
 - 정책 변경 검토: 기존 계약을 유지하는 작은 범위부터 조사한다.
 - 의존성: 없음
 - 소스: [src/renderer/src/playback/ornament-scope.test.ts](../../src/renderer/src/playback/ornament-scope.test.ts), [docs/product/studio-manual/05-notation.md](../../docs/product/studio-manual/05-notation.md)
@@ -4411,8 +4415,8 @@
 
 ## SMG-035-006 · 마디·표기 단위의 키보드 탐색
 
-- 현재: 실제 Mac960/1400에서 plain/Command/Option 좌우는 같은 성부의 인접 event만 이동한다. Alt상하는 두 파트의 같은 위치 선택을 지원한다. 현재 소스·native·undo 불변을 확인했으며 새 탐색 명령은 추가하지 않았다.
-- 남은 범위: 마디 단위와 모든 종류 표기 단위 순회의 키 정책·대상 순서·범위·끝 경계를 설계한다. UI 초점 Tab과 논리 선택, 입력 중 caret 이동을 혼용하지 않는다.
+- 현재: 선택 모드에서 ⌘/Ctrl+←·→로 같은 보표·성부의 이전·다음 마디 첫 표기에 이동한다. Shift를 더하면 기존 시작점을 두고 범위 끝을 마디 단위로 옮긴다. Option/Alt 좌우는 같은 보표의 셈여림·코드와 선택 성부의 헤어핀·슬러와 같은 음표·쉼표에 붙은 개별 표현 기호와 음표의 장식음를 박 순서로 탐색한다.
+- 남은 범위: 가사·운지·마디선 및 다른 표기 객체 순회와 다중 보표 범위 확장의 키 소유권은 추가 조사한다.
 - 정책 변경 검토: 필요. 기존 승인 범위를 넘는 부분만 별도 제안하고 독립 작업은 계속한다.
 - 의존성: 없음
 - 소스: [src/renderer/src/App.tsx](../../src/renderer/src/App.tsx), [src/renderer/src/studio-shortcuts.ts](../../src/renderer/src/studio-shortcuts.ts)
@@ -6134,6 +6138,86 @@
 - FL original28256 → immediate independent73455 terminal0 and receipt BODY READ:690files6555tests·Node5 PASS, external1skip/1257.30sec,48027 frozen inputs unchanged during84/527/811sec and independent. CR profile/fixed·CS Help4/manual5/gates passed; baseline unchanged. Metadata-only closure does not rerun full.
 
 기록: [docs/releases/studio-alpha40-20261121/local-evidence-index.json](../../docs/releases/studio-alpha40-20261121/local-evidence-index.json)
+
+## SMG-006-006 · 3:2 안의 3:2와 교대 트레몰로 가져오기
+
+- 현재: 측정한 MuseScore 악보에서 중첩 그룹 두 수준과 개별 음표의 정확한 시간, 교대 트레몰로를 보존한다.
+- 남은 범위: 세 수준 이상, 중첩 그룹 직접 입력, 원본 괄호의 세부 스타일은 별도 범위다.
+- 정책 변경 검토: 기존 계약을 유지하는 작은 범위부터 조사한다.
+- 의존성: SMG-006-005
+- 소스: [src/musicxml/parse.ts](../../src/musicxml/parse.ts), [src/project/schema.ts](../../src/project/schema.ts)
+- 공식 근거: [참고 1](https://handbook.musescore.org/notation/rhythm-meter-and-measures/tuplets.md)
+
+수용 기준:
+
+- Native·MusicXML·MXL을 다시 열 때 두 수준의 그룹과 교대 순서가 유지된다.
+- 기존 프로젝트와 자동저장은 같은 음악적 위치로 열린다.
+
+검증:
+
+- MuseScore 4.7.5 원본 3마디와 2마디의 시간·그룹 비교, 대상 MusicXML XSD, macOS 실제 패키지 기보·피아노, 자동저장 및 반복 회귀.
+
+기록: [src/musicxml/nested-tuplets.test.ts](../../src/musicxml/nested-tuplets.test.ts), [src/main/autosave-files.test.ts](../../src/main/autosave-files.test.ts)
+
+## SMG-006-007 · 가져온 중첩 잇단음표의 안쪽 음가 편집
+
+- 현재: 안쪽 그룹의 일반 음표나 쉼표 음가를 줄이면 같은 그룹에 쉼표가 생긴다. 늘릴 때는 같은 그룹의 이어진 쉼표만 사용한다.
+- 남은 범위: 중첩 그룹 만들기와 비율 변경은 별도 범위다.
+- 정책 변경 검토: 기존 계약을 유지하는 작은 범위부터 조사한다.
+- 의존성: SMG-006-006
+- 소스: [src/renderer/src/editor/editor-state.ts](../../src/renderer/src/editor/editor-state.ts)
+- 공식 근거: [참고 1](https://handbook.musescore.org/notation/rhythm-meter-and-measures/tuplets.md)
+
+수용 기준:
+
+- 안팎 그룹 끝 위치와 교대 트레몰로를 보존한다.
+- 파일을 다시 열었을 때 음가를 유지하고 실행 취소로 원래 악보를 복원한다.
+
+검증:
+
+- 음표·쉼표의 축소와 확대, 점음표, 괄호 끝과 헤어핀 보호, Native·MusicXML·MXL·재생 왕복을 검사한다.
+
+기록: [src/musicxml/nested-tuplets.test.ts](../../src/musicxml/nested-tuplets.test.ts)
+
+## SMG-006-008 · 중첩 잇단음표의 바깥 구성음 음가 편집
+
+- 현재: 바깥 그룹에만 속한 일반 음표와 쉼표의 음가를 바꾼다. 바깥 편집에서는 안쪽 쉼표를 사용하지 않는다.
+- 남은 범위: 다른 음가의 바깥 구성음을 새 안쪽 그룹으로 나누는 입력이 남았다.
+- 정책 변경 검토: 기존 계약을 유지하는 작은 범위부터 조사한다.
+- 의존성: SMG-006-007
+- 소스: [src/renderer/src/editor/editor-state.ts](../../src/renderer/src/editor/editor-state.ts)
+- 공식 근거: [참고 1](https://handbook.musescore.org/notation/rhythm-meter-and-measures/tuplets.md)
+
+수용 기준:
+
+- 새 쉼표는 바깥 그룹에만 속하고 안쪽 그룹의 시작과 끝은 유지한다.
+- 바깥 그룹에서 늘리거나 점을 붙일 때 안쪽 그룹의 쉼표는 유지한다.
+
+검증:
+
+- 기존 표본에서 키보드 음가 변경, 점음표와 실행 취소, Native·MusicXML·MXL·MIDI 왕복, 인접한 안쪽 쉼표의 보호를 확인한다.
+
+기록: [src/musicxml/nested-tuplets.test.ts](../../src/musicxml/nested-tuplets.test.ts)
+
+## SMG-006-009 · 바깥 4분·8분쉼표에서 안쪽 셋잇단음표 입력
+
+- 현재: 바깥 3:2 그룹에 직접 속한 4분쉼표는 8분음표 세 칸, 8분쉼표는 16분음표 세 칸의 안쪽 3:2로 나눌 수 있다. 미완성 입력은 미리보기에 남고 세 번째 입력에서 한 번에 확정한다.
+- 남은 범위: 4분·8분 이외의 음가, 점이 있는 쉼표, 음표를 분할하는 입력은 별도 범위다.
+- 정책 변경 검토: 기존 계약을 유지하는 작은 범위부터 조사한다.
+- 의존성: SMG-006-008
+- 소스: [src/renderer/src/editor/note-input-state.ts](../../src/renderer/src/editor/note-input-state.ts)
+- 공식 근거: [참고 1](https://handbook.musescore.org/notation/rhythm-meter-and-measures/tuplets.md)
+
+수용 기준:
+
+- 안쪽 그룹이 원래 쉼표 구간을 정확히 채우고 기존 그룹과 교대 트레몰로를 유지한다.
+- Esc 취소 시 악보와 이력을 유지하고 확정 뒤 한 번의 실행 취소로 되돌린다.
+
+검증:
+
+- 실제 표본의 단축키 입력과 Native·MusicXML·MXL·MIDI를 검사한다.
+
+기록: [src/musicxml/nested-tuplets.test.ts](../../src/musicxml/nested-tuplets.test.ts)
 
 ## SMG-025-023 · 복수 표기 묶음의 기존 장식음 가져오기
 

@@ -2,12 +2,12 @@
 import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { createRest } from '../../score-core'
+import { createNote, createRest, TICKS_PER_QUARTER } from '../../score-core'
 import { createPrintHeaderFixture } from '../../testing/print-header-fixture'
 import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
-import { serializeMusicXml } from '../../musicxml'
+import { parseMusicXml, serializeMusicXml } from '../../musicxml'
 import { serializeMidi } from './midi/serialize-midi'
-import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { openNotationSettings, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
 const tools = () => within(screen.getByRole('region', { name:'선택 음표의 장식' }))
 async function setup(nextRest = false) {
@@ -79,3 +79,54 @@ it('keeps decorations absent when the newly selected event is a rest', async () 
   expect(screen.queryByRole('region', { name:'선택 음표의 장식' })).not.toBeInTheDocument()
   expect(playbackMockState.lastScore).toEqual(b.score); expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
 })
+
+it('creates a pair from two selected notes, edits its strokes and preserves it in both save paths', async () => {
+  window.history.replaceState({}, '', '/?fixture=release-test')
+  const project = createPrintHeaderFixture('short')
+  const part = project.score.parts[0]
+  const voice = part.staves[0].measures[0].voices[0]
+  voice.events = [
+    createNote({ id: 'first', pitch: { step: 'E', octave: 4 } }),
+    createNote({ id: 'second', pitch: { step: 'G', octave: 4 }, position: { tick: TICKS_PER_QUARTER } }),
+    createRest({ id: 'following-rest', position: { tick: TICKS_PER_QUARTER * 2 }, duration: { value: 'half', dots: 0 } })
+  ]
+  vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/tremolo.chromatics',
+    fileName: 'tremolo.chromatics', contents: encodeNativeProject(project) })
+  vi.mocked(window.inC.project.save).mockResolvedValueOnce({ fileName: 'tremolo.chromatics', filePath: '/fixture/tremolo.chromatics' })
+  vi.mocked(window.inC.musicXml.exportCopy).mockResolvedValueOnce({ fileName: 'tremolo.musicxml', filePath: '/fixture/tremolo.musicxml' })
+  const { App } = await import('./App')
+  render(<App />)
+  openStudioWorkspace('파일')
+  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  const first = await screen.findByRole('button', { name: 'first 선택' })
+  fireEvent.click(first)
+  fireEvent.click(screen.getByRole('button', { name: 'second 선택' }), { shiftKey: true })
+  openNotationSettings('range')
+  const pair = screen.getByRole('button', { name: '교대 트레몰로' })
+  fireEvent.click(pair)
+  const currentPairs = () => playbackMockState.lastScore!.parts[0].staves[0].measures[0].voices[0].tremoloPairs
+  expect(currentPairs()).toEqual([{ startEventId: 'first', endEventId: 'second', marks: 2 }])
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(currentPairs()).toBeUndefined()
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(currentPairs()?.[0].marks).toBe(2)
+
+  fireEvent.click(screen.getByRole('button', { name: 'second 선택' }))
+  openStudioWorkspace('음표')
+  const combo = tools().getByRole('combobox', { name: '교대 트레몰로' })
+  fireEvent.click(combo)
+  fireEvent.click(screen.getByRole('option', { name: '3줄' }))
+  expect(currentPairs()?.[0].marks).toBe(3)
+  openStudioWorkspace('파일')
+  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
+  const saved = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents)
+  expect(saved.version).toBe(5)
+  expect(saved.score.parts[0].staves[0].measures[0].voices[0].tremoloPairs).toEqual(currentPairs())
+
+  openStudioWorkspace('내보내기')
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  await waitFor(() => expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
+  const output = parseMusicXml(vi.mocked(window.inC.musicXml.exportCopy).mock.calls[0][0].contents)
+  expect(output.parts[0].staves[0].measures[0].voices[0].tremoloPairs?.[0].marks).toBe(3)
+}, 15_000)

@@ -23,6 +23,72 @@ it('finds grouped commands, skips disabled results and leaves native button acti
   fireEvent.change(input,{target:{value:'없는 명령'}});expect(screen.getByText('일치하는 명령이 없습니다.')).toBeInTheDocument()
   fireEvent.keyDown(input,{key:'Enter'});expect(onRun).toHaveBeenCalledTimes(1)
 })
+it('makes the reason for a disabled result available without running the command', async () => {
+  const onRun = vi.fn()
+  const reason = '잇단음표 그룹을 유지하기 위해 선택한 쉼표를 지울 수 없습니다.'
+  render(<StudioCommandSearch theme="light" onRun={onRun} onClose={vi.fn()} menus={[{
+    id: 'edit', label: '편집', commands: [
+      { id: 'clear', label: '선택 범위 지우기', disabled: true, disabledReason: reason, onSelect: vi.fn() }
+    ]
+  }]} />)
+  const input = screen.getByRole('searchbox', { name: '명령 찾기' })
+  await waitFor(() => expect(input).toHaveFocus())
+  fireEvent.change(input, { target: { value: '지우기' } })
+  const command = screen.getByRole('button', { name: '편집 · 선택 범위 지우기' })
+  expect(screen.getByText(reason)).toBeVisible()
+  expect(command).toHaveAccessibleDescription(reason)
+  expect(command).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(onRun).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(command).toHaveFocus()
+  fireEvent.click(command)
+  expect(onRun).not.toHaveBeenCalled()
+})
+it('finds a clipboard command by its regular search term when the label describes the operation', async () => {
+  const onRun = vi.fn()
+  const label = '복사한 표현 텍스트 1개 추가 · 음표·쉼표 위치'
+  render(<StudioCommandSearch theme="light" onRun={onRun} onClose={vi.fn()} menus={[{
+    id: 'edit', label: '편집', commands: [
+      { id: 'paste', label, searchTerms: ['붙여넣기'], onSelect: vi.fn() }
+    ]
+  }]} />)
+  const search = screen.getByRole('searchbox', { name: '명령 찾기' })
+  await waitFor(() => expect(search).toHaveFocus())
+  fireEvent.change(search, { target: { value: '붙여넣기 표현' } })
+  expect(screen.getByRole('button', { name: `편집 · ${label}` })).toBeEnabled()
+  fireEvent.keyDown(search, { key: 'Enter' })
+  expect(onRun).toHaveBeenCalledExactlyOnceWith('edit:paste')
+})
+
+it('does not activate a weaker paste match when the searched copy command is unavailable', async () => {
+  const onRun = vi.fn()
+  const copyLabel = '선택 마디 셈여림 복사'
+  const pasteLabel = '마디 셈여림 교체 · 복사한 표기 붙여넣기'
+  render(<StudioCommandSearch theme="light" onRun={onRun} onClose={vi.fn()} menus={[{
+    id: 'edit', label: '편집', commands: [
+      { id: 'copy', label: copyLabel, disabled: true, disabledReason: '선택한 마디에 필터와 일치하는 표기가 없습니다.', onSelect: vi.fn() },
+      { id: 'paste', label: pasteLabel, onSelect: vi.fn() }
+    ]
+  }]} />)
+  const search = screen.getByRole('searchbox', { name: '명령 찾기' })
+  await waitFor(() => expect(search).toHaveFocus())
+  fireEvent.change(search, { target: { value: '셈여림 복사' } })
+  const copy = screen.getByRole('button', { name: `편집 · ${copyLabel}` })
+  const paste = screen.getByRole('button', { name: `편집 · ${pasteLabel}` })
+  expect(copy).toHaveAttribute('aria-disabled', 'true')
+  expect(paste).toBeEnabled()
+  fireEvent.keyDown(search, { key: 'Enter' })
+  expect(onRun).not.toHaveBeenCalled()
+  expect(search).toHaveFocus()
+  fireEvent.keyDown(search, { key: 'ArrowDown' })
+  expect(copy).toHaveFocus()
+  fireEvent.keyDown(copy, { key: 'ArrowDown' })
+  expect(paste).toHaveFocus()
+  fireEvent.click(paste)
+  expect(onRun).toHaveBeenCalledExactlyOnceWith('edit:paste')
+})
+
 it('suppresses Enter/Escape throughout a composition session, including missing native flags',()=>{
   const onRun=vi.fn(),onClose=vi.fn()
   render(<StudioCommandSearch theme="dark" onRun={onRun} onClose={onClose} menus={[{id:'edit',label:'편집',commands:[{id:'undo',label:'실행 취소',onSelect:vi.fn()}]}]}/>)

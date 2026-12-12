@@ -3,9 +3,9 @@ import { Accordion, Button, Checkbox, Group, IconButton, Input, Select, Text, To
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import { VexFlow } from 'vexflow'
 import type { Articulation, BreathMark, DynamicValue, Ornament } from '../../score-core'
-import { articulationTermOptions, breathMarkTermOptions, koreanMusicTerms } from './editor/korean-music-terms'
+import { articulationTermOptions, studioOrnamentOptions, breathMarkTermOptions, koreanMusicTerms } from './editor/korean-music-terms'
 import { StudioEventMarkGlyph } from './StudioEventMarks'
-import { StudioDecorationGlyph, studioOrnamentOptions } from './StudioNoteDecorations'
+import { StudioDecorationGlyph } from './StudioNoteDecorations'
 import './studio-notation-palette.css'
 
 const { Glyphs } = VexFlow

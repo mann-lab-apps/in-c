@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -41,7 +41,16 @@ export class RecentFileStore {
     const path = this.path()
     await mkdir(dirname(path), { recursive: true })
     const temporary = join(dirname(path), `.recent-${randomUUID()}.tmp`)
-    try { await writeFile(temporary, JSON.stringify(rows), { flag: 'wx', mode: 0o600 }); await rename(temporary, path) } finally { await rm(temporary, { force: true }) }
+    let removeTemporary = false
+    try {
+      const handle = await open(temporary, 'wx', 0o600)
+      removeTemporary = true
+      try { await handle.writeFile(JSON.stringify(rows)) } finally { await handle.close() }
+      await rename(temporary, path)
+      removeTemporary = false
+    } finally {
+      if (removeTemporary) await rm(temporary, { force: true })
+    }
   }
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation)

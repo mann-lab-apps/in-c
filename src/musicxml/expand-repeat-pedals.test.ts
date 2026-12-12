@@ -6,6 +6,7 @@ import { parseMusicXml, serializeMusicXml } from './index'
 import { createPlaybackTimeline } from '../renderer/src/playback/timeline'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { createRepeatTempoStateFixture } from '../testing/repeat-tempo-state-fixture'
+import { createInternalSwingPickupFixture } from '../testing/swing-playback-fixture'
 import { secondaryRepeatFixture } from '../testing/secondary-repeat-fixture'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { TICKS_PER_QUARTER, type Score } from '../score-core'
@@ -49,6 +50,26 @@ it('preserves same-tick lift/retake order rather than sorting by value', () => {
 it('keeps an authored measure-end release before the next structural reset', () => {
   const score = fixture(); score.pedalEvents!.splice(2, 0, { ...score.pedalEvents![0], id: 'bar-end-up', tick: 2 * TICKS_PER_QUARTER, value: 0 })
   copied(score, 'pedal-bar-end')
+})
+it('keeps a measure-end lift before the swung attack of a repeated pickup', () => {
+  const score = createInternalSwingPickupFixture()
+  const part = score.parts[0], staff = part.staves[0]
+  const [bar, pickup, tail] = staff.measures
+  staff.measures = [pickup, bar, tail]
+  staff.measures.forEach((measure, index) => { measure.number = index + 1 })
+  pickup.repeat = { start: true }
+  bar.repeat = { end: true }
+  score.pedalEvents = [
+    { id: 'press', partId: part.id, staffId: staff.id, measureId: pickup.id, tick: 0, value: 127 },
+    { id: 'lift', partId: part.id, staffId: staff.id, measureId: bar.id, tick: 4 * TICKS_PER_QUARTER, value: 0 }
+  ]
+
+  copied(score, 'swing-pedal-boundary')
+  const events = createPlaybackTimeline(score).pedalEvents!
+  expect(events.map(event => event.value)).toEqual([127, 0, 0, 127, 0])
+  expect(events[1].startBeat).toBe(4.5)
+  expect(events[2].startBeat).toBeCloseTo(4.6)
+  expect(events[3].startBeat).toBeCloseTo(4.6)
 })
 it('retains fermata-adjusted controller times and unchanged key note-offs', () => {
   const score = fixture(), note = score.parts[0].staves[0].measures[0].voices[0].events[0]

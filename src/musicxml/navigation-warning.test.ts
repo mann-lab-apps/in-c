@@ -12,7 +12,7 @@ const attributes = [['dacapo','yes'],['dalsegno','S1'],['segno','S1'],['coda','C
 it.each(attributes.flatMap(([attribute,value])=>['direction','direct'].map(container=>({attribute,value,container:container as 'direction'|'direct'}))))('reports explicit lost navigation with the exact owner: %j', options=>{
   const xml=makeNavigationSoundXml({...options,midMeasure:true}),plain=xml.replace(/<sound [^>]*><offset>-4<\/offset><\/sound>/,''),{score}=parseMusicXmlWithReport(xml),part=2,bar=2
   const path=options.container==='direct'?`part[${part}].measure[${bar}].sound[1].${options.attribute}`:`part[${part}].measure[${bar}].direction[1].sound.${options.attribute}`
-  expect(warnings(xml)).toEqual([expect.objectContaining({code:'unsupported-direction',partNumber:part,measureNumber:bar,path,message:expect.stringContaining(`"${options.attribute}" value "${options.value}"`)})])
+  expect(warnings(xml)).toEqual([expect.objectContaining({code:'unsupported-direction',navigationPlaybackLoss:true,partNumber:part,measureNumber:bar,path,message:expect.stringContaining(`"${options.attribute}" value "${options.value}"`)})])
   expect(score).toEqual(parseMusicXml(plain));expect(createPlaybackTimeline(score)).toEqual(createPlaybackTimeline(parseMusicXml(plain)))
   const native=decodeNativeProject(encodeNativeProject(createNativeProject(score)));expect(serializeMidi(native.score)).toEqual(serializeMidi(parseMusicXml(plain)))
   const copy=serializeMusicXml(score);expect(copy).not.toMatch(/\b(?:dacapo|dalsegno|segno|coda|tocoda|fine|forward-repeat)=/);expect(serializeMidi(parseMusicXml(copy))).toEqual(serializeMidi(score))
@@ -26,4 +26,12 @@ it.each([['tempo','60'],['damper-pedal','yes']] as const)('does not label suppor
 it('keeps source label text without interpreting or rewriting it',()=>{
  const xml=makeNavigationSoundXml({attribute:'dalsegno',value:'S & "1"'})
  expect(warnings(xml)[0]?.message).toContain('S & "1"');expect(warnings(xml)[0]?.path).toBe('part[2].measure[2].direction[1].sound.dalsegno')
+})
+
+it('reports the original repeat condition and offset on an unrepresented D.C.', () => {
+  const xml = makeNavigationSoundXml({ attribute: 'dacapo', value: 'yes', midMeasure: true })
+    .replace('dacapo="yes"', 'dacapo="yes" time-only="2"')
+  const [warning] = warnings(xml)
+  expect(warning.message).toContain('time-only="2"')
+  expect(warning.message).toContain('offset="-4"')
 })

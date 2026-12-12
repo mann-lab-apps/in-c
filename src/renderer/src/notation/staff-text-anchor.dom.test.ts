@@ -45,6 +45,18 @@ it.each(['neighbor', 'later'])('leaves %s clearance to the staff/system spacing 
   const f = fixture(); obstacle(f.svg, id, 230)
   applyStaffAnnotationAnchors(f.svg, f.owners); expect(f.text.getAttribute('y')).toBe('240')
 })
+it('clears unowned ink and then uses the relocated text while leaving other systems alone', () => {
+  const f = fixture()
+  f.text.dataset.staffAnchorY = '222'
+  obstacle(f.svg, 'unknown', 230)
+  obstacle(f.svg, 'later', 195)
+  f.svg.insertAdjacentHTML('beforeend', '<text class="notation-staff-text" data-measure-id="m" data-staff-anchor-x="110" data-staff-anchor-y="240" data-staff-anchor-space="10" x="22" y="205" style="fill:black">Second</text>')
+
+  const [lower, upper] = applyStaffAnnotationAnchors(f.svg, f.owners)
+
+  expect(lower.y + lower.height).toBe(225)
+  expect(upper.y + upper.height).toBe(lower.y - 5)
+})
 it('clears owned manual span bounds while preserving manual nodes and explicit zero geometry', () => {
   const f = fixture(); f.svg.insertAdjacentHTML('beforeend', '<path data-offset="0" data-height="4" fill="transparent" stroke="none" d="M 110 230 L 150 230"/>')
   const before = f.svg.lastElementChild!.outerHTML
@@ -81,7 +93,10 @@ it.each(['loading', 'owner', 'paint', 'metrics', 'anchor', 'hidden'] as const)('
 
 it('uses five real painted staff stroke centers instead of assuming Vex origin or half-pixel alignment', () => {
   const f = fixture(); f.text.dataset.staffAnchorTop = '250'
-  f.svg.insertAdjacentHTML('beforeend', '<g class="vf-stave" data-measure-id="m">' + [0,1,2,3,4].map(i => `<rect x="0" y="${250+i*10}" width="500" height="1" style="fill:black"/>`).join('') + '</g>')
+  for (const [measure, top] of [['m', 250], ['neighbor', 252]] as const) {
+    f.svg.insertAdjacentHTML('beforeend', `<g class="vf-stave" data-measure-id="${measure}">` +
+      [0, 1, 2, 3, 4].map(i => `<rect x="0" y="${top + i * 10}" width="500" height="1" style="fill:black"/>`).join('') + '</g>')
+  }
   applyStaffAnnotationAnchors(f.svg, f.owners)
   expect(f.text.getAttribute('y')).toBe('240.5')
 })

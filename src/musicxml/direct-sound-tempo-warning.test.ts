@@ -54,3 +54,26 @@ it('imports an eligible change while retaining a later unsupported value and its
   expect(report.warnings).toHaveLength(1); expect(report.warnings[0].path).toBe('part[1].measure[1].sound[2].tempo')
   expect(report.warnings[0].message).toContain('600 quarter BPM')
 })
+
+it.each([
+  ['direct', 'sound[1].@time-only'],
+  ['direction', 'direction[1].sound.@time-only'],
+] as const)('reports the repeat condition on a %s tempo and preserves its existing conversion', (kind, path) => {
+  const { xml } = createDirectSoundTempoFixture(kind)
+  const conditionalXml = xml.replace('tempo="60"', 'tempo="60" time-only="2"')
+  const { score, report } = parseMusicXmlWithReport(conditionalXml)
+  const unconditionalScore = parseMusicXml(xml)
+
+  expect(report.warnings).toEqual([
+    expect.objectContaining({
+      code: 'unsupported-direction',
+      repeatCondition: 'tempo',
+      partNumber: 1,
+      measureNumber: 1,
+      path: `part[1].measure[1].${path}`,
+      message: expect.stringContaining('time-only="2"'),
+    }),
+  ])
+  expect(score).toEqual(unconditionalScore)
+  expect(serializeMidi(score)).toEqual(serializeMidi(unconditionalScore))
+})

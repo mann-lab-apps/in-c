@@ -36,11 +36,18 @@ it.each(kinds)('distinguishes %s notation retention from current internal and MI
   delete plainNote.ornaments
   const timeline = createPlaybackTimeline(score), event = timeline.events.find(e => e.eventId === 'leading')!
   const on = createPianoCommands({ ...timeline, events: [event] }, 0, 120, {}).filter(c => c.type === 'on')
-  expect(on.map(c => c.pitch)).toEqual(kind === 'trill' ? [66, 67, 66, 67, 66, 67, 66, 67] : [66])
-  expect(on.map(c => c.time)).toEqual(kind === 'trill' ? [0, .0625, .125, .1875, .25, .3125, .375, .4375] : [0])
+  const pitchesByOrnament = {
+    trill: [66, 67, 66, 67, 66, 67, 66, 67],
+    turn: [67, 66, 64, 66],
+    mordent: [66, 64, 66],
+    'inverted-mordent': [66, 67, 66]
+  }
+  const pitches = pitchesByOrnament[kind]
+  expect(on.map(c => c.pitch)).toEqual(pitches)
+  expect(on.map(c => c.time)).toEqual(pitches.map((_, index) => index / 16))
   const report = serializeMidiWithReport(score)
-  expect(report.bytes).toEqual(serializeMidi(plain))
-  expect(report.warnings.map(w => w.code)).toEqual(kind === 'trill' ? ['unsupported-midi-expression'] : [])
+  expect(report.bytes).not.toEqual(serializeMidi(plain))
+  expect(report.warnings).toEqual([])
   const xml = serializeMusicXml(score), reopened = parseMusicXml(xml), note = reopened.parts[0].staves[0].measures[0].voices[0].events[0]
   expect(note.type === 'note' && note.ornaments).toEqual([kind])
   expect(serializeMidi(reopened)).toEqual(report.bytes)

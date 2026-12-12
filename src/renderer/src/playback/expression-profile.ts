@@ -39,7 +39,7 @@ export function createScoreRequest(score: Score): ScoreRequest {
   if (timeline.tempoEvents.some(event => event.quarterBpm !== bpm)) {
     throw new Error('첫 연주 모델은 일정한 템포의 악보만 지원합니다.')
   }
-  if (timeline.events.some(event => event.tremolo || event.ornaments?.length)) {
+  if (timeline.events.some(event => event.alternatingTremolo || event.tremolo || event.ornaments?.length)) {
     throw new Error('트레몰로와 장식음이 없는 짧은 구간을 선택해 주세요.')
   }
   const notes = timeline.events.flatMap((event, index) =>

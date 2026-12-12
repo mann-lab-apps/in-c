@@ -302,3 +302,66 @@ describe('PNG file output ownership',()=>{
   },15_000)
 
 })
+
+describe('PNG result during a later project save', () => {
+  registerAppTestHooks()
+  beforeEach(() => { state.raster.mockReset().mockResolvedValue(output()) })
+
+  it.each([
+    { result: 'success', useDraft: false },
+    { result: 'failure', useDraft: false },
+    { result: 'success', useDraft: true },
+  ] as const)('keeps the later save notice after PNG $result and draft $useDraft', async ({ result, useDraft }) => {
+    window.history.replaceState({}, '', '/?fixture=release-test')
+    const { App } = await import('./App')
+    render(<App />)
+    changeTitle('Current project edit')
+    const edited = structuredClone(playbackMockState.lastScore!)
+
+    let completePng!: (result: PngExportResult) => void
+    let rejectPng!: (error: Error) => void
+    const exportPng = vi.mocked(window.inC.png.save)
+    exportPng.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      completePng = resolve
+      rejectPng = reject
+    }))
+    await openTools()
+    await start()
+    await waitFor(() => expect(exportPng).toHaveBeenCalledOnce())
+
+    const status = document.querySelector('.studio-status__result')!
+    const notice = useDraft ? '악보 정보 입력을 확인해 주세요.' : '파일이 앱 밖에서 변경되어 덮어쓰지 않았습니다.'
+    let titleInput: HTMLInputElement | undefined
+    if (useDraft) {
+      fireEvent.click(screen.getByRole('button', {name: '악보 정보'}))
+      fireEvent.click(screen.getByRole('button', {name: '악보 제목 편집'}))
+      titleInput = screen.getByRole<HTMLInputElement>('textbox', {name: '악보 제목'})
+      titleInput.focus()
+      fireEvent.change(titleInput, {target: {value: 'Unconfirmed title'}})
+      fireEvent.keyDown(titleInput, {key: 's', code: 'KeyS', ctrlKey: true})
+    } else {
+      vi.mocked(window.inC.project.save).mockRejectedValueOnce(new Error('Native project changed on disk. Reopen it or save to another file.'))
+      menu('프로젝트 저장')
+    }
+    await waitFor(() => expect(status).toHaveTextContent(notice))
+
+    await act(async () => {
+      if (result === 'success') completePng({ fileName: 'older.png', filePath: '/fixture/older.png', pageCount: 1, kind: 'file' })
+      else rejectPng(new Error('Earlier PNG export failed'))
+    })
+
+    expect(status).toHaveTextContent(notice)
+    if (titleInput) {
+      expect(titleInput).toHaveFocus()
+      expect(titleInput).toHaveValue('Unconfirmed title')
+      expect(window.inC.project.save).not.toHaveBeenCalled()
+    } else {
+      expect(screen.getByRole('group', {name: '프로젝트 저장 기술 정보'})).toBeInTheDocument()
+      const tools = screen.getByRole('region', {name: '내보내기 작업'})
+      if (result === 'success') expect(tools).toHaveTextContent('older.png에 PNG 1장을 저장했습니다.')
+      else expect(within(tools).getByRole('group', {name: 'PNG 출력 기술 정보'})).toBeInTheDocument()
+    }
+    expect(playbackMockState.lastScore).toEqual(edited)
+    expect(window.inC.autosave.clear).not.toHaveBeenCalled()
+  })
+})

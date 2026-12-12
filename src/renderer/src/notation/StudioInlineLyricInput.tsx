@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Input } from '@ddirori/ui'
+import { isDocumentSaveShortcut } from '../editor/draft-save'
+import { useDocumentDraftSaveGuard } from '../editor/document-drafts'
 import type { LyricEditorAnchor, LyricEditorRestore } from './lyric-editor-state'
 import { readSvgShapeInk, readSvgTextInk } from './staff-ink-spacing'
 import '../studio-inline-lyric-input.css'
@@ -16,6 +18,7 @@ export interface InlineLyricEditor extends LyricEditorAnchor {
     }
   ) => void
   onMoveVerse: (direction: 1 | -1) => void
+  onSaveBlocked?: () => void
 }
 
 const lyricClearance = 3
@@ -49,6 +52,14 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
   foreignObject: SVGForeignObjectElement; x: number; y: number; theme: 'light' | 'dark'
 }) {
   const root = useRef<HTMLDivElement>(null)
+  const composing = useRef(false)
+  const trackDraft = useDocumentDraftSaveGuard({
+    workspace: 'document',
+    hasPendingValue: input => input.dataset.editorReplacing !== 'true' &&
+      (composing.current || input.value.trim() !== editor.value.trim()),
+    isComposing: () => composing.current,
+    onBlocked: () => editor.onSaveBlocked?.()
+  })
   useLayoutEffect(() => {
     const node = root.current
     const svg = foreignObject.ownerSVGElement
@@ -137,7 +148,8 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
     Object.assign(input.dataset, { eventId: editor.eventId, lyricNumber: String(editor.number),
       documentKey: String(editor.documentKey ?? ''), focusRequest: String(editor.focusRequest ?? 0), sourceValue: editor.value })
     delete input.dataset.editorReplacing
-    let composing = false, commitAfterComposition = false, suppressNextBlur = false
+    trackDraft(input)
+    let commitAfterComposition = false, suppressNextBlur = false
     let imeCommand: KeyboardEvent | undefined
     let compositionEndedAt: number | undefined
     const stop = (event: Event) => { event.stopPropagation(); event.stopImmediatePropagation() }
@@ -149,28 +161,30 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
     const bind = (type: string, handler: EventListener) => { input.addEventListener(type, handler); listeners.push([type, handler]) }
     bind('beforeinput', stop); bind('input', stop)
     bind('compositionstart', event => {
-      stop(event); composing = true; input.dataset.editorComposing = 'true'
+      stop(event); composing.current = true; input.dataset.editorComposing = 'true'
       imeCommand = undefined
       compositionEndedAt = undefined
     })
     bind('compositionend', event => {
-      stop(event); composing = false; input.dataset.editorComposing = 'false'
+      stop(event); composing.current = false; input.dataset.editorComposing = 'false'
       compositionEndedAt = event.timeStamp
       if (commitAfterComposition) { commitAfterComposition = false; commit() }
     })
     bind('blur', () => {
       if (input.dataset.editorReplacing === 'true') return
       if (suppressNextBlur) { suppressNextBlur = false; return }
-      if (composing) { commitAfterComposition = true; return }
+      if (composing.current) { commitAfterComposition = true; return }
       commit()
     })
     bind('keydown', event => {
-      stop(event)
       const key = event as KeyboardEvent
-      if (key.isComposing || composing || key.key === 'Process' || key.keyCode === 229) {
+      const composingKey = key.isComposing || composing.current || key.key === 'Process' || key.keyCode === 229
+      if (!composingKey && isDocumentSaveShortcut(key)) return
+      stop(event)
+      if (composingKey) {
         const commandCode = key.code === 'Enter' || key.code === 'NumpadEnter' || key.code === 'Escape'
         // Microsoft IME can report a Process key with no physical code.
-        const anonymousImeKey = composing && key.key === 'Process' && key.keyCode === 229 && !key.code
+        const anonymousImeKey = composing.current && key.key === 'Process' && key.keyCode === 229 && !key.code
         imeCommand = commandCode || anonymousImeKey ? key : undefined
         return
       }
@@ -209,7 +223,7 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
       input.dataset.editorReplacing = 'true'
       for (const [type, handler] of listeners) input.removeEventListener(type, handler)
     }
-  }, [editor, restore, foreignObject])
+  }, [editor, restore, foreignObject, trackDraft])
   return <div className="studio-inline-lyric-editor ddirori" data-theme={theme} data-density="compact" ref={root}>
     <Input key={`${editor.documentKey}:${editor.eventId}:${editor.number}:${editor.value}`} label="선택 음표 가사" aria-label="선택 음표 가사" labelVisibility="sr-only"
       defaultValue={restore.draft?.value ?? editor.value} maxLength={48} placeholder="가사" type="text" />

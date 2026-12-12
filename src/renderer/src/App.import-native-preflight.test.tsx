@@ -43,6 +43,27 @@ it.each(['beats-zero','beats-overflow','beats-text']as const)('preserves the pri
 it('permits a valid sparse positive numbering retry and saves the new document without the old native path',async()=>{
  await setup();await importXml('beats-text');await screen.findByText(/^MusicXML을 가져오지 못했습니다\./);await importXml('valid');const expected=parseMusicXml(source('valid'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(expected));expect(expected.parts[1].staves[0].measures.map(b=>b.number)).toEqual([10,20,30]);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());const request=vi.mocked(window.inC.project.save).mock.calls[0][0];expect(request).not.toHaveProperty('filePath');expect(decodeNativeProject(request.contents).score).toEqual(expected)
 })
+
+it('identifies an overlong MusicXML measure while keeping the dirty project and undo', async () => {
+ const { project, first, dirty } = await setup()
+ const recentCount = vi.mocked(window.inC.recentMusicXml.add).mock.calls.length
+ const valid = source('valid')
+ const divisions = Number(valid.match(/<divisions>(\d+)<\/divisions>/)?.[1])
+ const overflowing = valid.replace('</measure>',
+   `<note><rest/><duration>${divisions}</duration><type>quarter</type></note></measure>`)
+ expect(() => parseMusicXml(overflowing)).toThrow(/measure 1.*overflow/)
+ vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce(file('overlong-measure', overflowing))
+ openStudioWorkspace('파일')
+ fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+ expect(await screen.findByText(/^MusicXML 1마디의 음표와 쉼표가 박자표에 정해진 길이를 넘습니다/)).toBeVisible()
+ expect(playbackMockState.lastScore).toEqual(dirty)
+ expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id', first.id)
+ expect(document.querySelector('.studio-document__state')).toHaveTextContent('저장하지 않은 변경')
+ expect(window.inC.recentMusicXml.add).toHaveBeenCalledTimes(recentCount)
+ fireEvent.keyDown(window, { key: 'z', ctrlKey: true })
+ expect(playbackMockState.lastScore).toEqual(project.score)
+})
+
 it.each(['beats-zero','beats-overflow']as const)('keeps the welcome screen and recent list when a recent %s source cannot form a native project',async kind=>{
  window.history.replaceState({},'','/');const entry={fileName:kind+'.musicxml',filePath:'/fixture/'+kind+'.musicxml',openedAt:'2026-11-04T00:00:00Z'};vi.mocked(window.inC.recentMusicXml.list).mockResolvedValueOnce([entry]);vi.mocked(window.inC.recentMusicXml.open).mockResolvedValueOnce({...entry,contents:source(kind)})
  const{App}=await import('./App');render(<App/>);const initial=structuredClone(playbackMockState.lastScore);fireEvent.click(await screen.findByRole('button',{name:new RegExp(kind+'\\.musicxml')}));await screen.findByText(/^MusicXML을 가져오지 못했습니다\./);expect(document.querySelector('.studio-start')).toBeVisible();expect(document.querySelector('.studio-document')).not.toBeInTheDocument();expect(playbackMockState.lastScore).toEqual(initial);expect(window.inC.recentMusicXml.add).not.toHaveBeenCalled()

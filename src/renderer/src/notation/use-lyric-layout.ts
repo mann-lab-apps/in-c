@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Score } from '../../../score-core'
 import { createStaveNote } from './NotationPreview'
 import { lyricDisplayText, minimumLyricColumnWidth } from './lyric-spacing'
@@ -72,7 +72,26 @@ export function useMinimumTextScoreWidths(score:Score|undefined,widths:ReadonlyM
     fonts.addEventListener?.('loadingdone',refresh)
     return()=>{active=false;fonts.removeEventListener?.('loadingdone',refresh)}
   },[])
-  return useMemo(()=>score?minimumTextScoreWidths(score,widths,harmonies):empty,[score,widths,harmonies,fontRevision])
+  const lastWidths = useRef<MeasureWidthRequirements>(empty)
+  return useMemo(() => {
+    const next: MeasureWidthRequirements = score ? minimumTextScoreWidths(score, widths, harmonies) : empty
+    const previous = lastWidths.current
+    // A newly loaded font may leave every width unchanged. Keep the existing
+    // requirements in that case so the notation does not rebuild during playback.
+    if (!sameWidths(previous, next) || !sameWidths(previous.systemStart ?? empty, next.systemStart ?? empty)) {
+      lastWidths.current = next
+    }
+    return lastWidths.current
+  }, [score, widths, harmonies, fontRevision])
+}
+
+function sameWidths(left: ReadonlyMap<string, number>, right: ReadonlyMap<string, number>): boolean {
+  if (left === right) return true
+  if (left.size !== right.size) return false
+  for (const [id, width] of left) {
+    if (right.get(id) !== width) return false
+  }
+  return true
 }
 
 export function minimumTextScoreWidths(score:Score,widths:ReadonlyMap<string,number>,harmonies?:HarmonySpacingWidths):MeasureWidthRequirements {

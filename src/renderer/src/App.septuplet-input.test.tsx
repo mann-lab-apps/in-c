@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { parseMusicXml, serializeMusicXml } from '../../musicxml'
-import { validateMeasureRhythm } from '../../score-core'
+import { TICKS_PER_QUARTER, validateMeasureRhythm } from '../../score-core'
 import { createNewScore } from './editor/new-score'
 import { serializeMidi } from './midi/serialize-midi'
 import { playbackMockState, registerAppTestHooks, openStudioWorkspace } from './App.test-harness'
@@ -43,7 +43,7 @@ it.each(['b', 'r'])('commits seven sixteenth slots including %s once and preserv
   const members = voice.events.filter(e => e.duration.tuplet)
   expect(voice.tuplets?.[0]).toMatchObject({ actualNotes: 7, normalNotes: 4 })
   expect(members).toHaveLength(7)
-  expect(members.map(e => e.position.tick)).toEqual([0, 1920, 3840, 5760, 7680, 9600, 11520])
+  expect(members.map(e => e.position.tick)).toEqual(Array.from({ length: 7 }, (_, index) => index * TICKS_PER_QUARTER / 7))
   expect(members.map(e => e.duration)).toEqual(Array(7).fill({ value: '16th', dots: 0, tuplet: { actualNotes: 7, normalNotes: 4 } }))
   expect(members[6].type).toBe(last === 'r' ? 'rest' : 'note')
   expect(validateMeasureRhythm(bar).isExact).toBe(true)

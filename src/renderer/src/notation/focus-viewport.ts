@@ -20,7 +20,9 @@ export function isSameNotationFocus(origin: Element | null, active: Element | nu
     ? ['data-event-id', 'data-part-id', 'data-staff-id', 'data-measure-id', 'data-voice-id']
     : origin.matches('.notation-span-target') && active.matches('.notation-span-target')
       ? ['data-span-id', 'data-span-kind']
-      :origin.matches('.notation-rehearsal-mark')&&active.matches('.notation-rehearsal-mark')?['data-rehearsal-id']:origin.matches('.notation-system-text-target')&&active.matches('.notation-system-text-target')?['data-system-text-id']:origin.matches('.notation-staff-text-target')&&active.matches('.notation-staff-text-target')?['data-staff-text-id']:origin.matches('.notation-dynamic-target')&&active.matches('.notation-dynamic-target')?['data-dynamic-id']:origin.matches('.notation-harmony-target')&&active.matches('.notation-harmony-target')?['data-harmony-id']:origin.matches('.notation-expression-text-target')&&active.matches('.notation-expression-text-target')?['data-expression-text-id']:[]
+      : origin.hasAttribute('data-event-mark-key') && active.hasAttribute('data-event-mark-key')
+        ? ['data-event-mark-key']
+        :origin.matches('.notation-rehearsal-mark')&&active.matches('.notation-rehearsal-mark')?['data-rehearsal-id']:origin.matches('.notation-system-text-target')&&active.matches('.notation-system-text-target')?['data-system-text-id']:origin.matches('.notation-staff-text-target')&&active.matches('.notation-staff-text-target')?['data-staff-text-id']:origin.matches('.notation-dynamic-target')&&active.matches('.notation-dynamic-target')?['data-dynamic-id']:origin.matches('.notation-harmony-target')&&active.matches('.notation-harmony-target')?['data-harmony-id']:origin.matches('.notation-expression-text-target')&&active.matches('.notation-expression-text-target')?['data-expression-text-id']:[]
   const same = keys.length > 0 && keys.every(key => Boolean(origin.getAttribute(key)) && origin.getAttribute(key) === active.getAttribute(key))
   if (!same || !origin.matches('.notation-span-target')) return same
   const before = spanPieceFocus.get(origin), after = spanPieceFocus.get(active)

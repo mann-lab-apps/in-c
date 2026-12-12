@@ -8,9 +8,10 @@ import { usePlaybackInk } from './usePlaybackInk'
 
 const paints = vi.fn()
 let invoke: NotationPreviewProps['onSelectEvent']
+let invokeMark: NotationPreviewProps['onSelectEventMark']
 let viewportPermission: NotationPreviewProps['shouldRestoreFocusViewport']
 const Canvas = memo(function Canvas(props: NotationPreviewProps) {
-  useEffect(() => { paints(); invoke = props.onSelectEvent; viewportPermission = props.shouldRestoreFocusViewport }, [props])
+  useEffect(() => { paints(); invoke = props.onSelectEvent; invokeMark = props.onSelectEventMark; viewportPermission = props.shouldRestoreFocusViewport }, [props])
   return <svg><g className="notation-event" data-event-id="a" data-playback-x="10" data-playback-y="10"><path d="M0 0" /></g>
     <g className="notation-event" data-event-id="b" data-playback-x="20" data-playback-y="10"><path d="M1 1" /></g></svg>
 })
@@ -48,6 +49,29 @@ describe('notation playback surface', () => {
     expect(b.classList.contains('is-selected')).toBe(true)
     expect(container.querySelector('[data-event-id="b"]')).toBe(b)
     expect(paints).toHaveBeenCalledOnce()
+  })
+
+  it('changes playback selection without repainting when the event-mark handler changes', () => {
+    const first = vi.fn()
+    const next = vi.fn()
+    const props: NotationPreviewProps = {
+      score: createSingleVoiceMvpScore(), onSelectEvent: vi.fn(), onSelectEventRange: vi.fn(),
+      onSelectEventMark: first, onSelectLyric: vi.fn(), onSelectMeasure: vi.fn(),
+      onOpenMeasureContextMenu: vi.fn(), playbackRunning: true,
+      selectedEventId: 'a', playbackEventId: 'a'
+    }
+    const { container, rerender } = render(<Harness {...props} />)
+    const note = container.querySelector('[data-event-id="b"]')
+    rerender(<Harness {...props} selectedEventId="b" playbackEventId="b" onSelectEventMark={next} />)
+    expect(paints).toHaveBeenCalledOnce()
+    expect(container.querySelector('[data-event-id="b"]')).toBe(note)
+    const mark = { kind: 'articulation', articulation: 'staccato', index: 0, id: 'b',
+      address: { partId: 'p', staffId: 's', measureId: 'm', voiceId: 'v' } } as const
+    act(() => invokeMark?.(mark))
+    expect(first).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith(mark)
+    rerender(<Harness {...props} onSelectEventMark={undefined} />)
+    expect(invokeMark).toBeUndefined()
   })
 
   it('does not repaint the canvas for new playhead/selection and calls the current editor handler', () => {

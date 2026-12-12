@@ -1,9 +1,10 @@
 import { access, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { basename, dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { decodeNativeProject, encodeNativeProject, MAX_PROJECT_BYTES, type NativeProject } from '../project/schema'
-import { assertSaveTargetUnchanged, fileRevision, readSaveTarget } from './file-revision'
+import { resolveOutputFileTarget } from './output-file-target'
+import { assertSaveTargetUnchanged, fileRevision, readSaveTarget, unreadableSaveTargetConflict } from './file-revision'
 
 const changedOnDisk = 'Native project changed on disk. Reopen it or save to another file.'
 
@@ -13,9 +14,13 @@ interface NativeProjectSnapshot {
   revision: string
 }
 
-export async function readNativeProjectFile(filePath: string): Promise<NativeProject> {
+async function readNativeProjectContents(filePath: string): Promise<string> {
   if ((await stat(filePath)).size > MAX_PROJECT_BYTES) throw new Error('Chromatics project exceeds the 16 MiB limit.')
-  return decodeNativeProject(await readFile(filePath, 'utf8'))
+  return readFile(filePath, 'utf8')
+}
+
+export async function readNativeProjectFile(filePath: string): Promise<NativeProject> {
+  return decodeNativeProject(await readNativeProjectContents(filePath))
 }
 
 export class NativeProjectFileSession {
@@ -34,7 +39,7 @@ export class NativeProjectFileSession {
 
   openSnapshot(filePath: string): Promise<NativeProjectSnapshot> {
     return this.enqueue(async () => {
-      const path = await canonicalPath(filePath)
+      const path = await realpath(filePath)
       const project = await readNativeProjectFile(path)
       const contents = encodeNativeProject(project)
       const revision = fileRevision(contents)
@@ -53,7 +58,7 @@ export class NativeProjectFileSession {
     // Snapshot before any asynchronous disk operation, including queued writes.
     const contents = encodeNativeProject(project)
     return this.enqueue(async () => {
-      const target = await canonicalPath(filePath)
+      const target = await resolveOutputFileTarget(filePath)
       const sameFile = revisionPath === filePath ||
         (expectedRevision !== undefined && await realpath(revisionPath).catch(() => undefined) === target)
       return this.replace(filePath, target, contents, sameFile ? expectedRevision : undefined)
@@ -68,9 +73,18 @@ export class NativeProjectFileSession {
 
   private async replace(filePath: string, path: string, contents: string, expectedRevision?: string): Promise<string> {
     const before = await readSaveTarget(path)
-    const existing = before ? fileRevision(encodeNativeProject(await readNativeProjectFile(path))) : undefined
     // A read that was ignored by the editor may have updated the path cache.
     const expected = expectedRevision ?? this.revisions.get(path)
+    let existing: string | undefined
+    if (before) {
+      const previous = await readNativeProjectContents(path)
+      try {
+        existing = fileRevision(encodeNativeProject(decodeNativeProject(previous)))
+      } catch (error) {
+        if (expected === undefined) throw error
+        throw unreadableSaveTargetConflict(changedOnDisk, error)
+      }
+    }
     if (expected !== undefined && expected !== existing) throw new Error(changedOnDisk)
     // Keep the revision check and original bytes when replacement is not writable.
     if (existing !== undefined) await access(path, constants.W_OK)
@@ -87,21 +101,14 @@ export class NativeProjectFileSession {
         await handle.sync()
       } finally { await handle.close() }
       await this.backup(path)
-      if (filePath !== path && await canonicalPath(filePath) !== path) throw new Error(changedOnDisk)
-      await assertSaveTargetUnchanged(filePath, before, changedOnDisk)
+      await assertSaveTargetUnchanged(filePath, path, before, changedOnDisk)
       await this.replaceFile(temporary, path)
-      const revision = fileRevision(contents)
-      this.revisions.set(path, revision)
-      return revision
-    } finally {
-      if (created) await rm(temporary, { force: true })
+    } catch (error) {
+      if (created) await rm(temporary, { force: true }).catch(() => undefined)
+      throw error
     }
-  }
-}
-
-async function canonicalPath(filePath: string): Promise<string> {
-  try { return await realpath(filePath) } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-    return resolve(await realpath(dirname(filePath)), basename(filePath))
+    const revision = fileRevision(contents)
+    this.revisions.set(path, revision)
+    return revision
   }
 }

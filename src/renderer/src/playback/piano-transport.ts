@@ -1,8 +1,10 @@
 import { beatDeltaToSeconds, elapsedSecondsToBeat, resolveEventVelocityAtBeat, type PlaybackEvent, type PlaybackTimeline } from './timeline'
 import { PIANO_ATTACK_SECONDS, PianoSampler, type PianoVoicePosition, type PianoVelocityPoint } from './piano-sampler'
-import { resolveTremoloBeatInterval } from './tremolo-interval'
+import { createAlternatingTremoloPulses, createOrnamentNotes, createTremoloPulses, createTrillNotes } from './ornament-notes'
 import type {PracticeLoopRange} from './practice-loop'
 import {createPracticeLoopClock,PracticeLoopQueue,type PracticeLoopClock} from './practice-loop-clock'
+
+const PIANO_START_LEAD_SECONDS = 0.03
 
 export interface PianoMixer { [partId: string]: { muted: boolean; solo: boolean; volume: number } }
 export interface PianoCommand {
@@ -56,6 +58,10 @@ function planVelocityCurve(timeline: PlaybackTimeline, event: PlaybackEvent, bea
   return points.some(point => point.velocity !== attackVelocity) ? points : undefined
 }
 
+function pianoPitch(frequency: number): number {
+  return Math.round(69 + 12 * Math.log2(frequency / 440))
+}
+
 /** Build data only. Keep enough audio-clock lookahead for expensive notation paints. */
 export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number,
   bpm: number, mixer: PianoMixer, continuation?: ReadonlyMap<string, PianoVoicePosition>,
@@ -65,20 +71,24 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
   for (const [index, event] of timeline.events.entries()) {
     const frequencies = event.frequencies ?? (event.frequency ? [event.frequency] : [])
     if (!frequencies.length) continue
-    const gain = partVolume(mixer, event.partId) / Math.sqrt(frequencies.length)
-    if (!gain) continue
+    const volume = partVolume(mixer, event.partId)
+    if (!volume) continue
     const wasAudible = previousMixer && partVolume(previousMixer, event.partId) > 0
-    const interval = event.tremolo?.type === 'single'
-      ? event.tremoloIntervalBeats ?? resolveTremoloBeatInterval(event.tremolo.marks)
-      : event.ornaments?.includes('trill') && event.trillFrequency ? 0.125 : undefined
+    const tremoloPulses = createTremoloPulses(event)
+    const alternation = createAlternatingTremoloPulses(event, timeline.totalBeats)
+    const auxiliaryPitch = event.standaloneTrill && event.trillFrequency
+      ? pianoPitch(event.trillFrequency) : undefined
+    // The sampler tops out at C8. MIDI can still retain a higher auxiliary.
+    const trillOutsidePiano = auxiliaryPitch !== undefined && (auxiliaryPitch < 21 || auxiliaryPitch > 108)
+    const ornamentNotes = tremoloPulses || trillOutsidePiano
+      ? undefined : createTrillNotes(event, frequencies[0]) ?? createOrnamentNotes(event)
     const end = event.startBeat + event.durationBeats
-    const count = interval ? Math.ceil(event.durationBeats / interval) : 1
+    const count = alternation?.length ?? tremoloPulses?.length ?? ornamentNotes?.length ?? 1
     for (let pulse = 0; pulse < count; pulse++) {
-      const onset = event.startBeat + (interval ? interval * pulse : 0)
-      // Warped rational durations can round ceil(N) up to N+1. A boundary
-      // attack has no sounding interval and could otherwise outlive its off.
-      if (interval && onset >= end - 1e-9) break
-      const keyOff = interval ? Math.min(onset + interval * 0.88, end) : end
+      const ornament = ornamentNotes?.[pulse]
+      const span = alternation?.[pulse] ?? ornament ?? tremoloPulses?.[pulse]
+      const onset = span?.startBeat ?? event.startBeat
+      const keyOff = span?.endBeat ?? end
       const endBeat = pedalReleaseBeat(timeline, event.partId, keyOff)
       const ended = endBeat <= fromBeat
       if (ended && !continuation?.size) continue
@@ -86,9 +96,9 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
       const velocity = resolveEventVelocityAtBeat(event, onset)
       const time = beatDeltaToSeconds(timeline, fromBeat, beat, bpm)
       const off = beatDeltaToSeconds(timeline, fromBeat, endBeat, bpm)
-      const notes = interval && event.trillFrequency
-        ? [(pulse % 2 ? event.trillFrequency : frequencies[0])]
-        : frequencies
+      const notes = alternation?.[pulse].frequencies ?? (ornament ? [ornament.frequency] :
+        tremoloPulses && event.trillFrequency ? [(pulse % 2 ? event.trillFrequency : frequencies[0])] : frequencies)
+      const gain = volume / Math.sqrt(alternation ? notes.length : frequencies.length)
       const value = pianoVelocity(velocity, gain)
       const velocityCurve = planVelocityCurve(timeline, event, beat, keyOff, bpm, gain, value)
       notes.forEach((frequency, pitchIndex) => {
@@ -97,7 +107,7 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
         // A formerly audible note may have ended or lost its sample. Newly
         // audible parts still enter at the score position like a normal start.
         if (!saved && (ended || (wasAudible && onset < fromBeat - 1e-9))) return
-        const pitch = Math.round(69 + 12 * Math.log2(frequency / 440))
+        const pitch = pianoPitch(frequency)
         if (pitch < 21 - 1e-6 || pitch > 108 + 1e-6) {
           throw new Error('피아노 음역(A0–C8)을 벗어난 음표가 있습니다.')
         }
@@ -184,7 +194,9 @@ export class PianoTransport {
         createLoopPianoCommands(timeline, from, end, bpm, mixer,
           cycle === 0 ? voices : undefined, cycle === 0 ? previousMixer : undefined))
     } else this.commands = commands
-    const origin = this.origin = at ?? this.sampler.context.currentTime + 0.03
+    // Prepare all loop commands in the first lookahead before starting a new audio clock.
+    const initialLoopCommands = at === undefined ? this.loopQueue?.takeDue(-PIANO_START_LEAD_SECONDS) : undefined
+    const origin = this.origin = at ?? this.sampler.context.currentTime + PIANO_START_LEAD_SECONDS
     if (timeline.pedalEvents?.length) {
       this.scorePedalRelease = (partId, time, cycle) => {
         const segment = cycle === undefined ? undefined : clock?.segment(cycle)
@@ -198,10 +210,8 @@ export class PianoTransport {
     }
     this.cursor = 0
     this.sampler.setSustain(sustain)
-    this.pump(at)
-    this.timer = setInterval(() => {
-      try{this.pump()}catch(error){this.stop();if(this.onError)this.onError(error);else throw error}
-    }, 20)
+    this.pump(at, initialLoopCommands)
+    this.timer = setInterval(() => this.pumpSafely(), 20)
     return this.origin
   }
 
@@ -217,9 +227,25 @@ export class PianoTransport {
       [id.slice(prefix.length), voice]))
   }
 
-  private pump(now = this.sampler.context.currentTime) {
+  reservePracticeLoop(lookahead: number) {
+    if (this.loopQueue) this.pumpSafely(lookahead)
+  }
+
+  private pumpSafely(lookahead?: number) {
+    try {
+      this.pump(undefined, undefined, lookahead)
+    } catch (error) {
+      this.stop()
+      if (this.onError) this.onError(error)
+      else throw error
+    }
+  }
+
+  private pump(now = this.sampler.context.currentTime,
+    preparedLoopCommands?: ReturnType<PracticeLoopQueue<PianoCommand>['takeDue']>,
+    lookahead?: number) {
     if(this.loopQueue){
-      for(const {command,at,cycle,end} of this.loopQueue.takeDue(now-this.origin)){
+      for(const {command,at,cycle,end} of preparedLoopCommands ?? this.loopQueue.takeDue(now-this.origin,lookahead)){
         const id=`loop:${cycle}:${command.id}`
         if(command.type==='on'){
           this.startNote(command, id, this.origin + at, cycle)

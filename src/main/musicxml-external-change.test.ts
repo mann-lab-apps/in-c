@@ -72,6 +72,48 @@ it.each(['musicxml', 'mxl'])('refuses a removed opened %s and permits retry afte
   expect(await e.read()).toBe(edited); expect(e.backups).toEqual([e.original])
 })
 
+it.skipIf(process.platform === 'win32').each(['musicxml', 'mxl'])(
+  'preserves an external dangling link created during export of a new %s copy', async ext => {
+    const e = await setup(ext)
+    const selected = join(await io.realpath(e.directory), `copy.${ext}`)
+    const retry = join(e.directory, `retry.${ext}`)
+    const missing = `future.${ext}`
+    const session = new MusicXmlFileSession(async path => {
+      if (path === selected) await io.symlink(missing, selected)
+    })
+    await session.open(e.file)
+
+    await expect(session.exportCopy(selected, edited)).rejects.toThrow(conflict)
+    expect(await io.readlink(selected)).toBe(missing)
+    await expect(io.lstat(join(e.directory, missing))).rejects.toMatchObject({ code: 'ENOENT' })
+    await e.checkNeighborAndTemp()
+    await session.exportCopy(retry, edited)
+    expect(decodeMusicXmlFile(await io.readFile(retry), retry)).toBe(edited)
+    expect(await io.readFile(e.file)).toEqual(e.original)
+  }
+)
+
+it('offers an alternate save if the accepted MXL archive became unreadable', async () => {
+  const e = await setup('mxl')
+  const { revision } = await e.session.openSnapshot(e.file)
+  const invalid = Buffer.from('not an MXL archive')
+  await io.writeFile(e.file, invalid)
+
+  await expect(e.session.save(e.file, edited, revision)).rejects.toThrow(
+    /changed on disk.*invalid zip data/
+  )
+  expect(e.backups).toEqual([])
+  const copy = join(e.directory, 'recovered.mxl')
+  await e.session.exportCopy(copy, edited)
+  expect(decodeMusicXmlFile(await io.readFile(copy), copy)).toBe(edited)
+  expect(await io.readFile(e.file)).toEqual(invalid)
+  await e.checkNeighborAndTemp()
+  await io.writeFile(e.file, e.original)
+  await e.session.save(e.file, edited, revision)
+  expect(await e.read()).toBe(edited)
+  expect(e.backups).toEqual([e.original])
+})
+
 it.each(['musicxml', 'mxl'])('checks the accepted %s revision after another read observes a change', async ext => {
   const e = await setup(ext)
   const accepted = await e.session.openSnapshot(e.file)

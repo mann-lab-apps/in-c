@@ -1,4 +1,4 @@
-import type { Hairpin, Measure, Score, VoiceEvent } from './types'
+import type { Hairpin, Measure, Note, Score, Voice, VoiceEvent } from './types'
 import { durationToTicks, measureDurationTicks, voiceEventDurationTicks } from './timing'
 
 // Internal editing rules, shared by core rhythm and renderer range adapters.
@@ -14,6 +14,13 @@ export function isOctaveEndpoint(score: Score, eventId: string): boolean {
 
 export function isRestBoundary(event: VoiceEvent, spanEndpointIds: ReadonlySet<string>): boolean {
   return event.type === 'rest' && Boolean(event.fermata || event.breathMark || spanEndpointIds.has(event.id))
+}
+
+export function isLinkedNote(
+  note: Note, voice: Voice, spanEndpointIds: ReadonlySet<string>, { allowTies = false, allowTremoloPairs = false } = {}
+): boolean {
+  return Boolean((!allowTies && (note.ties?.start || note.ties?.stop)) || spanEndpointIds.has(note.id) ||
+    (!allowTremoloPairs && voice.tremoloPairs?.some(pair => pair.startEventId === note.id || pair.endEventId === note.id)))
 }
 
 export function inspectSpanEndpointChanges(score: Score, before: readonly VoiceEvent[], after: readonly VoiceEvent[]) {

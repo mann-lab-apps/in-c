@@ -4,7 +4,7 @@ import { serializeMusicXml } from './serialize'
 import { createPlaybackTimeline } from '../renderer/src/playback/timeline'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
-import { applyScoreCommand, buildTieCommand, collectTiePairs, collectUnsupportedChordTieWarnings } from '../score-core'
+import { TICKS_PER_QUARTER, applyScoreCommand, buildTieCommand, collectTiePairs, collectUnsupportedChordTieWarnings } from '../score-core'
 
 function writtenScore(transpose: string) {
   return `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Wind</part-name></score-part></part-list><part id="P1">
@@ -228,7 +228,7 @@ it.each([
 })
 
 it.each([
-  { duration: '1', sourceTicks: 13440 },
+  { duration: '1', sourceTicks: TICKS_PER_QUARTER },
   { duration: '1.9999999999999999999', sourceTicks: null }
 ])('reports chord member length $duration when the current chord has a shared duration', ({ duration, sourceTicks }) => {
   const control = writtenScore('<transpose><chromatic>-2</chromatic></transpose>')
@@ -243,7 +243,7 @@ it.each([
   expect(serializeMidi(score)).toEqual(serializeMidi(previous.score))
   expect(report.warnings).toEqual([expect.objectContaining({
     path: 'part[1].measure[1].note[2].duration',
-    message: expect.stringContaining(`"sourceTicks":${sourceTicks},"appliedTicks":53760,"duration":"${duration}","divisions":"1"`)
+    message: expect.stringContaining(`"sourceTicks":${sourceTicks},"appliedTicks":${4 * TICKS_PER_QUARTER},"duration":"${duration}","divisions":"1"`)
   })])
 })
 
@@ -307,7 +307,7 @@ describe('transposition at the preceding measure end', () => {
     expect(score).toEqual(control)
     expect(report.warnings).toEqual([expect.objectContaining({
       path: 'part[1].measure[2].attributes[2].transpose[1]',
-      message: expect.stringMatching(/^Moved transposition before first pitched content .*"tick":13440.*"chromatic":"-2"/)
+      message: expect.stringMatching(new RegExp(`^Moved transposition before first pitched content .*"tick":${TICKS_PER_QUARTER}.*"chromatic":"-2"`))
     })])
     expect(sounding(score)).toEqual([[0, 1, 60], [1, 1, 62], [3, 1, 58], [4, 1, 58], [5, 1, 60]])
     const native = decodeNativeProject(encodeNativeProject(createNativeProject(score))).score
@@ -376,7 +376,7 @@ describe('transposition at the preceding measure end', () => {
     expect(control.report.warnings).toEqual([])
     expect(report.warnings).toEqual([expect.objectContaining({
       path: 'part[1].measure[1].forward',
-      message: expect.stringMatching(/^Unrepresented pickup forward duration .*"sourceTicks":26880,"importedTicks":13440/)
+      message: expect.stringMatching(new RegExp(`^Unrepresented pickup forward duration .*"sourceTicks":${2 * TICKS_PER_QUARTER},"importedTicks":${TICKS_PER_QUARTER}`))
     })])
   })
 

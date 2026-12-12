@@ -35,6 +35,13 @@ export const breathMarkTermOptions: Array<{
   { label: koreanMusicTerms.caesura, symbol: '//', value: 'caesura' }
 ]
 
+export const studioOrnamentOptions = [
+  { value: 'trill', label: '트릴' },
+  { value: 'mordent', label: '모르덴트' },
+  { value: 'inverted-mordent', label: '프랄트릴러' },
+  { value: 'turn', label: '턴' }
+] as const
+
 export const avoidedEnglishMusicTerms = [
   'articulation',
   'dynamic',

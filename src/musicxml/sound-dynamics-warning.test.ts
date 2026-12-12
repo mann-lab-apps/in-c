@@ -22,3 +22,37 @@ it('retains source indexes for multiple direct sound values',()=>{
  const {xml}=createSoundDynamicsFixture('direct');const {report}=parseMusicXmlWithReport(xml.replace('</measure>','<sound dynamics="0"/></measure>'))
  expect(report.warnings.map(w=>w.path)).toEqual(['part[1].measure[1].sound[1].dynamics','part[1].measure[1].sound[2].dynamics'])
 })
+
+it.each([
+  ['direct', '12.5', 1, 'sound[1]'],
+  ['symbolic', '0', 1, 'direction[1].sound'],
+  ['secondary', '120', 2, 'sound[1]']
+] as const)('reports the original %s sound dynamics and repeat visits', (kind, value, partNumber, location) => {
+  const { xml } = createSoundDynamicsFixture(kind, value)
+  const conditional = xml.replace(`dynamics="${value}"`, `dynamics="${value}" time-only="1, 3"`)
+  const original = parseMusicXmlWithReport(xml)
+  const { score, report } = parseMusicXmlWithReport(conditional)
+
+  expect(report.warnings).toEqual([expect.objectContaining({
+    code: 'unsupported-direction',
+    partNumber,
+    measureNumber: 1,
+    path: `part[${partNumber}].measure[1].${location}.dynamics`,
+    repeatCondition: 'sound-dynamics',
+    message: expect.stringContaining(`dynamics="${value}" time-only="1, 3"`)
+  })])
+  expect(original.report.warnings[0].repeatCondition).toBeUndefined()
+  expect(score.dynamics).toEqual(original.score.dynamics)
+  expect(score).toEqual(original.score)
+  expect(serializeMidi(score)).toEqual(serializeMidi(original.score))
+})
+
+it('reports each affected instruction when sound dynamics shares a condition with tempo and damper', () => {
+  const { xml } = createSoundDynamicsFixture('combined')
+  const source = xml.replace('dynamics="20"', 'dynamics="20" time-only="2"')
+  const { score, report } = parseMusicXmlWithReport(source)
+  expect(report.warnings.map(warning => warning.repeatCondition)).toEqual([
+    'tempo', 'damper-pedal', 'sound-dynamics'
+  ])
+  expect(score).toEqual(parseMusicXml(xml))
+})

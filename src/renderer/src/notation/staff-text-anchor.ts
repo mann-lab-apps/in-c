@@ -2,6 +2,8 @@ import { readSvgShapeInk, readSvgTextInk, type MeasureInkOwner, type StaffInk } 
 import { isVisibleSvgPaint } from './system-ink-spacing'
 
 type Ink = Pick<StaffInk, 'x' | 'y' | 'width' | 'height'>
+type OrderedInk = { ink: Ink; order: number }
+type MeasuredInk = OrderedInk & { owner?: MeasureInkOwner }
 const valid = (b: Ink) => [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width > 0 && b.height > 0
 function painted(node: SVGElement): boolean {
   for (let parent: Element | null = node; parent; parent = parent.parentElement) {
@@ -41,7 +43,9 @@ export function applyStaffAnnotationAnchors(
       value.partId === node.dataset.partId && value.staffId === node.dataset.staffId && value.systemIndex === Number(node.dataset.systemIndex))
     return undefined
   }
-  const measured = new Map<SVGGraphicsElement, { ink: Ink; owner?: MeasureInkOwner }>()
+  const measured = new Map<SVGGraphicsElement, MeasuredInk>()
+  const inkByStaff = new Map<number, Map<number, MeasuredInk[]>>()
+  const unownedInk: MeasuredInk[] = []
   for (const node of svg.querySelectorAll<SVGGraphicsElement>('text,path,line,circle,ellipse,rect,polygon,polyline')) {
     if (node.closest('defs,clipPath,mask') || !painted(node) || node.classList.contains('notation-tempo-marking--transparent')) continue
     const text = node.tagName.toLowerCase() === 'text'
@@ -51,11 +55,34 @@ export function applyStaffAnnotationAnchors(
     if (!ink || ![ink.x, ink.y, ink.width, ink.height].every(Number.isFinite)) return []
     if (!ink.width || !ink.height) continue
     if (!valid(ink)) return []
-    measured.set(node, { ink, owner: ownerOf(node) })
+    const owner = ownerOf(node)
+    const record = { ink, owner, order: measured.size }
+    measured.set(node, record)
+    if (!owner) {
+      unownedInk.push(record)
+      continue
+    }
+    let system = inkByStaff.get(owner.systemIndex)
+    if (!system) {
+      system = new Map()
+      inkByStaff.set(owner.systemIndex, system)
+    }
+    const staff = system.get(owner.staffIndex)
+    if (staff) staff.push(record)
+    else system.set(owner.staffIndex, [record])
   }
   const relocated: StaffInk[] = []
+  const sortedObstaclesByStaff = new Map<MeasuredInk[], OrderedInk[]>()
+  const compareObstacles = (a: OrderedInk, b: OrderedInk) => b.ink.y - a.ink.y || a.order - b.order
   // Bottom row first; preserve DOM/model/keyboard order while higher rows clear it.
   const ordered = [...texts].sort((a, b) => Number(b.dataset.staffAnchorY) - Number(a.dataset.staffAnchorY))
+  const staffNodes = new Map<string | undefined, SVGGraphicsElement[]>()
+  if (ordered.length) for (const node of measured.keys()) {
+    const measureId = node.closest<SVGElement>('.vf-stave')?.dataset.measureId
+    const nodes = staffNodes.get(measureId)
+    if (nodes) nodes.push(node)
+    else staffNodes.set(measureId, [node])
+  }
   for (const text of ordered) {
     const before = measured.get(text), owner = ownerOf(text)
     const x = Number(text.dataset.staffAnchorX), y = Number(text.dataset.staffAnchorY), space = Number(text.dataset.staffAnchorSpace)
@@ -64,9 +91,10 @@ export function applyStaffAnnotationAnchors(
     // VexFlow pixel-aligns painted staff strokes half a device-independent SVG
     // unit away from getYForLine(). Use five measured horizontal stroke centers,
     // not a hard-coded half pixel or the stroke's outer edge.
-    const lineCenters = [...measured].flatMap(([node, item]) =>
-      node.closest<SVGElement>('.vf-stave')?.dataset.measureId === text.dataset.measureId &&
-      item.ink.width > space * 4 && item.ink.height <= space / 3 ? [item.ink.y + item.ink.height / 2] : [])
+    const lineCenters = (staffNodes.get(text.dataset.measureId) ?? []).flatMap(node => {
+      const ink = measured.get(node)!.ink
+      return ink.width > space * 4 && ink.height <= space / 3 ? [ink.y + ink.height / 2] : []
+    })
       .sort((a, b) => a - b).filter((value, index, all) => index === 0 || value - all[index - 1] > .1)
     const apiTop = Number(text.dataset.staffAnchorTop)
     const alignedTop = lineCenters.length === 5 && lineCenters.every((value, index) => Math.abs(value - lineCenters[0] - index * space) < .1)
@@ -76,11 +104,22 @@ export function applyStaffAnnotationAnchors(
     // Fit the complete automatic ink if possible, never abbreviate or scale it.
     const width = Number(svg.getAttribute('width'))
     if (width > 8 && candidate.width <= width - 8) candidate.x += candidate.x < 4 ? 4 - candidate.x : Math.min(0, width - 4 - candidate.x - candidate.width)
-    const sameStaff = (other?: MeasureInkOwner) => !other || (other.staffIndex === owner.staffIndex && other.systemIndex === owner.systemIndex)
-    const obstacles = [...measured].flatMap(([node, item]) => node === text || !sameStaff(item.owner) ? [] : [item.ink])
-    obstacles.push(...spanInk.filter(ink => ink.staffIndex === owner.staffIndex && ink.systemIndex === owner.systemIndex && valid(ink)))
+    const staffInk = inkByStaff.get(owner.systemIndex)?.get(owner.staffIndex) ?? []
+    let obstacles = sortedObstaclesByStaff.get(staffInk)
+    if (!obstacles) {
+      obstacles = [...unownedInk, ...staffInk]
+      for (const [index, ink] of spanInk.entries()) {
+        if (ink.staffIndex === owner.staffIndex && ink.systemIndex === owner.systemIndex && valid(ink)) {
+          obstacles.push({ ink, order: measured.size + index })
+        }
+      }
+      obstacles.sort(compareObstacles)
+      sortedObstaclesByStaff.set(staffInk, obstacles)
+    }
     const gap = space / 2
-    for (const ink of obstacles.sort((a, b) => b.y - a.y)) {
+    for (const obstacle of obstacles) {
+      if (obstacle === before) continue
+      const { ink } = obstacle
       if (candidate.x < ink.x + ink.width && candidate.x + candidate.width > ink.x &&
         candidate.y < ink.y + ink.height + gap && candidate.y + candidate.height > ink.y - gap) {
         candidate.y = ink.y - gap - candidate.height
@@ -88,7 +127,23 @@ export function applyStaffAnnotationAnchors(
     }
     text.setAttribute('x', String(oldX + candidate.x - before.ink.x))
     text.setAttribute('y', String(oldY + candidate.y - before.ink.y))
-    measured.set(text, { ink: candidate, owner })
+    const oldTop = before.ink.y
+    before.ink = candidate
+    // Later marks must clear this mark at its new top, with the same tie order.
+    if (candidate.y !== oldTop) {
+      const previousIndex = obstacles.indexOf(before)
+      if (previousIndex >= 0) {
+        obstacles.splice(previousIndex, 1)
+        let lower = 0
+        let upper = obstacles.length
+        while (lower < upper) {
+          const middle = Math.floor((lower + upper) / 2)
+          if (compareObstacles(before, obstacles[middle]) > 0) lower = middle + 1
+          else upper = middle
+        }
+        obstacles.splice(lower, 0, before)
+      }
+    }
     const hit = text.parentElement?.querySelector<SVGRectElement>(':scope > .notation-staff-text-hit')
     if (hit) for (const [key, value] of Object.entries(candidate)) hit.setAttribute(key, String(value))
     relocated.push({ ...candidate, ...owner })

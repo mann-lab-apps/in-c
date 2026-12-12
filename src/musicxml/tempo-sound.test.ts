@@ -1,6 +1,6 @@
 import { XMLParser } from 'fast-xml-parser'
 import { describe,expect,it } from 'vitest'
-import { createNote,createScore,TICKS_PER_QUARTER } from '../score-core'
+import { createNote,createScore,LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER } from '../score-core'
 import { createNativeProject,encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { parseMusicXml,parseMusicXmlWithReport } from './parse'
@@ -36,7 +36,7 @@ describe('MusicXML tempo sound units',()=>{
       /<(divisions|duration|offset)([^>]*)>(\d+)<\/\1>/g,
       (_match, name, attributes, value) => `<${name}${attributes}>${decimals(value)}</${name}>`
     ).replace('<sound tempo="96"/>',
-      `<sound tempo="96"><offset>${decimals(String(TICKS_PER_QUARTER * 2))}</offset></sound>`)
+      `<sound tempo="96"><offset>${decimals(String(LEGACY_TICKS_PER_QUARTER * 2))}</offset></sound>`)
     const imported = parseMusicXmlWithReport(xml)
     expect(imported.score.tempoEvents?.[0].tick).toBe(TICKS_PER_QUARTER)
     expect(imported.report.warnings).toEqual([expect.objectContaining({
@@ -60,7 +60,7 @@ describe('MusicXML tempo sound units',()=>{
     if(kind==='sound'||kind==='legacy')xml=replaceSound(xml,index,kind==='sound'?90:96)
     if(kind==='offset-default'||kind==='matched')xml=xml.replace('<offset sound="yes">','<offset>')
     if(kind==='offset-no')xml=xml.replace('<offset sound="yes">','<offset sound="no">')
-    if(kind==='override'||kind==='matched')xml=xml.replace('<sound tempo="96"/>',`<sound tempo="96"><offset>${TICKS_PER_QUARTER*(kind==='override'?2:1)}</offset></sound>`)
+    if(kind==='override'||kind==='matched')xml=xml.replace('<sound tempo="96"/>',`<sound tempo="96"><offset>${LEGACY_TICKS_PER_QUARTER*(kind==='override'?2:1)}</offset></sound>`)
     const baseline=parseMusicXml(xml),{score:imported,report}=parseMusicXmlWithReport(xml),unsupported=kind!=='normal'&&kind!=='matched'
     expect(imported).toEqual(baseline);expect(serializeMidi(imported)).toEqual(serializeMidi(baseline))
     expect(report.warnings).toHaveLength(unsupported?1:0)

@@ -1,10 +1,11 @@
 import { Button, Group, Input, Select, Text, Tooltip } from '@ddirori/ui'
 import { FileDown, FileImage, FileMusic, FileVolume } from 'lucide-react'
-import type { ReactNode } from 'react'
+import type { KeyboardEventHandler, ReactNode } from 'react'
 import './studio-export-tools.css'
 
 interface Props {
   theme: 'light' | 'dark'
+  onNavigationKeyDown?: KeyboardEventHandler<HTMLElement>
   copySourceHint?: string
   pageCount: string
   pageCountInvalid: boolean
@@ -19,6 +20,7 @@ interface Props {
   xmlHint: string
   onXml: () => void
   onExpandedXml: () => void
+  onTimingXml?: () => void
   png: {
     busy: boolean; disabled: boolean; scope: 'all' | 'page'; page: string; dpi: 150 | 300
     message?: string; hint: string
@@ -43,6 +45,7 @@ export function StudioExportTools(props: Props) {
       if(event.nativeEvent.isComposing || event.keyCode === 229) event.stopPropagation()
     }}
     onKeyDown={event => {
+      props.onNavigationKeyDown?.(event)
       if(!event.ctrlKey && !event.metaKey && !event.altKey &&
         (event.key === 'Enter' || event.key === ' ')) event.stopPropagation()
     }}>
@@ -82,6 +85,13 @@ export function StudioExportTools(props: Props) {
         </Button>
       </Tooltip>
     </Group>
+    {props.onTimingXml ? <Group label="중첩 잇단음표 교환">
+      <Button kind="secondary" id="studio-timing-copy" aria-describedby="musicxml-timing-copy-hint"
+        busy={props.xmlBusy} disabled={props.xmlBusy} onClick={props.onTimingXml}>MusicXML 재생 길이 사본</Button>
+      <Text variant="caption" id="musicxml-timing-copy-hint">
+        음표와 쉼표의 시작·길이를 유지합니다. 중첩 괄호는 한 겹으로 바뀝니다.
+      </Text>
+    </Group> : null}
     <Group label="PNG 출력 설정">
       <Select label="PNG 페이지" value={props.png.scope} disabled={props.png.busy}
         options={[{value:'all',label:'전체 페이지'},{value:'page',label:'페이지 선택'}]}

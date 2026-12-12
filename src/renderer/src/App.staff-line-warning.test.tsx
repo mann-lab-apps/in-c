@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createStaffLineFixture } from '../../testing/staff-line-fixture'
@@ -25,5 +26,5 @@ it.each(['one', 'second-staff'] as const)('explains %s non-five-line source loss
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)
 })

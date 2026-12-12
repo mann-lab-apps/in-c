@@ -43,7 +43,7 @@ it.each(['ctrl', 'meta-save-as', 'file-button', 'xml-menu'] as const)('studio.co
   const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' })); fireEvent.click(menus.getByRole('button', { name: '편집' })); expect(menus.getByRole('menuitem', { name: '실행 취소' })).toBeDisabled()
   expect(playbackMockState.play).not.toHaveBeenCalled(); expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
 })
-it.each(['equal', 'normal-blur', 'different-part', 'different-document'] as const)('studio.composition-blur-save permits %s without carrying an older pending owner', async kind => {
+it.each(['equal', 'normal-blur', 'different-part', 'different-document'] as const)('studio.composition-blur-save can save %s after resolving the applicable draft', async kind => {
   const source = await setup(), expected = structuredClone(source)
   if (kind === 'normal-blur') {
     const name = screen.getByRole('textbox', { name: '현재 파트 이름' }); name.focus(); fireEvent.change(name, { target: { value: '확정 이름' } }); act(() => name.blur()); expected.score.parts[0]!.name = '확정 이름'
@@ -54,7 +54,19 @@ it.each(['equal', 'normal-blur', 'different-part', 'different-document'] as cons
     } else if (kind === 'different-document') {
       expected.score.title = 'Replacement document'
       vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/replacement.chromatics', fileName: 'replacement.chromatics', contents: encodeNativeProject(expected) })
-      openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' })); await waitFor(() => expect(playbackMockState.lastScore).toEqual(expected.score)); fireEvent.blur(old)
+      openStudioWorkspace('파일')
+      fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+      await screen.findByText('미확정 입력을 확정하거나 취소한 뒤 악보를 열어 주세요.')
+      expect(window.inC.project.open).toHaveBeenCalledOnce()
+      await waitFor(() => expect(old).toHaveFocus())
+      expect(old).toHaveValue('이전 초안')
+      expect(playbackMockState.lastScore).toEqual(source.score)
+
+      fireEvent.keyDown(old, { key: 'Escape', code: 'Escape' })
+      openStudioWorkspace('파일')
+      fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+      await waitFor(() => expect(playbackMockState.lastScore).toEqual(expected.score))
+      fireEvent.blur(old)
     }
   }
   await act(async () => fireEvent.keyDown(document.activeElement!, { key: 's', code: 'KeyS', ctrlKey: true }))

@@ -23,8 +23,13 @@ import {
   globalSwingPlaybackUnavailableReason,
   convertOctaveShiftPitches,
   durationToTicks,
+  compoundTripletRatio,
+  isCompoundTripletRatio,
   keySignatureAlter,
+  MAX_TUPLET_COUNT,
   measureDurationTicks,
+  pairedTremoloDuration,
+  resolveTremoloPairs,
   timeSignatureDurationTicks,
   voiceEventDurationTicks,
   sortVoiceEvents,
@@ -49,6 +54,7 @@ import {
   type Score,
   type TimeSignature,
   type TremoloMark,
+  type TremoloPair,
   type TupletGroup,
   type VoltaMark,
   type VoiceEvent
@@ -88,6 +94,11 @@ export interface MusicXmlImportWarning {
   /** Owning source part, including diagnostics outside its measures. */
   partNumber?: number
   eventIndex?: number
+  repeatCondition?: 'note' | 'tie' | 'lyric' | 'tempo' | 'damper-pedal' | 'soft-pedal' | 'sostenuto-pedal' |
+    'sound-dynamics' | 'sound-pizzicato' | 'sound-midi' | 'sound-play-technique' | 'sound-swing'
+  swingPlaybackLoss?: true
+  navigationPlaybackLoss?: true
+  lyricExtensionLoss?: true
   path: string
 }
 
@@ -342,7 +353,13 @@ function indexDirectionTicks(document: XmlNode, ordered: XmlNode[]): void {
         if (key === 'backup' || key === 'forward') {
           cursor += readMusicXmlDurationTicks(node, divisions) * (key === 'backup' ? -1 : 1)
         } else if (key === 'note' && !('chord' in node) && !('grace' in node)) {
-          const ticks = readMusicXmlDurationTicks(node, divisions)
+          const ticks = readMusicXmlDurationTicks(node, divisions, () => {
+            const part = readOptionalString(parts[partIndex], '@_id') ?? String(partIndex + 1)
+            const bar = readOptionalString(measure, '@_number') ?? String(measureIndex + 1)
+            const staff = readOptionalString(node, 'staff') ?? '1'
+            const voice = readOptionalString(node, 'voice') ?? '1'
+            return `파트 ${part} · ${bar}마디 · ${staff}보표 · ${voice}성부`
+          })
           sourceNoteDurationTicks.set(node, ticks)
           cursor += ticks
         }
@@ -813,6 +830,7 @@ function parseMusicXmlPart(
     const noteNodes = toArray(measureNode.note as XmlNode | XmlNode[] | undefined)
     const positionTicksByVoice = new Map<string, number>()
     const eventsByVoice = new Map<string, VoiceEvent[]>()
+    const tremoloBoundaries = new Map<string, TremoloBoundary>()
     const rhythmicNoteNodesByVoice = new Map<string, XmlNode[]>()
     const pendingGraceNotesByVoice = new Map<string, GraceNote[]>()
     let previousGraceVoiceKey: string | undefined
@@ -821,7 +839,11 @@ function parseMusicXmlPart(
       const staffNumber = readStaffNumber(noteNode, state.staffCount)
       const voiceId = readVoiceId(noteNode, staffNumber)
       const voiceKey = musicXmlVoiceKey(staffNumber, voiceId)
+      const tremoloBoundary = readTremoloBoundary(noteNode)
 
+      if (tremoloBoundary && ('grace' in noteNode || 'rest' in noteNode)) {
+        throw new Error('MusicXML 교대 트레몰로의 끝점에는 일반 음표 또는 화음이 필요합니다.')
+      }
       if ('grace' in noteNode) {
         if ('chord' in noteNode && previousGraceVoiceKey !== voiceKey) {
           throw new Error('MusicXML 꾸밈음 화음의 구성음은 같은 보표·성부의 앞 꾸밈음에 연결되어야 합니다.')
@@ -844,6 +866,13 @@ function parseMusicXmlPart(
 
         const pitch = readPitch(noteNode)
         previousEvent.pitches = [...(previousEvent.pitches ?? [previousEvent.pitch]), pitch]
+        if (tremoloBoundary) {
+          const previous = tremoloBoundaries.get(previousEvent.id)
+          if (previous && (previous.type !== tremoloBoundary.type || previous.marks !== tremoloBoundary.marks)) {
+            throw new Error('MusicXML 교대 트레몰로 화음의 구성음에 서로 다른 지시가 있습니다.')
+          }
+          tremoloBoundaries.set(previousEvent.id, tremoloBoundary)
+        }
         const source = sourceChordMemberDurations.get(noteNode)
         if (source) {
           const appliedTicks = durationToTicks(previousEvent.duration)
@@ -867,6 +896,7 @@ function parseMusicXmlPart(
           options.preserveLegacyIds && state.staffCount === 1
         )
       )
+      if (tremoloBoundary) tremoloBoundaries.set(event.id, tremoloBoundary)
       const pendingGraceNotes = pendingGraceNotesByVoice.get(voiceKey) ?? []
 
       if (event.type === 'note' && pendingGraceNotes.length > 0) {
@@ -981,15 +1011,27 @@ function parseMusicXmlPart(
           preserveImportedNaturals(normalizedEvents, keySignature)
           const voiceKey = musicXmlVoiceKey(staffNumber, voiceId)
 
-          return createVoice({
+          const invalidTremolo = () => new Error(
+            `${partId} ${measureNumber}마디 ${staffNumber}보표 ${voiceId}의 교대 트레몰로를 열 수 없습니다. ` +
+            '같은 길이의 인접한 두 음표·화음과 동일한 획이 필요합니다. 잇단음표에서는 두 끝점이 같은 그룹에 있고 비율이 일치해야 합니다.'
+          )
+          const tremoloPairs = readTremoloPairs(normalizedEvents, tremoloBoundaries, invalidTremolo)
+          const pairIds = new Set(tremoloPairs.flatMap(pair => [pair.startEventId, pair.endEventId]))
+          const voice = createVoice({
             id: voiceId,
             events: normalizedEvents,
             tuplets: readTupletGroups(
               rhythmicNoteNodesByVoice.get(voiceKey) ?? [],
               normalizedEvents,
-              measureId
+              measureId,
+              pairIds,
+              invalidTremolo
             )
           })
+          if (!tremoloPairs.length) return voice
+          const paired = { ...voice, tremoloPairs }
+          if (resolveTremoloPairs(paired).length !== tremoloPairs.length) throw invalidTremolo()
+          return paired
         })
 
       const measure = createMeasure({
@@ -1280,37 +1322,59 @@ const defaultRhythmFeelText = {
 } as const satisfies Record<NonNullable<Score['rhythmFeel']>['unit'], string>
 
 function readGlobalSwingPlayback(parts: XmlNode[]) {
-  const sources: { partIndex: number; measureIndex: number; path: string; value?: Score['swingPlayback']; supported: boolean }[] = []
+  type SwingScope = { staff?: string; voice?: string }
+  const sources: {
+    partIndex: number
+    measureNumber: number
+    path: string
+    value?: Score['swingPlayback']
+    supported: boolean
+    condition?: string
+    original?: XmlNode
+    scope?: SwingScope
+  }[] = []
   parts.forEach((part, partIndex) => toArray(part.measure as XmlNode | XmlNode[] | undefined).forEach((measure, measureIndex) => {
     const number = readSourceMeasureNumber(measure, measureIndex)
-    const collect = (sound: XmlNode, path: string, scoped: boolean) => {
+    const collect = (sound: XmlNode, path: string, scope?: SwingScope) => {
       if (!sound || typeof sound !== 'object' || !('swing' in sound)) return
       const node = readOptionalNode(sound, 'swing'), first = Number(node && readOptionalString(node, 'first')), second = Number(node && readOptionalString(node, 'second'))
-      const unit = node && readOptionalString(node, 'swing-type')
+      const unit = node && ('swing-type' in node ? readOptionalString(node, 'swing-type') : 'eighth')
       const ratio = first > 0 && second > 0 && Number.isInteger(first) && Number.isInteger(second)
         ? first / second === 2 ? '2:1' : first / second === 1.5 ? '3:2' : undefined : undefined
       const straight = Boolean(node && 'straight' in node)
       const value: Score['swingPlayback'] = ratio && (unit === 'eighth' || unit === '16th') ? { unit, ratio } : undefined
       const supported = Boolean(node && !('swing-style' in node) && (straight || value) &&
-        measureIndex === 0 && soundTicks.get(sound) === 0 && !scoped)
-      sources.push({ partIndex, measureIndex, path: path + '.swing', value, supported })
+        measureIndex === 0 && soundTicks.get(sound) === 0 && !scope)
+      const condition = readOptionalString(sound, '@_time-only')
+      sources.push({ partIndex, measureNumber: number, path: path + '.swing', value, supported, condition, original: node, scope })
     }
-    toArray(measure.sound as XmlNode | XmlNode[] | undefined).forEach((sound, i) => collect(sound, `part[${partIndex + 1}].measure[${number}].sound[${i + 1}]`, false))
+    toArray(measure.sound as XmlNode | XmlNode[] | undefined).forEach((sound, i) => collect(sound, `part[${partIndex + 1}].measure[${number}].sound[${i + 1}]`))
     toArray(measure.direction as XmlNode | XmlNode[] | undefined).forEach((direction, i) => {
       const sound = readOptionalNode(direction, 'sound')
-      if (sound) collect(sound, `part[${partIndex + 1}].measure[${number}].direction[${i + 1}].sound`, 'staff' in direction || 'voice' in direction)
+      if (!sound) return
+      const scope = 'staff' in direction || 'voice' in direction
+        ? { staff: readOptionalString(direction, 'staff'), voice: readOptionalString(direction, 'voice') }
+        : undefined
+      collect(sound, `part[${partIndex + 1}].measure[${number}].direction[${i + 1}].sound`, scope)
     })
   }))
-  const first = sources[0], signature = (value: Score['swingPlayback']) => JSON.stringify(value ?? null)
+  const unconditional = sources.filter(source => source.condition === undefined)
+  const first = unconditional[0], signature = (value: Score['swingPlayback']) => JSON.stringify(value ?? null)
   // MusicXML sound belongs to a part. Missing/contradictory parts must not be
   // silently promoted to a global instruction in this first global model.
-  const represented = Boolean(first && sources.every(source => source.supported && signature(source.value) === signature(first.value)) &&
-    parts.every((_, index) => sources.some(source => source.partIndex === index)))
-  const warnings: MusicXmlImportWarning[] = represented ? [] : sources.map(source => ({
+  const represented = Boolean(first && unconditional.every(source => source.supported && signature(source.value) === signature(first.value)) &&
+    parts.every((_, index) => unconditional.some(source => source.partIndex === index)))
+  const warnings = sources.filter(source => !represented || source.condition !== undefined).map((source): MusicXmlImportWarning => ({
     code: 'unsupported-direction', partNumber: source.partIndex + 1,
-    measureNumber: readSourceMeasureNumber(toArray(parts[source.partIndex].measure as XmlNode | XmlNode[])[source.measureIndex], source.measureIndex),
+    measureNumber: source.measureNumber,
     path: source.path,
-    message: 'Unrepresented swing playback scope or ratio. Only matching whole-score initial eighth/16th ratios 2:1 and 3:2 are supported. Keep the original MusicXML and compare playback and re-export.'
+    ...(source.condition === undefined ? {
+      swingPlaybackLoss: true,
+      message: `Unrepresented swing playback scope or ratio. Original source=${JSON.stringify(source.original ?? null)}${source.scope ? `, direction scope=${JSON.stringify(source.scope)}` : ''}. Only matching whole-score initial eighth/16th ratios 2:1 and 3:2 are supported. Keep the original MusicXML and compare playback and re-export.`
+    } : {
+      repeatCondition: 'sound-swing',
+      message: `Unrepresented swing repeat condition time-only=${JSON.stringify(source.condition)} (source=${JSON.stringify(source.original ?? null)}). Playback uses any independently supported unconditional swing. Keep the original MusicXML and compare repeated playback and re-export.`
+    })
   }))
   return { value: represented ? first?.value : undefined, hasFormal: sources.length > 0, warnings }
 }
@@ -2297,31 +2361,55 @@ function readTremoloCandidates(node: XmlNode): unknown[] {
     .flatMap(ornaments => toArray(ornaments?.tremolo))
 }
 
+type TremoloBoundary = { type: 'start' | 'stop'; marks: TremoloMark['marks'] }
+
+function tremoloFields(candidate: unknown) {
+  const node = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+    ? candidate as XmlNode : undefined
+  return {
+    type: (node ? readOptionalString(node, '@_type') : undefined) ?? 'single',
+    marks: Number(node ? readOptionalString(node, '#text') : candidate)
+  }
+}
+
+function readTremoloBoundary(node: XmlNode): TremoloBoundary | undefined {
+  const candidates = readTremoloCandidates(node)
+  const boundary = candidates.map(tremoloFields).find(item => item.type === 'start' || item.type === 'stop')
+  if (!boundary) return undefined
+  if (candidates.length !== 1 || ![1, 2, 3].includes(boundary.marks)) {
+    throw new Error('MusicXML 교대 트레몰로는 끝점마다 1–3획의 지시 하나를 지원합니다.')
+  }
+  return boundary as TremoloBoundary
+}
+
 function readTremolo(node: XmlNode): TremoloMark | undefined {
   const candidates = readTremoloCandidates(node)
-
-  // Keep the existing single-instruction model. Do not choose or merge
-  // multiple instructions when their source containers happen to differ.
-  if (candidates.length !== 1) {
-    return undefined
-  }
-
-  // A mark with no attributes is a text scalar, not an XmlNode. MusicXML's
-  // omitted type still means single and has the same supported-stroke checks.
-  const candidate = candidates[0]
-  const tremolo = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
-    ? candidate as XmlNode : undefined
-  const type = (tremolo ? readOptionalString(tremolo, '@_type') : undefined) ?? 'single'
-  const marks = Number(tremolo ? readOptionalString(tremolo, '#text') : candidate)
-
+  // Preserve the existing handling of multiple single-event instructions.
+  if (candidates.length !== 1) return undefined
+  const { type, marks } = tremoloFields(candidates[0])
+  if (type === 'start' || type === 'stop') return undefined
   if (type !== 'single' || ![1, 2, 3].includes(marks)) {
     throw new Error(`지원하지 않는 tremolo 표시입니다: ${type} ${marks}`)
   }
+  return { type, marks: marks as TremoloMark['marks'] }
+}
 
-  return {
-    type: 'single',
-    marks: marks as 1 | 2 | 3
+function readTremoloPairs(
+  events: VoiceEvent[], boundaries: ReadonlyMap<string, TremoloBoundary>, invalid: () => Error
+): TremoloPair[] {
+  const pairs: TremoloPair[] = []
+  for (let index = 0; index < events.length; index++) {
+    const start = events[index]
+    const boundary = boundaries.get(start.id)
+    if (!boundary) continue
+    const end = events[index + 1]
+    const stop = end && boundaries.get(end.id)
+    if (boundary.type !== 'start' || stop?.type !== 'stop' || boundary.marks !== stop.marks ||
+      start.type !== 'note' || end.type !== 'note') throw invalid()
+    pairs.push({ startEventId: start.id, endEventId: end.id, marks: boundary.marks })
+    index++
   }
+  return pairs
 }
 
 function readOrnaments(node: XmlNode): Extract<VoiceEvent, { type: 'note' }>['ornaments'] {
@@ -2408,6 +2496,23 @@ function collectLyricElisionWarnings(note: XmlNode, partNumber: number, measureN
     })
   })
   return warnings
+}
+
+function collectLyricExtensionWarnings(note: XmlNode, partNumber: number, measureNumber: number, eventIndex: number): MusicXmlImportWarning[] {
+  return toArray(note.lyric as XmlNode | XmlNode[] | undefined).flatMap((lyric, index) => {
+    if (!('extend' in lyric)) return []
+    const type = readOptionalString(readOptionalNode(lyric, 'extend') ?? {}, '@_type')
+    const textless = !readLyricText(lyric)
+    if (type === undefined && !textless) return []
+    const source = { type, number: readOptionalString(lyric, '@_number'), textless }
+    return [{
+      code: 'unsupported-notation' as const,
+      partNumber, measureNumber, eventIndex,
+      lyricExtensionLoss: true as const,
+      path: `part[${partNumber}].measure[${measureNumber}].note[${eventIndex}].lyric[${index + 1}].extend${type === undefined ? '' : '.@type'}`,
+      message: `Unrepresented lyric extension ${JSON.stringify(source)}. Studio retains a basic lyric extender on syllables with text. Keep the source MusicXML to preserve extender positions.`
+    }]
+  })
 }
 
 function readLyricText(lyricNode: XmlNode): string | undefined {
@@ -2551,8 +2656,18 @@ function readDuration(node: XmlNode, ticks: number): Duration {
 function readTupletGroups(
   noteNodes: XmlNode[],
   events: VoiceEvent[],
-  measureId: string
+  measureId: string,
+  pairIds: ReadonlySet<string>,
+  invalidTremolo: () => Error
 ): TupletGroup[] {
+  const marks = noteNodes.map(readTupletMarkers)
+  let open = 0
+  if (marks.some(items => {
+    open += items.filter(item => item.type === 'start').length
+    const overlaps = open > 1
+    open -= items.filter(item => item.type === 'stop').length
+    return overlaps
+  })) return readNestedTupletGroups(marks, events, measureId, pairIds)
   const groups: TupletGroup[] = []
   let active:
     | {
@@ -2565,10 +2680,12 @@ function readTupletGroups(
 
   noteNodes.forEach((node, index) => {
     const event = events[index]
-    const types = readTupletNotationTypes(node)
-    const ratio = event?.duration.tuplet
+    const types = new Set(marks[index].map(mark => mark.type))
+    const pairEndpoint = event && pairIds.has(event.id)
+    const wireRatio = event?.duration.tuplet
 
     if (types.has('start')) {
+      const ratio = pairEndpoint && wireRatio ? readPairedTupletRatio(node, wireRatio) : wireRatio
       if (active || !ratio) {
         throw new Error('MusicXML의 중첩 또는 비율 없는 tuplet은 지원하지 않습니다.')
       }
@@ -2581,6 +2698,19 @@ function readTupletGroups(
       }
     }
 
+    if (pairEndpoint) {
+      const value = pairedTremoloDuration(event.duration.value, 'actual')
+      const actualNotes = active?.actualNotes ?? 1
+      const normalNotes = active?.normalNotes ?? 1
+      // MusicXML combines the half-length tremolo and the containing tuplet.
+      // Accept equivalent reduced ratios, then store only the containing ratio.
+      if (!value || !wireRatio || wireRatio.actualNotes * normalNotes !== 2 * actualNotes * wireRatio.normalNotes) {
+        throw invalidTremolo()
+      }
+      event.duration = { value, dots: event.duration.dots, ...(active ? { tuplet: { actualNotes, normalNotes } } : {}) }
+    }
+
+    const ratio = event?.duration.tuplet
     if (ratio) {
       if (
         !active ||
@@ -2609,15 +2739,118 @@ function readTupletGroups(
     throw new Error('MusicXML tuplet 그룹의 종료 표식이 없습니다.')
   }
 
+  return compactFlatCompoundTuplets(groups, events)
+}
+
+function compactFlatCompoundTuplets(groups: TupletGroup[], events: VoiceEvent[]): TupletGroup[] {
+  const parents = new Set(groups.map(group => group.parentId))
+  // Preserve elapsed time when a flat compound triplet counts subdivisions
+  // on the wire. A true nested group keeps its own local slot counts.
+  const oversized = groups.filter(group => !group.parentId && !parents.has(group.id) &&
+    group.actualNotes > MAX_TUPLET_COUNT && isCompoundTripletRatio(group))
+  if (!oversized.length) return groups
+  const members = new Set(oversized.flatMap(group => group.eventIds))
+  for (const group of oversized) Object.assign(group, compoundTripletRatio)
+  for (const event of events) {
+    if (members.has(event.id)) event.duration = { ...event.duration, tuplet: { ...compoundTripletRatio } }
+  }
   return groups
 }
 
-function readTupletNotationTypes(node: XmlNode): Set<string | undefined> {
-  return new Set(
-    toArray(node.notations as XmlNode | XmlNode[] | undefined)
-      .flatMap(notations => toArray(notations?.tuplet as XmlNode | XmlNode[] | undefined))
-      .map(tuplet => readOptionalString(tuplet, '@_type'))
-  )
+type TupletRatio = NonNullable<Duration['tuplet']>
+type XmlTupletMarker = { type?: string; number: string; node: XmlNode }
+
+function readTupletMarkers(node: XmlNode): XmlTupletMarker[] {
+  return toArray(node.notations as XmlNode | XmlNode[] | undefined)
+    .flatMap(notations => toArray(notations?.tuplet as XmlNode | XmlNode[] | undefined))
+    .map(node => ({ node, type: readOptionalString(node, '@_type'), number: readOptionalString(node, '@_number') ?? '1' }))
+}
+
+function readDeclaredTupletRatio(node: XmlNode): TupletRatio | undefined {
+  const actual = readOptionalNode(node, 'tuplet-actual')
+  const normal = readOptionalNode(node, 'tuplet-normal')
+  if (!actual || !normal) return undefined
+  const actualNotes = readOptionalInteger(actual, 'tuplet-number')
+  const normalNotes = readOptionalInteger(normal, 'tuplet-number')
+  if (!actualNotes || !normalNotes) return undefined
+
+  const actualType = readOptionalString(actual, 'tuplet-type')
+  const normalType = readOptionalString(normal, 'tuplet-type')
+  if (!actualType || !normalType || !isDurationValue(actualType) || !isDurationValue(normalType)) {
+    return { actualNotes, normalNotes }
+  }
+  const actualTicks = durationToTicks({ value: actualType, dots: toArray(actual['tuplet-dot']).length })
+  const normalTicks = durationToTicks({ value: normalType, dots: toArray(normal['tuplet-dot']).length })
+  // MusicXML can describe three eighths against one quarter. The model counts
+  // both sides in the same unit, so this is a local 3:2 group.
+  const normalUnits = normalNotes * normalTicks / actualTicks
+  return Number.isInteger(normalUnits)
+    ? { actualNotes, normalNotes: normalUnits }
+    : reducedTupletRatio(actualNotes * actualTicks, normalNotes * normalTicks)
+}
+
+function readPairedTupletRatio(node: XmlNode, combined: TupletRatio): TupletRatio {
+  const start = readTupletMarkers(node).find(marker => marker.type === 'start')
+  const declared = start && readDeclaredTupletRatio(start.node)
+  return declared ?? (combined.actualNotes % 2 === 0
+    ? { actualNotes: combined.actualNotes / 2, normalNotes: combined.normalNotes }
+    : { actualNotes: combined.actualNotes, normalNotes: combined.normalNotes * 2 })
+}
+
+function reducedTupletRatio(actual: number, normal: number): TupletRatio {
+  let a = actual, b = normal
+  while (b) [a, b] = [b, a % b]
+  return { actualNotes: actual / a, normalNotes: normal / a }
+}
+
+function readNestedTupletGroups(
+  marks: XmlTupletMarker[][], events: VoiceEvent[], measureId: string, pairIds: ReadonlySet<string>
+): TupletGroup[] {
+  const groups: TupletGroup[] = []
+  const stack: { number: string; group: TupletGroup }[] = []
+  const invalid = () => new Error(`MusicXML ${measureId}의 중첩 잇단음표를 열 수 없습니다. 두 수준의 시작·종료 번호와 비율이 필요합니다.`)
+  marks.forEach((items, index) => {
+    const event = events[index]
+    if (!event) throw invalid()
+    const wire = event.duration.tuplet
+    const paired = pairIds.has(event.id)
+    const starts = items.filter(item => item.type === 'start')
+    const stops = items.filter(item => item.type === 'stop')
+    for (const start of starts) {
+      if (!wire || stack.length >= 2 || stack.some(item => item.number === start.number)) throw invalid()
+      const parent = stack.at(-1)?.group
+      const declared = readDeclaredTupletRatio(start.node)
+      if (starts.length > 1 && !declared) throw invalid()
+      const ratio = declared ?? reducedTupletRatio(
+        wire.actualNotes * (parent?.normalNotes ?? 1),
+        wire.normalNotes * (parent?.actualNotes ?? 1) * (paired ? 2 : 1)
+      )
+      const group: TupletGroup = { ...ratio, id: `${measureId}-tuplet-${groups.length + 1}`, eventIds: [],
+        ...(parent ? { parentId: parent.id } : {}) }
+      stack.push({ number: start.number, group })
+      groups.push(group)
+    }
+    let actual = 1, normal = 1
+    for (const { group } of stack) {
+      group.eventIds.push(event.id)
+      actual *= group.actualNotes
+      normal *= group.normalNotes
+    }
+    if (stack.length || paired) {
+      const value = paired ? pairedTremoloDuration(event.duration.value, 'actual') : event.duration.value
+      if (!wire || !value || wire.actualNotes * normal !== wire.normalNotes * actual * (paired ? 2 : 1)) throw invalid()
+      const tuplet = stack.length ? reducedTupletRatio(actual, normal) : undefined
+      if (tuplet && (tuplet.actualNotes > MAX_TUPLET_COUNT || tuplet.normalNotes > MAX_TUPLET_COUNT)) throw invalid()
+      event.duration = { value, dots: event.duration.dots, ...(tuplet ? { tuplet } : {}) }
+    } else if (wire) throw invalid()
+
+    const ending = new Set(stops.map(stop => stop.number))
+    if (ending.size !== stops.length) throw invalid()
+    while (stack.length && ending.delete(stack.at(-1)!.number)) stack.pop()
+    if (ending.size) throw invalid()
+  })
+  if (stack.length) throw invalid()
+  return compactFlatCompoundTuplets(groups, events)
 }
 
 function createPartMeasureState(): PartMeasureState {
@@ -2933,14 +3166,14 @@ function exactMusicXmlTicks(value: XmlDecimal, divisions: XmlDecimal): number | 
   return Number.isSafeInteger(ticks) ? ticks : undefined
 }
 
-function readMusicXmlDurationTicks(node: XmlNode, divisions: XmlDecimal): number {
+function readMusicXmlDurationTicks(node: XmlNode, divisions: XmlDecimal, location?: () => string): number {
   const text = readString(node, 'duration')
   const value = readXmlDecimal(text)
   if (!value) throw new Error('MusicXML 소수 값이 올바르지 않습니다: duration')
   const ticks = exactMusicXmlTicks(value, divisions)
   if (ticks === undefined || ticks <= 0) {
     throw new Error(
-      `MusicXML duration을 정수 tick으로 변환할 수 없습니다: ${text}/${divisions.text}`
+      `MusicXML duration을 정수 tick으로 변환할 수 없습니다: ${text}/${divisions.text}${location ? ` (${location()})` : ''}`
     )
   }
   return ticks
@@ -3707,6 +3940,7 @@ function collectUnsupportedMusicXmlWarnings(
         })
         warnings.push(...collectLyricFontWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
         warnings.push(...collectLyricElisionWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
+        warnings.push(...collectLyricExtensionWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
         // The native note model has no stem-hiding override. Whole notes and
         // rests already have no regular stem; keep this warning scoped to
         // the visible pitched-note loss rather than every explicit direction.
@@ -3726,6 +3960,7 @@ function collectUnsupportedMusicXmlWarnings(
           `part[${partIndex + 1}].measure[${measureNumber}].note[${noteIndex + 1}]`, partIndex + 1, measureNumber, noteIndex + 1))
         warnings.push(...collectConditionalTieWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
         warnings.push(...collectConditionalNoteWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
+        warnings.push(...collectConditionalLyricWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
         warnings.push(...collectNotePerformanceWarnings(noteNode, partIndex + 1, measureNumber, noteIndex + 1))
         warnings.push(...collectPizzicatoWarnings(noteNode, 'note',
           `part[${partIndex + 1}].measure[${measureNumber}].note[${noteIndex + 1}]`, partIndex + 1, measureNumber, noteIndex + 1))
@@ -3757,8 +3992,10 @@ function collectUnsupportedMusicXmlWarnings(
           path: `part[${partIndex + 1}].measure[${measureNumber}].sound[${soundIndex + 1}].tempo`,
           message: `Direct measure sound tempo is not represented separately (${tempo} quarter BPM). Keep the original MusicXML and compare playback tempo.`
         })
+        warnings.push(...collectConditionalSoundWarnings(sound,
+          `part[${partIndex + 1}].measure[${measureNumber}].sound[${soundIndex + 1}]`, partIndex + 1, measureNumber))
         warnings.push(...collectSoundDynamicsWarnings(sound,
-          `part[${partIndex + 1}].measure[${measureNumber}].sound[${soundIndex + 1}]`,measureNumber))
+          `part[${partIndex + 1}].measure[${measureNumber}].sound[${soundIndex + 1}]`, partIndex + 1, measureNumber))
         warnings.push(...collectUnrepresentedSoundPedalWarnings(sound,
           `part[${partIndex + 1}].measure[${measureNumber}].sound[${soundIndex + 1}]`, partIndex + 1, measureNumber))
         warnings.push(...collectPizzicatoWarnings(sound, 'sound',
@@ -3818,15 +4055,20 @@ function collectChordMemberTieWarnings(nodes: XmlNode[], partNumber: number, mea
 
 function collectPizzicatoWarnings(node: XmlNode | undefined, scope: 'note' | 'sound', path: string,
   partNumber: number, measureNumber: number, eventIndex?: number): MusicXmlImportWarning[] {
-  const value = node ? readOptionalString(node, '@_pizzicato') : undefined
+  if (!node) return []
+  const value = readOptionalString(node, '@_pizzicato')
   if (value === undefined) return []
   // Retain the original instruction, including an explicit no. Note-local
   // overrides and subsequent-note sound changes are different source scopes.
+  const condition = scope === 'sound' ? readOptionalString(node, '@_time-only') : undefined
+  const instruction = `pizzicato=${JSON.stringify(value)}`
+  const detail = condition === undefined ? instruction : `${instruction} time-only=${JSON.stringify(condition)}`
   return [{
     code: scope === 'note' ? 'unsupported-notation' : 'unsupported-direction',
     partNumber, measureNumber, ...(eventIndex === undefined ? {} : { eventIndex }),
     path: `${path}.@pizzicato`,
-    message: `Unrepresented ${scope} pizzicato=${JSON.stringify(value)} is not retained by the current playback model. Keep the original MusicXML and compare playing technique and re-export. Written text is separate from this sound instruction.`
+    ...(condition === undefined ? {} : { repeatCondition: 'sound-pizzicato' }),
+    message: `Unrepresented ${scope} ${detail} is not retained by the current playback model. Keep the original MusicXML and compare playing technique and re-export. Written text is separate from this sound instruction.`
   }]
 }
 
@@ -3905,6 +4147,7 @@ function collectConditionalNoteWarnings(node: XmlNode, partNumber: number, measu
   const condition = readOptionalString(node, '@_time-only')
   return condition === undefined ? [] : [{
     code: 'unsupported-notation', partNumber, measureNumber, eventIndex,
+    repeatCondition: 'note',
     path: `part[${partNumber}].measure[${measureNumber}].note[${eventIndex}].@time-only`,
     message: `Pass-specific note time-only="${condition}" is not represented by the current note model. Keep the original MusicXML and compare repeated playback and re-export.`
   }]
@@ -3916,8 +4159,28 @@ function collectConditionalTieWarnings(node: XmlNode, partNumber: number, measur
     return condition === undefined ? [] : [{
       code: 'unsupported-notation' as const,
       measureNumber, eventIndex,
+      repeatCondition: 'tie' as const,
       path: `part[${partNumber}].measure[${measureNumber}].note[${eventIndex}].tie[${index + 1}].time-only`,
       message: `Pass-specific tie time-only="${condition}" is not represented by the unconditional tie model. Keep the original MusicXML and compare repeated playback.`
+    }]
+  })
+}
+
+function collectConditionalLyricWarnings(note: XmlNode, partNumber: number, measureNumber: number, eventIndex: number): MusicXmlImportWarning[] {
+  return toArray(note.lyric as XmlNode | XmlNode[] | undefined).flatMap((lyric, index) => {
+    const timeOnly = readOptionalString(lyric, '@_time-only')
+    if (timeOnly === undefined) return []
+    const source = {
+      timeOnly,
+      number: readOptionalString(lyric, '@_number'),
+      name: readOptionalString(lyric, '@_name')
+    }
+    return [{
+      code: 'unsupported-notation' as const,
+      partNumber, measureNumber, eventIndex,
+      repeatCondition: 'lyric' as const,
+      path: `part[${partNumber}].measure[${measureNumber}].note[${eventIndex}].lyric[${index + 1}].@time-only`,
+      message: `Pass-specific lyric ${JSON.stringify(source)} is not represented by the current lyric model. Keep the original MusicXML to retain the verses' repeat-pass assignments.`
     }]
   })
 }
@@ -3948,6 +4211,8 @@ function collectNoteInstrumentWarnings(note: XmlNode, partNumber: number, measur
 // mixer mute/volume settings. Diagnose their loss without changing playback.
 function collectPlaybackTechniqueWarnings(source: XmlNode | undefined, owner: 'note' | 'sound', path: string,
   partNumber: number, measureNumber: number, eventIndex?: number): MusicXmlImportWarning[] {
+  const condition = source && owner === 'sound' ? readOptionalString(source, '@_time-only') : undefined
+  const conditionDetail = condition === undefined ? '' : ` Original sound time-only=${JSON.stringify(condition)}.`
   return toArray(source?.play as XmlNode | XmlNode[] | undefined).flatMap((play, index) => {
     if (!play || typeof play !== 'object' ||
       !['ipa', 'mute', 'semi-pitched', 'other-play'].some(kind => play[kind] !== undefined)) return []
@@ -3955,21 +4220,24 @@ function collectPlaybackTechniqueWarnings(source: XmlNode | undefined, owner: 'n
       code: owner === 'note' ? 'unsupported-notation' as const : 'unsupported-direction' as const,
       partNumber, measureNumber,
       ...(eventIndex === undefined ? {} : { eventIndex }),
+      ...(condition === undefined ? {} : { repeatCondition: 'sound-play-technique' as const }),
       path: `${path}.play[${index + 1}]`,
-      message: `Unrepresented playback technique (owner="${owner}", instrument=${JSON.stringify(readOptionalString(play, '@_id') ?? null)}, source=${JSON.stringify(play)}). Original ${owner === 'note' ? 'note-specific' : 'forward-going sound'} playback techniques are not retained. Current notes, playback and local mixer settings are unchanged. Keep the original MusicXML and compare instrument sounds and re-export.`
+      message: `Unrepresented playback technique (owner="${owner}", instrument=${JSON.stringify(readOptionalString(play, '@_id') ?? null)}, source=${JSON.stringify(play)}). Original ${owner === 'note' ? 'note-specific' : 'forward-going sound'} playback techniques are not retained. Current notes, playback and local mixer settings are unchanged. Keep the original MusicXML and compare instrument sounds and re-export.${conditionDetail}`
     }]
   })
 }
 
 function collectMidiInstrumentWarnings(source: XmlNode | undefined, path: string, partNumber: number, measureNumber?: number): MusicXmlImportWarning[] {
+  const condition = source && measureNumber !== undefined ? readOptionalString(source, '@_time-only') : undefined
   const result = toArray(source?.['midi-instrument'] as XmlNode | XmlNode[] | undefined).flatMap((instrument, index) => {
     const warnings: MusicXmlImportWarning[] = []
     const value = readOptionalString(instrument, 'midi-program')
+    const programOwner = condition === undefined ? '' : ` instrument=${JSON.stringify(readOptionalString(instrument, '@_id') ?? null)}`
     if (value !== undefined) warnings.push({
       code: 'unsupported-direction', partNumber,
       ...(measureNumber === undefined ? {} : { measureNumber }),
       path: `${path}.midi-instrument[${index + 1}].midi-program`,
-      message: `Explicit MIDI instrument program (${value}) is not imported separately. MIDI copies use the instrument inferred from the part name. Keep the original MusicXML and compare instrument sounds.`
+      message: `Explicit MIDI instrument program (${value})${programOwner} is not imported separately. MIDI copies use the instrument inferred from the part name. Keep the original MusicXML and compare instrument sounds.`
     })
     const bank = readOptionalString(instrument, 'midi-bank')
     if (bank !== undefined) warnings.push({
@@ -4024,7 +4292,11 @@ function collectMidiInstrumentWarnings(source: XmlNode | undefined, path: string
       message: `Unrepresented MIDI device (name=${JSON.stringify(midiFactText(device))}, port=${JSON.stringify(readOptionalString(attributes, '@_port') ?? null)}, instrument=${JSON.stringify(readOptionalString(attributes, '@_id') ?? null)}). Original device and port assignments are not retained. Current playback and local mixer settings are unchanged. Keep the original MusicXML and compare device routing and re-export.`
     })
   })
-  return result
+  return condition === undefined ? result : result.map(warning => ({
+    ...warning,
+    repeatCondition: 'sound-midi',
+    message: `${warning.message} Original sound time-only=${JSON.stringify(condition)}.`
+  }))
 }
 
 // Source display labels/settings are distinct from the internal numeric identity.
@@ -4715,12 +4987,14 @@ function collectUnsupportedDirectionWarnings(
       message: `Unrepresented pedal sign ${JSON.stringify(appearance)} is not retained by the current notation model; supported damper playback data is imported. Keep the original MusicXML and compare notation and re-export.` }]
   })
   return [...warnings,...pedalWarnings,...collectIndependentTempoWarnings(direction,measureNumber,directionIndex,partNumber),
+    ...collectConditionalSoundWarnings(readOptionalNode(direction, 'sound'),
+      `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber),
     ...collectMidiInstrumentWarnings(readOptionalNode(direction, 'sound'),
       `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber),
     ...collectPlaybackTechniqueWarnings(readOptionalNode(direction, 'sound'), 'sound',
       `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber),
-    ...collectSoundDynamicsWarnings(readOptionalNode(direction,'sound'),
-      `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`,measureNumber),
+    ...collectSoundDynamicsWarnings(readOptionalNode(direction, 'sound'),
+      `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber),
     ...collectUnrepresentedSoundPedalWarnings(readOptionalNode(direction, 'sound'),
       `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber),
     ...collectPizzicatoWarnings(readOptionalNode(direction, 'sound'), 'sound',
@@ -4729,16 +5003,48 @@ function collectUnsupportedDirectionWarnings(
       `part[${partNumber}].measure[${measureNumber}].direction[${directionIndex}].sound`, partNumber, measureNumber)]
 }
 
+function collectConditionalSoundWarnings(sound: XmlNode | undefined, path: string,
+  partNumber: number, measureNumber: number): MusicXmlImportWarning[] {
+  if (!sound) return []
+  const condition = readOptionalString(sound, '@_time-only')
+  if (condition === undefined) return []
+
+  const warnings: MusicXmlImportWarning[] = []
+  const tempo = readOptionalString(sound, '@_tempo')
+  if (tempo !== undefined) warnings.push({
+    code: 'unsupported-direction', partNumber, measureNumber,
+    repeatCondition: 'tempo',
+    path: `${path}.@time-only`,
+    message: `Pass-specific sound tempo time-only="${condition}" (${tempo} quarter BPM) is not represented by the current tempo model. Keep the original MusicXML and compare repeated playback.`
+  })
+  const damper = readOptionalString(sound, '@_damper-pedal')
+  if (damper !== undefined) warnings.push({
+    code: 'unsupported-direction', partNumber, measureNumber,
+    repeatCondition: 'damper-pedal',
+    path: `${path}.@time-only`,
+    message: `Pass-specific sound damper time-only="${condition}" (damper-pedal="${damper}") is not represented by the current pedal model. Keep the original MusicXML and compare repeated playback.`
+  })
+  return warnings
+}
+
 function collectPlaybackNavigationSoundWarnings(sound: XmlNode | undefined, path: string,
   partNumber: number, measureNumber: number): MusicXmlImportWarning[] {
   if (!sound || importedNavigationSounds.has(sound)) return []
+  const condition = readOptionalString(sound, '@_time-only')
+  const offset = readOptionalString(sound, 'offset')
+  const sourceDetails = [
+    ...(condition === undefined ? [] : [`time-only=${JSON.stringify(condition)}`]),
+    ...(offset === undefined ? [] : [`offset=${JSON.stringify(offset)}`])
+  ]
+  const detail = sourceDetails.length ? ` Original sound ${sourceDetails.join(', ')}.` : ''
   const warnings: MusicXmlImportWarning[] = []
   for (const attribute of navigationSoundAttributes) {
     const value = readOptionalString(sound, `@_${attribute}`)
     if (value === undefined || value.length === 0 ||
       ((attribute === 'dacapo' || attribute === 'forward-repeat') && value === 'no')) continue
-    warnings.push({ code: 'unsupported-direction', partNumber, measureNumber, path: `${path}.${attribute}`,
-      message: `Playback navigation sound "${attribute}" value "${value}" is not represented by the current repeat/jump model. Keep the original MusicXML and compare navigation and playback.` })
+    warnings.push({ code: 'unsupported-direction', navigationPlaybackLoss: true, partNumber, measureNumber,
+      path: `${path}.${attribute}`,
+      message: `Playback navigation sound "${attribute}" value "${value}" is not represented by the current repeat/jump model.${detail} Keep the original MusicXML and compare navigation and playback.` })
   }
   return warnings
 }
@@ -4746,23 +5052,43 @@ function collectPlaybackNavigationSoundWarnings(sound: XmlNode | undefined, path
 function collectUnrepresentedSoundPedalWarnings(sound: XmlNode | undefined, path: string,
   partNumber: number, measureNumber: number): MusicXmlImportWarning[] {
   if (!sound) return []
+  const condition = readOptionalString(sound, '@_time-only')
   // Damper CC64 already has its own reader. Soft/sostenuto instructions have
   // no model; an explicit release (no/0) is still a source instruction to retain
   // in diagnostics. Do not invent playback or change the supported damper plan.
   return (['soft-pedal', 'sostenuto-pedal'] as const).flatMap(attribute => {
     const value = readOptionalString(sound, `@_${attribute}`)
-    return value === undefined ? [] : [{
+    if (value === undefined) return []
+    const instruction = `${attribute}=${JSON.stringify(value)}`
+    return [{
       code: 'unsupported-direction' as const, partNumber, measureNumber,
       path: `${path}.@${attribute}`,
-      message: `Unrepresented sound pedal ${attribute} ${JSON.stringify(value)} is not retained by the current damper-only playback model. Keep the original MusicXML and compare pedal playback and re-export.`
+      ...(condition === undefined
+        ? { message: `Unrepresented sound pedal ${attribute} ${JSON.stringify(value)} is not retained by the current damper-only playback model. Keep the original MusicXML and compare pedal playback and re-export.` }
+        : {
+            repeatCondition: attribute,
+            message: `Pass-specific sound pedal ${instruction} time-only=${JSON.stringify(condition)} is not retained by the current damper-only playback model. Keep the original MusicXML and compare repeated playback and re-export.`
+          })
     }]
   })
 }
 
-function collectSoundDynamicsWarnings(sound:XmlNode|undefined,path:string,measureNumber:number):MusicXmlImportWarning[]{
-  const value=sound?readOptionalString(sound,'@_dynamics'):undefined
-  return value===undefined?[]:[{code:'unsupported-direction',measureNumber,path:path+'.dynamics',
-    message:`Explicit sound dynamics (${value}% of default forte) is not imported separately. Keep the original MusicXML and compare playback loudness.`}]
+function collectSoundDynamicsWarnings(sound: XmlNode | undefined, path: string,
+  partNumber: number, measureNumber: number): MusicXmlImportWarning[] {
+  if (!sound) return []
+  const value = readOptionalString(sound, '@_dynamics')
+  if (value === undefined) return []
+  const condition = readOptionalString(sound, '@_time-only')
+  return [{
+    code: 'unsupported-direction', measureNumber, path: `${path}.dynamics`,
+    ...(condition === undefined
+      ? { message: `Explicit sound dynamics (${value}% of default forte) is not imported separately. Keep the original MusicXML and compare playback loudness.` }
+      : {
+          partNumber,
+          repeatCondition: 'sound-dynamics',
+          message: `Pass-specific sound dynamics dynamics=${JSON.stringify(value)} time-only=${JSON.stringify(condition)} (${value}% of default forte) is not imported separately. Keep the original MusicXML and compare repeated playback loudness.`
+        })
+  }]
 }
 
 function collectIndependentTempoWarnings(direction: XmlNode, measureNumber: number, directionIndex: number, partNumber: number): MusicXmlImportWarning[] {

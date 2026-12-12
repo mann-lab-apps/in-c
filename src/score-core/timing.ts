@@ -11,7 +11,8 @@ import type {
   VoiceId
 } from './types'
 
-export const TICKS_PER_QUARTER = 13_440
+export const LEGACY_TICKS_PER_QUARTER = 13_440
+export const TICKS_PER_QUARTER = LEGACY_TICKS_PER_QUARTER * 3
 export const MAX_AUGMENTATION_DOTS = 3
 
 const durationTicks: Record<DurationValue, Tick> = {

@@ -51,6 +51,66 @@ it('ordinary recovery keeps Native geometry and opens controls without a pending
   await save(recovered)
 })
 
+it.each(['native', 'import', 'recent', 'wizard', 'backup'] as const)(
+  'keeps the pending startup recovery when a %s replacement is declined',
+  async (kind) => {
+    const recovered = await setup()
+    const replacement = createPartSpanResetFixture()
+    replacement.score.title = 'Another score'
+    const native = { filePath: '/fixture/next.chromatics', fileName: 'next.chromatics',
+      contents: encodeNativeProject(replacement) }
+    const xml = { filePath: '/fixture/next.musicxml', fileName: 'next.musicxml',
+      contents: serializeMusicXml(replacement.score), openedAt: '2026-11-09' }
+    vi.mocked(window.inC.project.open).mockResolvedValue(native)
+    vi.mocked(window.inC.musicXml.open).mockResolvedValue(xml)
+    vi.mocked(window.inC.recentMusicXml.list).mockResolvedValue([xml])
+    vi.mocked(window.inC.recentMusicXml.open).mockResolvedValue(xml)
+    vi.mocked(window.inC.project.listBackups).mockResolvedValue([
+      { id: 'next.chromatics', fileName: 'next.chromatics', title: 'Another score', updatedAt: '' }
+    ])
+    vi.mocked(window.inC.project.readBackup).mockResolvedValue({ contents: native.contents })
+    vi.mocked(window.confirm).mockReturnValue(false)
+    const { App } = await import('./App')
+    render(<App />)
+    const recoveryButton = await screen.findByRole('button', { name: '복구본 열기' })
+    if (kind === 'wizard') {
+      fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
+      fireEvent.click(screen.getByRole('button', { name: '만들기' }))
+    } else if (kind === 'backup') {
+      fireEvent.click(screen.getByRole('button', { name: '프로젝트 백업' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Another score 복구' }))
+    } else {
+      const action = kind === 'native' ? '프로젝트 열기' : kind === 'import' ? 'MusicXML 가져오기' : /next\.musicxml/
+      fireEvent.click(await screen.findByRole('button', { name: action }))
+    }
+
+    await waitFor(() => expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('자동저장 복구본')))
+    expect(recoveryButton).toBeInTheDocument()
+    expect(window.inC.autosave.write).not.toHaveBeenCalled()
+    expect(window.inC.autosave.clear).not.toHaveBeenCalled()
+    if (kind === 'wizard') fireEvent.click(screen.getByRole('button', { name: '취소' }))
+    if (kind === 'backup') fireEvent.click(screen.getByRole('button', { name: '닫기' }))
+    fireEvent.click(recoveryButton)
+    expect(playbackMockState.lastScore).toEqual(recovered.score)
+  }
+)
+
+it('does not apply a wizard submission that was canceled while startup recovery was loading', async () => {
+  const recovered = await setup()
+  let finish!: (snapshot: Awaited<ReturnType<typeof window.inC.autosave.read>>) => void
+  vi.mocked(window.inC.autosave.read).mockReturnValue(new Promise(resolve => { finish = resolve }))
+  const { App } = await import('./App')
+  render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: '새 악보 만들기' }))
+  fireEvent.click(screen.getByRole('button', { name: '만들기' }))
+  fireEvent.click(screen.getByRole('button', { name: '취소' }))
+  await act(async () => finish({ score: recovered.score, project: recovered,
+    metadata: { title: recovered.score.title, updatedAt: '2026-11-09T00:00:00Z', version: 'test' } }))
+  expect(window.confirm).not.toHaveBeenCalled()
+  expect(window.inC.autosave.write).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: '복구본 열기' })).toBeVisible()
+})
+
 it('reports a completed Native write and leaves a later recovery edit pending when recent bookkeeping fails', async () => {
   const recovered = await setup()
   const file = { filePath: '/owned/recovered.chromatics', fileName: 'recovered.chromatics' }

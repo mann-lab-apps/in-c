@@ -4,6 +4,20 @@ import { createNativeProject, encodeNativeProject } from '../../../project/schem
 import { readTestMidiEvents } from '../../../testing/midi-events'
 import { serializeMidi, serializeMidiWithReport } from './serialize-midi'
 
+it('writes the effective first-position tempo once, retaining the next position', () => {
+  const { score } = createTempoRoundtripFixture('position', 60)
+  const later = score.tempoEvents![0]
+  score.tempoEvents = [
+    { ...later, id: 'first-position', measureId: score.parts[0].staves[0].measures[0].id, bpm: 96 },
+    later
+  ]
+  const tempos = readTestMidiEvents(serializeMidi(score)).filter(event => event.status === 255 && event.data[0] === 81)
+  expect(tempos).toHaveLength(2)
+  expect(tempos[0]).toMatchObject({ tick: 0, data: [81, 0x09, 0x89, 0x68] })
+  expect(tempos[1].tick).toBeGreaterThan(0)
+  expect(tempos[1].data).toEqual([81, 0x0f, 0x42, 0x40])
+})
+
 it.each([
   { scope: 'global' as const, bpm: 1, beat: 'quarter' as const },
   { scope: 'position' as const, bpm: 1, beat: 'quarter' as const },

@@ -45,6 +45,7 @@ interface Props {
   context: string
   inputActive: boolean
   rhythmDisabled?: boolean
+  durationLockReason?: string
   duration: DurationValue
   options: readonly { value: DurationValue; label: string }[]
   dots: number
@@ -91,8 +92,8 @@ export function StudioNoteToolbar(props: Props) {
         </IconButton>
       </Tooltip>
       <Group label="음가">
-        {props.options.map(option => <Tooltip key={option.value} text={option.label}>
-          <IconButton label={option.label} disabled={props.rhythmDisabled} selected={props.duration === option.value} onClick={() => props.onDuration(option.value)}>
+        {props.options.map(option => <Tooltip key={option.value} text={props.durationLockReason ?? option.label}>
+          <IconButton label={option.label} disabled={props.rhythmDisabled || Boolean(props.durationLockReason)} selected={props.duration === option.value} onClick={() => props.onDuration(option.value)}>
             <MusicGlyph kind={option.value} />
           </IconButton>
         </Tooltip>)}
@@ -103,13 +104,13 @@ export function StudioNoteToolbar(props: Props) {
       </Tooltip>
       <Group label="점음표">
         <Text variant="label">점</Text>
-        <Tooltip text={props.dotsDisabled ? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 줄이기'}>
+        <Tooltip text={props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 줄이기'}>
           <IconButton label="점 줄이기" disabled={props.rhythmDisabled || props.dotsDisabled || !props.canRemoveDot} onClick={() => props.onDots(-1)}>
             <Minus size={18} strokeWidth={1.75} aria-hidden="true" />
           </IconButton>
         </Tooltip>
         <Text as="output" variant="numeric" aria-label="점 개수">{props.dots}</Text>
-        <Tooltip text={props.dotsDisabled ? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 추가'}>
+        <Tooltip text={props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 추가'}>
           <IconButton label="점 추가" disabled={props.rhythmDisabled || props.dotsDisabled || !props.canAddDot} onClick={() => props.onDots(1)}>
             <Plus size={18} strokeWidth={1.75} aria-hidden="true" />
           </IconButton>

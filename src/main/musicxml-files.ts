@@ -1,39 +1,57 @@
-import { access, open, readFile, rename, rm, stat } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { access, open, realpath, rename, rm, stat } from 'node:fs/promises'
+import { constants, type BigIntStats } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { resolveOutputFileTarget } from './output-file-target'
 import { decodeMusicXmlFile, encodeMusicXmlFile, MAX_MUSICXML_BYTES } from '../musicxml/container'
-import { assertSaveTargetUnchanged, fileRevision, readSaveTarget } from './file-revision'
+import { assertSaveTargetUnchanged, fileRevision, readSaveTarget, unreadableSaveTargetConflict } from './file-revision'
+import type { AutosaveFileStore, MusicXmlOrigin } from './autosave-files'
 
+const separateCopyRequired = '열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.'
 const changedOnDisk = 'MusicXML file changed on disk. Reopen it or save to another file.'
 
+async function readMusicXmlSnapshot(filePath: string): Promise<{ bytes: Buffer; info: BigIntStats }> {
+  const handle = await open(filePath, 'r')
+  try {
+    const info = await handle.stat({ bigint: true })
+    if (info.size > MAX_MUSICXML_BYTES) throw new Error('MusicXML 파일은 32 MiB 이하여야 합니다.')
+    return { bytes: await handle.readFile(), info }
+  } finally { await handle.close() }
+}
+
 export async function readMusicXmlFile(filePath: string): Promise<string> {
-  if ((await stat(filePath)).size > MAX_MUSICXML_BYTES) {
-    throw new Error('MusicXML 파일은 32 MiB 이하여야 합니다.')
-  }
-  return decodeMusicXmlFile(await readFile(filePath), filePath)
+  return decodeMusicXmlFile((await readMusicXmlSnapshot(filePath)).bytes, filePath)
 }
 
 export class MusicXmlFileSession {
   private readonly writablePaths = new Set<string>()
+  private readonly openedOrSavedPaths = new Set<string>()
   private readonly revisions = new Map<string, string>()
+  private readonly originalFileIds = new Set<string>()
   private pendingIO: Promise<void> = Promise.resolve()
 
-  constructor(private readonly backup: (filePath: string) => Promise<unknown>) {}
+  constructor(
+    private readonly backup: (filePath: string) => Promise<unknown>,
+    private readonly recovery?: Pick<AutosaveFileStore,
+      'prepareMusicXmlReplacement' | 'discardMusicXmlReplacement' | 'pendingMusicXmlReplacementId' | 'trackMusicXmlReplacement'>
+  ) {}
 
   async open(filePath: string): Promise<string> {
     return (await this.openSnapshot(filePath)).contents
   }
 
-  openSnapshot(filePath: string): Promise<{ contents: string; revision: string }> {
+  openSnapshot(filePath: string): Promise<{ contents: string; revision: string; origin: MusicXmlOrigin }> {
     return this.enqueue(async () => {
-      const contents = await readMusicXmlFile(filePath)
-      const { path } = await fileIdentity(filePath)
+      const path = await realpath(filePath)
+      const { bytes, info } = await readMusicXmlSnapshot(path)
+      const contents = decodeMusicXmlFile(bytes, filePath)
       const revision = fileRevision(contents)
       this.revisions.set(path, revision)
+      const id = retainedFileId(info)
+      if (id !== undefined) this.originalFileIds.add(id)
       this.authorizeSave(filePath)
-      return { contents, revision }
+      this.openedOrSavedPaths.add(filePath)
+      return { contents, revision, origin: { path, fileId: id } }
     })
   }
 
@@ -42,26 +60,46 @@ export class MusicXmlFileSession {
   }
 
   async save(filePath: string, contents: string, expectedRevision?: string): Promise<string> {
+    return (await this.saveSnapshot(filePath, contents, expectedRevision)).revision
+  }
+
+  async saveSnapshot(
+    filePath: string, contents: string, expectedRevision?: string, protectedOrigin?: MusicXmlOrigin
+  ): Promise<{ revision: string; origin: MusicXmlOrigin }> {
     if (!this.writablePaths.has(filePath)) {
       throw new Error('먼저 파일 열기 또는 저장 대화상자에서 파일을 선택해 주세요.')
     }
     const revision = fileRevision(contents)
-    await this.enqueue(() => this.replace(filePath, contents, revision, expectedRevision))
-    return revision
+    return this.enqueue(async () => {
+      const targetPath = await resolveOutputFileTarget(filePath)
+      const fileId = await this.replace(filePath, targetPath, contents, revision, expectedRevision, protectedOrigin)
+      this.openedOrSavedPaths.add(filePath)
+      return { revision, origin: { path: targetPath, fileId } }
+    })
   }
 
-  async exportCopy(filePath: string, contents: string): Promise<void> {
+  async exportCopy(filePath: string, contents: string, protectedOrigin?: MusicXmlOrigin): Promise<void> {
     return this.enqueue(async () => {
       const target = await fileIdentity(filePath)
-      for (const source of this.writablePaths) {
-        const original = await fileIdentity(source)
+      // Keep protecting the original if its selected name or directory changes.
+      if (this.revisions.has(target.path) || (target.fileId !== undefined && this.originalFileIds.has(target.fileId))) {
+        throw new Error(separateCopyRequired)
+      }
+      for (const source of this.openedOrSavedPaths) {
+        const original = await fileIdentity(source).catch(error => {
+          // A previous score's directory can move while another score is open.
+          const code = (error as NodeJS.ErrnoException).code
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error
+          return undefined
+        })
+        if (!original) continue
         if (target.path === original.path ||
             (target.inode !== undefined && target.inode === original.inode)) {
-          throw new Error('열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.')
+          throw new Error(separateCopyRequired)
         }
       }
-      // An interchange copy is not a newly selected primary document.
-      await this.replace(filePath, contents)
+      // Keep the exact destination validated against the opened scores.
+      await this.replace(filePath, target.path, contents, undefined, undefined, protectedOrigin)
     })
   }
 
@@ -71,47 +109,89 @@ export class MusicXmlFileSession {
     return result
   }
 
-  private async replace(filePath: string, contents: string, revision?: string, expectedRevision?: string): Promise<void> {
-    const bytes = encodeMusicXmlFile(contents, filePath)
-    // Keep the selected link and replace its actual target, like native saves.
-    // Encoding still follows the selected name's XML/MXL format.
-    const targetPath = await resolveOutputFileTarget(filePath)
+  private async replace(
+    filePath: string, targetPath: string, contents: string, revision?: string, expectedRevision?: string,
+    protectedOrigin?: MusicXmlOrigin
+  ): Promise<string | undefined> {
     // A valid selected filename may already fill the filesystem component limit.
     const temporaryPath = join(dirname(targetPath), `.studio-musicxml-${randomUUID()}.tmp`)
     const before = await readSaveTarget(targetPath)
+    if (protectedOrigin) {
+      const targetId = before && retainedFileId(before)
+      if (targetPath === protectedOrigin.path || (targetId !== undefined &&
+        (targetId === protectedOrigin.fileId || targetId === await this.recovery?.pendingMusicXmlReplacementId(protectedOrigin)))) {
+        throw new Error(separateCopyRequired)
+      }
+    }
+    // Encode by the selected name while writing to its resolved destination.
+    const bytes = encodeMusicXmlFile(contents, filePath)
     // Atomic replacement must respect the selected file's write permissions.
     if (before) await access(targetPath, constants.W_OK)
     const expected = revision === undefined ? undefined : expectedRevision ?? this.revisions.get(targetPath)
     if (expected !== undefined) {
-      let current: string | undefined
-      try { current = fileRevision(await readMusicXmlFile(filePath)) } catch (error) {
+      let previous: Buffer | undefined
+      try {
+        previous = (await readMusicXmlSnapshot(filePath)).bytes
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      }
+      let current: string | undefined
+      if (previous) {
+        try {
+          current = fileRevision(decodeMusicXmlFile(previous, filePath))
+        } catch (error) {
+          throw unreadableSaveTargetConflict(changedOnDisk, error)
+        }
       }
       if (expected !== current) throw new Error(changedOnDisk)
     }
     await this.backup(targetPath)
+    const previousId = expected !== undefined && before ? retainedFileId(before) : undefined
+    const previousOrigin = previousId ? { path: targetPath, fileId: previousId } : undefined
     let created = false
+    let prepared = false
+    let savedFileId: string | undefined
     try {
       const handle = await open(temporaryPath, 'wx', 0o600)
       created = true
       try {
         await handle.writeFile(bytes)
         if (before) await handle.chmod(Number(before.mode & 0o777n))
+        if (revision !== undefined) savedFileId = retainedFileId(await handle.stat({ bigint: true }))
       } finally { await handle.close() }
-      if (filePath !== targetPath && await resolveOutputFileTarget(filePath) !== targetPath) throw new Error(changedOnDisk)
-      await assertSaveTargetUnchanged(filePath, before, changedOnDisk)
+      if (this.recovery && previousOrigin && savedFileId) {
+        // Both identities remain protected if the process exits during the rename.
+        // Unavailable recovery storage must not prevent a user-selected score save.
+        prepared = await this.recovery.prepareMusicXmlReplacement(previousOrigin, { path: targetPath, fileId: savedFileId })
+          .then(() => true, () => false)
+      }
+      await assertSaveTargetUnchanged(filePath, targetPath, before, changedOnDisk)
       await rename(temporaryPath, targetPath)
-      if (revision !== undefined) this.revisions.set(targetPath, revision)
-    } finally {
-      if (created) await rm(temporaryPath, { force: true })
+    } catch (error) {
+      if (created) await rm(temporaryPath, { force: true }).catch(() => undefined)
+      if (prepared && previousOrigin) await this.recovery?.discardMusicXmlReplacement(previousOrigin).catch(() => {})
+      throw error
     }
+    if (revision !== undefined) this.revisions.set(targetPath, revision)
+    if (savedFileId !== undefined) this.originalFileIds.add(savedFileId)
+    if (previousOrigin && savedFileId) {
+      // The score is already saved, so the renderer can retry a failed recovery refresh.
+      await this.recovery?.trackMusicXmlReplacement(previousOrigin, { path: targetPath, fileId: savedFileId }).catch(() => {})
+    }
+    return savedFileId
   }
 }
 
-async function fileIdentity(filePath: string): Promise<{ path: string; inode?: string }> {
+function retainedFileId(info: BigIntStats): string | undefined {
+  // Creation time distinguishes a live original from a later reuse of its inode.
+  if (info.ino === 0n || info.birthtimeNs <= 0n) return undefined
+  return `${info.dev}:${info.ino}:${info.birthtimeNs}`
+}
+
+async function fileIdentity(filePath: string): Promise<{ path: string; inode?: string; fileId?: string }> {
   try {
-    const info = await stat(filePath)
-    return { path: await resolveOutputFileTarget(filePath), inode: `${info.dev}:${info.ino}` }
+    const info = await stat(filePath, { bigint: true })
+    return { path: await resolveOutputFileTarget(filePath), inode: `${info.dev}:${info.ino}`, fileId: retainedFileId(info) }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     return { path: await resolveOutputFileTarget(filePath) }

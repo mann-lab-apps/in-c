@@ -13,6 +13,9 @@ export type PrintPageInkIssue =
   | { axis: 'horizontal'; page: number; kind: PrintInkKind }
   | { kind: 'system'; axis?: 'vertical'; systemIndex: number; actualHeight: number; availableHeight: number }
 type PageSelection = number | 'all'
+interface PrintPageInkOptions {
+  warnForHorizontalLyricOverflow?: boolean
+}
 const ROUNDING = .25
 
 /** The physical slice is shared by PDF and PNG; a staff must stay intact even
@@ -81,15 +84,21 @@ function printSymbolKind(node: SVGElement): PrintSymbolKind {
   return 'symbol'
 }
 
-export function assertPrintPageInk(root: HTMLElement, paper: Required<ScorePageSetup>, page: PageSelection = 'all'): void {
+export function assertPrintPageInk(
+  root: HTMLElement,
+  paper: Required<ScorePageSetup>,
+  page: PageSelection = 'all',
+  options: PrintPageInkOptions = {}
+): { lyricClipped: boolean } {
+  const warnings = { lyricClipped: false }
   const host = root.querySelector<HTMLElement>('.score-page')
-  if (!host) return
+  if (!host) return warnings
   const hostRect = host.getBoundingClientRect()
   // Non-rendering test environments have no SVG metrics. Production callers
   // wait for the actual print snapshot and fonts before invoking this check.
   const svgs = [...host.querySelectorAll<SVGSVGElement>('.notation-preview svg')]
     .filter(svg => typeof svg.getCTM === 'function')
-  if (!svgs.length || hostRect.width <= 0 || hostRect.height <= 0) return
+  if (!svgs.length || hostRect.width <= 0 || hostRect.height <= 0) return warnings
   const {contentPageHeight} = planPngPages(hostRect,paper,150)
   const context = document.createElement('canvas').getContext('2d')
   if (!context) throw new Error('출력할 음악 기호를 측정하지 못했습니다. 다시 시도해 주세요.')
@@ -119,7 +128,11 @@ export function assertPrintPageInk(root: HTMLElement, paper: Required<ScorePageS
         }
       }
     }
-    const check = (bounds: {x:number;y:number;width:number;height:number} | undefined, kind: Exclude<PrintInkKind, 'header'>) => {
+    const check = (
+      bounds: {x:number;y:number;width:number;height:number} | undefined,
+      kind: Exclude<PrintInkKind, 'header'>,
+      allowHorizontalLyricOverflow = false
+    ) => {
       if (!bounds) return
       const top = offset + bounds.y * scale, bottom = offset + (bounds.y + bounds.height) * scale
       const afterPage = crossingPrintPage(top,bottom,contentPageHeight,page)
@@ -130,7 +143,8 @@ export function assertPrintPageInk(root: HTMLElement, paper: Required<ScorePageS
         // authored geometry overflows. Use physical ink overlap, not SVG height.
         const affected = page === 'all' ? Math.max(1,Math.floor((top + ROUNDING) / contentPageHeight) + 1) : page
         if (bottom > (affected - 1) * contentPageHeight && top < affected * contentPageHeight) {
-          throw new PrintPageInkError({axis:'horizontal',page:affected,kind})
+          if (allowHorizontalLyricOverflow) warnings.lyricClipped = true
+          else throw new PrintPageInkError({axis:'horizontal',page:affected,kind})
         }
       }
     }
@@ -143,10 +157,13 @@ export function assertPrintPageInk(root: HTMLElement, paper: Required<ScorePageS
       }
     }
     for (const node of svg.querySelectorAll<SVGTextContentElement>('text')) {
-      if (!node.closest('defs,clipPath,mask')) check(readSvgTextInk(node,context),printSymbolKind(node))
+      if (node.closest('defs,clipPath,mask')) continue
+      const warnForLyric = options.warnForHorizontalLyricOverflow && node.classList.contains('notation-lyric')
+      check(readSvgTextInk(node,context),printSymbolKind(node),warnForLyric)
     }
     for (const node of svg.querySelectorAll<SVGGraphicsElement>('path,line,circle,ellipse,polygon,polyline,rect')) {
       if (!node.closest('defs,clipPath,mask,.notation-measure-layer') && !node.classList.contains('notation-span-hit')) check(readSvgShapeInk(node),printSymbolKind(node))
     }
   }
+  return warnings
 }

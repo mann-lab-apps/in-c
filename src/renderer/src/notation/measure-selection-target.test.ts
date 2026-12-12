@@ -26,3 +26,16 @@ it('keeps late passive-staff measure targets behind actual note input while pres
  later.dispatchEvent(new MouseEvent('click',{bubbles:true}))
  expect(select).toHaveBeenCalledExactlyOnceWith('lower')
 })
+
+it('passes Shift from a lower-staff background without opening the context menu', () => {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const select = vi.fn()
+  const context = vi.fn()
+  const target = createMeasureSelectionTarget(svg, {
+    measureId: 'lower', placement: { x: 80, width: 200, systemIndex: 1 },
+    onSelectMeasure: select, onOpenMeasureContextMenu: context
+  })
+  target.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }))
+  expect(select).toHaveBeenCalledExactlyOnceWith('lower', true)
+  expect(context).not.toHaveBeenCalled()
+})

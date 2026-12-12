@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { beforeEach, expect, it, vi } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { parseMusicXml, serializeMusicXml } from '../../musicxml'
-import { validateMeasureRhythm } from '../../score-core'
+import { TICKS_PER_QUARTER, validateMeasureRhythm } from '../../score-core'
 import { createNewScore } from './editor/new-score'
 import { serializeMidi } from './midi/serialize-midi'
 import { playbackMockState, registerAppTestHooks, openStudioWorkspace } from './App.test-harness'
@@ -41,7 +41,7 @@ it.each(['d', 'r'])('commits two eighth-note slots including %s once with exact 
   const changed = structuredClone(playbackMockState.lastScore!), bar = changed.parts[0].staves[0].measures[0], voice = bar.voices[0]
   expect(voice.tuplets?.[0]).toMatchObject({ actualNotes: 2, normalNotes: 3 })
   expect(voice.events).toHaveLength(2)
-  expect(voice.events.map(e => e.position.tick)).toEqual([0, 10080])
+  expect(voice.events.map(e => e.position.tick)).toEqual([0, TICKS_PER_QUARTER * 3 / 4])
   expect(voice.events.map(e => e.duration)).toEqual(Array(2).fill({ value: 'eighth', dots: 0, tuplet: { actualNotes: 2, normalNotes: 3 } }))
   expect(voice.events[1].type).toBe(second === 'r' ? 'rest' : 'note')
   expect(validateMeasureRhythm(bar).isExact).toBe(true)

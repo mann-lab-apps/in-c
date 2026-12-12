@@ -1,14 +1,11 @@
 import type { SpanEngraving } from '../../../score-core'
-import { hasManualSpanEngraving } from '../../../project/span-engraving'
+import { equalSpanEngraving, hasManualSpanEngraving } from '../../../project/span-engraving'
 export interface SpanDragReference { kind: 'slur' | 'hairpin'; id: string }
 export interface ManualSpanDragTransaction {
   commit: (engraving: SpanEngraving) => boolean
   reject: (reason: 'range') => void
 }
 export type BeginManualSpanDrag = (reference: SpanDragReference, engraving: SpanEngraving) => ManualSpanDragTransaction | undefined
-export function equalSpanEngraving(a?: SpanEngraving, b?: SpanEngraving) {
-  return (['placement', 'offsetX', 'offsetY', 'height'] as const).every(key => Object.is(a?.[key], b?.[key]))
-}
 export function isManualSpanTranslation(base: SpanEngraving, next: SpanEngraving): boolean {
   return hasManualSpanEngraving(base) && !equalSpanEngraving(base, next) &&
     base.placement === next.placement && Object.is(base.height, next.height) &&

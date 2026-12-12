@@ -132,26 +132,44 @@ describe('App component shell', () => {
     )
   })
 
-  it('selection-filter.copy uses the filtered event set for same-measure ranges', async () => {
+  it.each([
+    ['notes', '음표만', 4],
+    ['rests', '쉼표만', 1]
+  ] as const)('selection-filter.copy shows and uses the %s filter for same-measure ranges', async (filter, label, count) => {
     window.history.replaceState({}, '', '/?fixture=demo')
     const { App } = await import('./App')
     render(<App />)
-
-    const toolbarTabs = screen.getByRole('navigation', {
-      name: '앱 메뉴'
-    })
 
     fireEvent.click(screen.getByRole('button', { name: 'note-g4 선택' }))
     fireEvent.click(screen.getByRole('button', { name: 'rest-half 선택' }), {
       shiftKey: true
     })
     openStudioWorkspace('파일')
-    chooseSelectionFilter('선택 필터', 'notes')
-    fireEvent.click(screen.getByRole('button', { name: '선택 범위 복사' }))
+    chooseSelectionFilter('선택 필터', filter)
+    const copy = screen.getByRole('button', { name: `선택 범위에서 ${label} 복사` })
+    expect(copy).toHaveTextContent(`${label} 복사`)
+    fireEvent.click(copy)
 
     expect(
-      screen.getByText('4개 필터된 이벤트를 복사했습니다.')
+      screen.getByText(`${count}개 필터된 이벤트를 복사했습니다.`)
     ).toBeInTheDocument()
+  })
+
+  it('selection-filter.copy explains why a rest cannot be copied with the notes-only filter', async () => {
+    window.history.replaceState({}, '', '/?fixture=demo')
+    const { App } = await import('./App')
+    render(<App />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'rest-half 선택' }))
+    openStudioWorkspace('파일')
+    chooseSelectionFilter('선택 필터', 'notes')
+    const reason = '선택 범위에 현재 선택 필터와 일치하는 음표·쉼표가 없습니다.'
+    const copy = screen.getByRole('button', { name: '선택 범위에서 음표만 복사' })
+    expect(copy).toHaveAttribute('aria-disabled', 'true')
+    expect(copy).toHaveAccessibleDescription(reason)
+    fireEvent.keyDown(window, { code: 'KeyC', key: 'c', ctrlKey: true })
+    expect(document.querySelector('.editor-status')).toHaveTextContent(reason)
+    expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
 
   it.each([false,true])('tuplets.prepare-playing pauses before a draft starts (ordinary N first: %s)',async enterN=>{
@@ -472,7 +490,7 @@ describe('App component shell', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
     fireEvent.click(
-      screen.getByRole('button', {
+      await screen.findByRole('button', {
         name: 'part-1-staff-1-measure-1-full-measure-rest 선택'
       })
     )
@@ -707,10 +725,10 @@ describe('App component shell', () => {
     const objectFilter = screen.getByLabelText('표기 필터')
     chooseSelectionFilter('표기 필터', 'harmonies')
     expect(objectFilter).toHaveTextContent('코드')
-    fireEvent.click(screen.getByLabelText('선택 범위 복사'))
+    fireEvent.click(screen.getByLabelText('선택 마디 코드 복사'))
     fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByLabelText('선택 범위에 붙여넣기'))
+    fireEvent.click(screen.getByLabelText('마디 코드 교체 · 복사한 표기 붙여넣기'))
     expect(within(preview).queryByText('Fmaj7')).not.toBeInTheDocument()
     expect(
       within(preview)
@@ -721,10 +739,13 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button', { name: '1마디 선택' }))
     openStudioWorkspace('파일')
     chooseSelectionFilter('표기 필터', 'dynamics')
-    fireEvent.click(screen.getByLabelText('선택 범위 복사'))
+    fireEvent.click(screen.getByLabelText('선택 마디 셈여림 복사'))
     fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByLabelText('선택 범위에 붙여넣기'))
+    chooseSelectionFilter('표기 필터', 'harmonies')
+    const pasteDynamics = screen.getByRole('button', { name: '마디 셈여림 교체 · 복사한 표기 붙여넣기' })
+    expect(pasteDynamics).toHaveTextContent('마디 셈여림 교체')
+    fireEvent.click(pasteDynamics)
     expect(within(preview).queryByText('ff')).not.toBeInTheDocument()
     expect(
       within(preview)
@@ -757,7 +778,7 @@ describe('App component shell', () => {
     const score=createScore(),first=score.parts[0],staff=first.staves[0],measure=staff.measures[0]
     score.title='Live part names';first.id='first-part';first.name='Piano';staff.id='first-staff';measure.id='first-bar'
     const second=structuredClone(first);second.id='second-part';second.staves[0].id='second-staff';second.staves[0].measures[0].id='second-bar';second.staves[0].measures[0].voices[0].events[0].id='second-rest';score.parts.push(second)
-    measure.voices[0].events=[createNote({id:'keep-c',pitch:{step:'C',octave:4},duration:{value:'quarter',dots:0}}),createNote({id:'keep-d',position:{tick:13440},pitch:{step:'D',octave:4},duration:{value:'quarter',dots:0}}),createRest({id:'keep-rest',position:{tick:26880},duration:{value:'half',dots:0}})]
+    measure.voices[0].events=[createNote({id:'keep-c',pitch:{step:'C',octave:4},duration:{value:'quarter',dots:0}}),createNote({id:'keep-d',position:{tick:TICKS_PER_QUARTER},pitch:{step:'D',octave:4},duration:{value:'quarter',dots:0}}),createRest({id:'keep-rest',position:{tick:2*TICKS_PER_QUARTER},duration:{value:'half',dots:0}})]
     score.slurs=[{id:'keep-manual',startEventId:'keep-c',endEventId:'keep-d',engraving:{offsetX:0,height:3}}]
     score.rehearsalMarks=[{id:'keep-rehearsal',measureId:'measure-1',text:'A'}]
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/live-parts.chromatics',fileName:'live-parts.chromatics',contents:encodeNativeProject(createNativeProject(score))})
@@ -868,14 +889,15 @@ describe('App component shell', () => {
     fireEvent.click(preview().getByRole('button', { name: '1마디 선택' }));openStudioWorkspace('파일')
     fireEvent.click(fileTools().getByRole('combobox', { name: '표기 필터' }));fireEvent.click(screen.getByRole('option',{name:'연습표'}))
     expect(screen.getByText(/마디의 연습표만 복사·삭제합니다/)).toHaveTextContent('총보 첫 보표')
-    fireEvent.click(fileTools().getByRole('button', { name: '선택 범위 복사' }));expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+    fireEvent.click(fileTools().getByRole('button', { name: '선택 마디 연습표 복사' }));expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     openStudioWorkspace('악보');chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택','other-part')
-    fireEvent.click(preview().getByRole('button', { name: '3마디 선택' }));openStudioWorkspace('파일');expect(fileTools().getByRole('button', { name: '선택 범위에 붙여넣기' })).toBeDisabled()
+    fireEvent.click(preview().getByRole('button', { name: '3마디 선택' }));openStudioWorkspace('파일');expect(fileTools().getByRole('button', { name: '마디 연습표 교체 · 복사한 표기 붙여넣기' }))
+      .toHaveAccessibleDescription('선택한 마디에 연습표를 붙여넣을 수 없습니다. 현재는 총보 첫 보표의 마디만 지원합니다.')
     fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
-    expect(screen.getByText('선택한 마디에 연습표를 붙여넣을 수 없습니다. 현재는 총보 첫 보표의 마디만 지원합니다.')).toBeInTheDocument()
+    expect(document.querySelector('.editor-status')).toHaveTextContent('현재는 총보 첫 보표의 마디만 지원합니다.')
     expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     openStudioWorkspace('악보');chooseScoreView('악보 보기','score')
-    fireEvent.click(preview().getByRole('button', { name: '2마디 선택' }));openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button', { name: '선택 범위에 붙여넣기' }))
+    fireEvent.click(preview().getByRole('button', { name: '2마디 선택' }));openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button', { name: '마디 연습표 교체 · 복사한 표기 붙여넣기' }))
     const pasted=structuredClone(playbackMockState.lastScore!)
     expect(pasted.rehearsalMarks?.filter(mark=>mark.measureId===target.id).map(mark=>mark.text)).toEqual(['A1','A2'])
     expect(pasted.rehearsalMarks?.slice(0,2)).toEqual(score.rehearsalMarks.slice(0,2))
@@ -886,7 +908,16 @@ describe('App component shell', () => {
     fireEvent.click(fileTools().getByRole('button', { name: '선택 마디 연습표 지우기' }));expect(playbackMockState.lastScore!.rehearsalMarks).toEqual(score.rehearsalMarks.slice(0,2))
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(pasted)
     fireEvent.click(preview().getByRole('button', { name: 'first-note 선택' }));openStudioWorkspace('파일')
-    expect(fileTools().getByRole('button', { name: '선택 범위 복사' })).toBeDisabled();expect(fileTools().getByRole('button', { name: '선택 범위에 붙여넣기' })).toBeDisabled()
+    expect(fileTools().getByRole('button', { name: '선택 마디 연습표 복사' })).toHaveAttribute('aria-disabled', 'true')
+    expect(fileTools().getByRole('button', { name: '마디 연습표 교체 · 복사한 표기 붙여넣기' }))
+      .toHaveAccessibleDescription('복사한 연습표 표기를 붙여넣을 마디를 선택해 주세요.')
+    chooseSelectionFilter('표기 필터', 'none')
+    expect(fileTools().getByRole('button', { name: '마디 연습표 교체 · 복사한 표기 붙여넣기' }))
+      .toHaveAccessibleDescription('복사한 연습표 표기를 붙여넣을 마디를 선택해 주세요.')
+    fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
+    expect(document.querySelector('.editor-status')).toHaveTextContent('복사한 연습표 표기를 붙여넣을 마디를 선택해 주세요.')
+    fireEvent.click(fileTools().getByRole('combobox', { name: '표기 필터' }))
+    fireEvent.click(screen.getByRole('option', { name: '연습표' }))
     fireEvent.keyDown(window,{key:'Delete',code:'Delete'});fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(pasted)
     fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(pasted)
@@ -903,9 +934,9 @@ describe('App component shell', () => {
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/system.chromatics',fileName:'system.chromatics',contents:encodeNativeProject(createNativeProject(score))})
     vi.mocked(window.inC.project.save).mockResolvedValue({filePath:'/scores/system.chromatics',fileName:'system.chromatics'})
     const {App}=await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText('시스템 텍스트 복사')
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','system-texts');fireEvent.click(screen.getByLabelText('선택 범위 복사'))
+    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','system-texts');fireEvent.click(screen.getByLabelText('선택 마디 시스템 텍스트 복사'))
     expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openStudioWorkspace('파일');fireEvent.click(screen.getByLabelText('선택 범위에 붙여넣기'))
+    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openStudioWorkspace('파일');fireEvent.click(screen.getByLabelText('마디 시스템 텍스트 교체 · 복사한 표기 붙여넣기'))
     const pasted=structuredClone(playbackMockState.lastScore!)
     expect(pasted.systemTexts?.filter(t=>t.measureId==='target').map(t=>t.text)).toEqual(['Source system','Source system second'])
     expect(pasted.systemTexts?.some(t=>t.measureId==='measure-2')).toBe(false)
@@ -1418,13 +1449,17 @@ describe('App component shell', () => {
     expect(screen.getByRole('status', { name: '편집 및 파일 상태' })).toHaveTextContent('0회 수정')
   })
 
-  it.each([false,true])('studio.tempo-save-guard rejects off-primary tempo loss for copy=%s while preserving native history', async copy=>{
+  it.each([false,true])('studio.tempo-save-guard rejects tempo loss on an unequal measure for copy=%s while preserving native history', async copy=>{
     window.history.replaceState({}, '', '/?fixture=release-test')
     const {createScore,createNote,TICKS_PER_QUARTER}=await import('../../score-core'),{createNativeProject,encodeNativeProject,decodeNativeProject}=await import('../../project/schema')
     const {serializeMidi}=await import('./midi/serialize-midi'),{serializeMusicXml}=await import('../../musicxml/serialize')
     const score=createScore();score.title='Positioned tempo save guard';score.tempo={bpm:120,beatUnit:'quarter',dots:0}
     const first=score.parts[0].staves[0].measures[0];first.id='guard-primary';first.voices[0].events=[createNote({id:'guard-note',pitch:{step:'C',octave:4},duration:{value:'whole',dots:0}})]
-    const part=structuredClone(score.parts[0]);part.id='guard-neighbor';part.name='Flute';part.staves[0].id='guard-neighbor-staff';part.staves[0].measures[0].id='guard-other';part.staves[0].measures[0].voices[0].events[0].id='guard-other-note';score.parts.push(part)
+    const part=structuredClone(score.parts[0]);part.id='guard-neighbor';part.name='Flute';part.staves[0].id='guard-neighbor-staff'
+    const other=part.staves[0].measures[0]
+    other.id='guard-other';other.timeSignature={beats:3,beatType:4}
+    other.voices[0].events=[createNote({id:'guard-other-note',pitch:{step:'C',octave:4},duration:{value:'half',dots:1}})]
+    score.parts.push(part)
     score.tempoEvents=[{id:'primary-rit',measureId:first.id,tick:TICKS_PER_QUARTER,bpm:84,beatUnit:'quarter',dots:0,text:'Primary rit'},{id:'neighbor-rit',measureId:'guard-other',tick:TICKS_PER_QUARTER*2,bpm:72,beatUnit:'half',dots:1,text:'Other rit'}]
     const raw=parseMusicXml(serializeMusicXml(score));expect(raw.tempoEvents?.map(item=>item.text)).toEqual(['Primary rit']);expect(serializeMidi(raw)).not.toEqual(serializeMidi(score))
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/guard.chromatics',fileName:'guard.chromatics',contents:encodeNativeProject(createNativeProject(score))})
@@ -1444,7 +1479,7 @@ describe('App component shell', () => {
     openStudioWorkspace('악보');chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택','guard-neighbor')
     openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button',{name:'MusicXML 내보내기'}));await waitFor(()=>expect(window.inC.musicXml.exportCopy).toHaveBeenCalledTimes(1))
     const partXml=vi.mocked(window.inC.musicXml.exportCopy).mock.calls[0][0].contents,partScore=parseMusicXml(partXml)
-    expect(partScore.parts).toHaveLength(1);expect(partScore.tempoEvents?.map(({bpm,beatUnit,dots,text})=>({bpm,beatUnit,dots,text}))).toEqual([{bpm:84,beatUnit:'quarter',dots:0,text:'Primary rit'},{bpm:72,beatUnit:'half',dots:1,text:'Other rit'}]);expect(playbackMockState.lastScore).toEqual(edited)
+    expect(partScore.parts).toHaveLength(1);expect(partScore.tempoEvents?.map(({bpm,beatUnit,dots,text})=>({bpm,beatUnit,dots,text}))).toEqual([{bpm:72,beatUnit:'half',dots:1,text:'Other rit'}]);expect(playbackMockState.lastScore).toEqual(edited)
     if(process.env.DDIRORI_TEMPO_SAVE_QA_DIR){
       const {mkdirSync,writeFileSync}=await import('node:fs'),{join}=await import('node:path'),dir=process.env.DDIRORI_TEMPO_SAVE_QA_DIR;mkdirSync(dir,{recursive:true})
       writeFileSync(join(dir,'source.chromatics'),encodeNativeProject(createNativeProject(score)));writeFileSync(join(dir,'edited.chromatics'),encodeNativeProject(createNativeProject(edited)))
@@ -1489,6 +1524,51 @@ describe('App component shell', () => {
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)
   })
 
+  it('studio.object-filter blocks keyboard note paste into a measure and retains the copied notes', async () => {
+    window.history.replaceState({}, '', '/?fixture=release-test')
+    const { createScore, createNote } = await import('../../score-core')
+    const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
+    const score = createScore()
+    const staff = score.parts[0].staves[0]
+    const first = staff.measures[0]
+    first.voices[0].events = [createNote({ id: 'source-note', pitch: { step: 'C', octave: 4 }, duration: { value: 'whole', dots: 0 } })]
+    const second = structuredClone(first)
+    second.id = 'target-measure'
+    second.number = 2
+    second.voices[0].events = [createNote({ id: 'target-note', pitch: { step: 'G', octave: 4 }, duration: { value: 'whole', dots: 0 } })]
+    staff.measures.push(second)
+    vi.mocked(window.inC.project.open).mockResolvedValue({
+      filePath: '/scores/filter-paste.chromatics', fileName: 'filter-paste.chromatics',
+      contents: encodeNativeProject(createNativeProject(score))
+    })
+    const { App } = await import('./App')
+    render(<App />)
+    openStudioWorkspace('파일')
+    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    await screen.findByText('filter-paste.chromatics을 열었습니다.')
+    fireEvent.click(screen.getByRole('button', { name: 'source-note 선택' }))
+    openStudioWorkspace('파일')
+    fireEvent.click(screen.getByRole('button', { name: '선택 범위 복사' }))
+    expect(document.querySelector('.editor-status')).toHaveTextContent('1개 이벤트를 복사했습니다.')
+    fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
+    openStudioWorkspace('파일')
+    chooseSelectionFilter('표기 필터', 'dynamics')
+    const keyPaste = () => fireEvent.keyDown(window, { key: 'v', code: 'KeyV', ctrlKey: true })
+    keyPaste()
+    expect(playbackMockState.lastScore).toEqual(score)
+    const reason = '음표·쉼표를 붙여넣으려면 표기 필터를 끄고 대상 범위를 선택해 주세요.'
+    expect(screen.getByRole('button', { name: '선택 범위에 붙여넣기' })).toHaveAccessibleDescription(reason)
+    expect(document.querySelector('.editor-status')).toHaveTextContent(reason)
+    chooseSelectionFilter('표기 필터', 'none')
+    fireEvent.click(screen.getByRole('button', { name: 'target-note 선택' }))
+    keyPaste()
+    expect(playbackMockState.lastScore!.parts[0].staves[0].measures[1].voices[0].events[0])
+      .toMatchObject({ type: 'note', pitch: { step: 'C', octave: 4 } })
+    expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(score)
+  })
+
   it('studio.object-filter refuses harmony positions outside a shorter measure without changing history or native content', async () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { createScore, TICKS_PER_QUARTER } = await import('../../score-core')
@@ -1501,11 +1581,15 @@ describe('App component shell', () => {
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/bounds.chromatics',fileName:'bounds.chromatics',contents:encodeNativeProject(project)})
     vi.mocked(window.inC.project.save).mockResolvedValue({filePath:'/scores/bounds.chromatics',fileName:'bounds.chromatics'})
     const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText('bounds.chromatics을 열었습니다.')
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','harmonies');fireEvent.click(screen.getByLabelText('선택 범위 복사'))
+    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openStudioWorkspace('파일');chooseSelectionFilter('표기 필터','harmonies');fireEvent.click(screen.getByLabelText('선택 마디 코드 복사'))
     fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openStudioWorkspace('파일')
-    expect(screen.getByLabelText('선택 범위에 붙여넣기')).toBeDisabled()
+    const reason = '복사한 코드 위치가 선택한 마디의 길이를 벗어납니다. 표기 위치가 들어갈 마디를 선택해 주세요.'
+    const paste = screen.getByRole('button', { name: '마디 코드 교체 · 복사한 표기 붙여넣기' })
+    expect(paste).toHaveAttribute('aria-disabled', 'true')
+    expect(paste).toHaveAccessibleDescription(reason)
+    fireEvent.click(paste)
     fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
-    expect(screen.getByText('선택한 마디에 표기를 붙여넣을 수 없습니다. 마디 길이와 표기 위치를 확인해 주세요.')).toBeInTheDocument()
+    expect(document.querySelector('.editor-status')).toHaveTextContent(reason)
     expect(screen.getByText('0회 수정')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score).toEqual(score)
@@ -1520,8 +1604,15 @@ describe('App component shell', () => {
     openStudioWorkspace('파일')
     chooseSelectionFilter('표기 필터', 'dynamics')
     const before = structuredClone(playbackMockState.lastScore)
-    expect(screen.getByRole('button', { name: kind === 'event' ? '음표 지우기' : '선택 범위 지우기' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '선택 범위 복사' })).toBeDisabled()
+    const reason = '표기 필터는 마디를 선택한 뒤 사용할 수 있습니다.'
+    const clear = screen.getByRole('button', { name: '선택 마디 셈여림 지우기' })
+    const copy = screen.getByRole('button', { name: '선택 마디 셈여림 복사' })
+    for (const button of [clear, copy]) {
+      expect(button).toHaveAttribute('aria-disabled', 'true')
+      expect(button).toHaveAccessibleDescription(reason)
+      fireEvent.click(button)
+    }
+    expect(within(screen.getByRole('region', { name: '파일 및 선택 도구' })).getAllByText(reason)).toHaveLength(1)
     fireEvent.keyDown(window, { key: 'Delete', code: 'Delete' })
     fireEvent.keyDown(window, { key: 'c', code: 'KeyC', ctrlKey: true })
     expect(playbackMockState.lastScore).toEqual(before)
@@ -1739,7 +1830,7 @@ describe('App component shell', () => {
       vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/destination.chromatics',fileName:'destination.chromatics',contents:encodeNativeProject(createNativeProject(target))});openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(target.title)
     }
     if(destination==='measure')fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));else fireEvent.click(screen.getByRole('button',{name:(destination==='other-event'?'other-':'')+'target-late 선택'}))
-    fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:'복사한 표현 텍스트 추가'});expect(paste).toBeEnabled();fireEvent.click(paste)
+    fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:destination==='measure'?'복사한 표현 텍스트 1개 추가 · 마디 시작':'복사한 표현 텍스트 1개 추가 · 음표·쉼표 위치'});expect(paste).toBeEnabled();fireEvent.click(paste)
     const result=structuredClone(playbackMockState.lastScore!),added=result.expressionTexts!.at(-1)!;expect(added).toEqual({id:expect.stringMatching(/^expression-text-/),measureId:destination==='other-event'?'other-target-bar':'target-bar',tick:destination==='measure'?0:2*TICKS_PER_QUARTER,text:'Copy snapshot'});expect(result.expressionTexts!.slice(0,-1)).toEqual(target.expressionTexts);expect({...result,expressionTexts:target.expressionTexts}).toEqual(target);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(target);fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(result)
   })
@@ -1774,7 +1865,7 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button',{name:'표현 텍스트 Second 속성 열기'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));const copy=screen.getByRole('menuitem',{name:'선택 표현 텍스트 복사'});expect(copy).toBeEnabled();fireEvent.click(copy)
     expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     const field=hvProperties().getByRole('textbox',{name:'선택 요약 표현 텍스트'});fireEvent.change(field,{target:{value:'Edited after copy'}});fireEvent.keyDown(field,{key:'Enter'});fireEvent.blur(field);const edited=structuredClone(score);edited.expressionTexts![1].text='Edited after copy';expect(playbackMockState.lastScore).toEqual(edited)
-    fireEvent.click(screen.getByRole('button',{name:prefix+'neighbor-late 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:'복사한 표현 텍스트 추가'});expect(paste).toBeEnabled();fireEvent.click(paste)
+    fireEvent.click(screen.getByRole('button',{name:prefix+'neighbor-late 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:'복사한 표현 텍스트 1개 추가 · 음표·쉼표 위치'});expect(paste).toBeEnabled();fireEvent.click(paste)
     const result=structuredClone(playbackMockState.lastScore!),added=result.expressionTexts!.at(-1)!;expect(added).toEqual({id:expect.stringMatching(/^expression-text-/),measureId:prefix+'neighbor',tick:2*TICKS_PER_QUARTER,text:'Second'});expect(score.expressionTexts!.some(n=>n.id===added.id)).toBe(false);expect(result.expressionTexts!.slice(0,-1)).toEqual(edited.expressionTexts);expect({...result,expressionTexts:edited.expressionTexts}).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(edited);fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(result)
     openStudioWorkspace('파일');fireEvent.click(hvFileTools().getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(result);expect(serializeMidi(result)).toEqual(serializeMidi(score))
@@ -1984,7 +2075,17 @@ describe('App component shell', () => {
       const oldDocument=hvProperties().getByRole('textbox',{name:label});fireEvent.compositionStart(oldDocument);fireEvent.change(oldDocument,{target:{value:'이전 문서 조합'}})
       const next=structuredClone(score);next.title='Replacement '+family
       vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/replacement.chromatics',fileName:'replacement.chromatics',contents:encodeNativeProject(createNativeProject(next))})
-      openStudioWorkspace('파일');fireEvent.click(hvFileTools().getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(next.title)
+      openStudioWorkspace('파일')
+      const openReplacement=()=>fireEvent.click(hvFileTools().getByRole('button',{name:'프로젝트 열기'}))
+      openReplacement()
+      expect(window.inC.project.open).toHaveBeenCalledTimes(1)
+      expect(document.querySelector('.studio-status__result')).toHaveTextContent('미확정 입력을 확정하거나 취소한 뒤')
+      expect(oldDocument).toHaveValue('이전 문서 조합')
+      expect(playbackMockState.lastScore).toEqual(edited)
+      fireEvent.compositionEnd(oldDocument)
+      fireEvent.keyDown(oldDocument,{key:'Escape'})
+      openReplacement()
+      await screen.findByText(next.title)
       fireEvent.compositionEnd(oldDocument);fireEvent.blur(oldDocument)
       expect(playbackMockState.lastScore).toEqual(next);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
       expect(hvProperties().getByRole('textbox',{name:label})).toHaveValue(next[family]![0].text)
@@ -2070,10 +2171,10 @@ describe('App component shell', () => {
     openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('combobox',{name:'표기 필터'}))
     fireEvent.click(screen.getByRole('option',{name:'보표 글자'}))
-    fireEvent.click(screen.getByRole('button',{name:'선택 범위 복사'}))
+    fireEvent.click(screen.getByRole('button',{name:'선택 마디 보표 글자 복사'}))
     expect(screen.getByText('0회 수정')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button',{name:`${second.number}마디 선택`}))
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'선택 범위에 붙여넣기'}))
+    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'마디 보표 글자 교체 · 복사한 표기 붙여넣기'}))
     const pasted = structuredClone(playbackMockState.lastScore!)
     const copied = pasted.staffTexts!.find(text=>text.measureId===second.id)!
     expect(copied).toMatchObject({measureId:second.id,text:'SOURCE WORDS'})
@@ -2096,7 +2197,7 @@ describe('App component shell', () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const {createNativeProject,encodeNativeProject,decodeNativeProject}=await import('../../project/schema')
     const source=structuredClone(demoScore),[first,second]=source.parts[0].staves[0].measures
-    source.expressionTexts=[{id:'expression-source',measureId:first.id,tick:13440,text:'espressivo'}, {id:'expression-target',measureId:second.id,tick:0,text:'Old expression'}]
+    source.expressionTexts=[{id:'expression-source',measureId:first.id,tick:TICKS_PER_QUARTER,text:'espressivo'}, {id:'expression-target',measureId:second.id,tick:0,text:'Old expression'}]
     source.staffTexts=[{id:'keep-staff',measureId:second.id,text:'Keep staff'}]
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/expression.chromatics',fileName:'expression.chromatics',contents:encodeNativeProject(createNativeProject(source))})
     vi.mocked(window.inC.project.save).mockResolvedValue({filePath:'/scores/expression.chromatics',fileName:'expression.chromatics'})
@@ -2104,10 +2205,10 @@ describe('App component shell', () => {
     await waitFor(()=>expect(playbackMockState.lastScore?.expressionTexts).toEqual(source.expressionTexts))
     fireEvent.click(screen.getByRole('button',{name:`${first.number}마디 선택`}));openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('combobox',{name:'표기 필터'}));fireEvent.click(screen.getByRole('option',{name:'표현 텍스트'}))
-    fireEvent.click(screen.getByRole('button',{name:'선택 범위 복사'}));fireEvent.click(screen.getByRole('button',{name:`${second.number}마디 선택`}))
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'선택 범위에 붙여넣기'}))
+    fireEvent.click(screen.getByRole('button',{name:'선택 마디 표현 텍스트 복사'}));fireEvent.click(screen.getByRole('button',{name:`${second.number}마디 선택`}))
+    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'마디 표현 텍스트 교체 · 복사한 표기 붙여넣기'}))
     const pasted=structuredClone(playbackMockState.lastScore!)
-    expect(pasted.expressionTexts?.find(t=>t.measureId===second.id)).toMatchObject({text:'espressivo',tick:13440})
+    expect(pasted.expressionTexts?.find(t=>t.measureId===second.id)).toMatchObject({text:'espressivo',tick:TICKS_PER_QUARTER})
     expect({...pasted,expressionTexts:source.expressionTexts}).toEqual(source)
     expect(screen.getByText('1회 수정')).toBeInTheDocument()
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
@@ -2130,9 +2231,9 @@ describe('App component shell', () => {
     await waitFor(()=>expect(playbackMockState.lastScore?.staffTexts).toEqual(source.staffTexts))
     fireEvent.click(screen.getByRole('button',{name:`${second.number}마디 선택`}))
     openStudioWorkspace('파일');fireEvent.click(screen.getByRole('combobox',{name:'표기 필터'}));fireEvent.click(screen.getByRole('option',{name:'보표 글자'}))
-    fireEvent.click(screen.getByRole('button',{name:'선택 범위 복사'}))
+    fireEvent.click(screen.getByRole('button',{name:'선택 마디 보표 글자 복사'}))
     fireEvent.click(screen.getByRole('button',{name:`${first.number}마디 선택`}))
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'선택 범위에 붙여넣기'}))
+    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'마디 보표 글자 교체 · 복사한 표기 붙여넣기'}))
     const before=structuredClone(playbackMockState.lastScore)
     openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button',{name:'MusicXML 내보내기'}))
     await waitFor(()=>expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
@@ -3255,9 +3356,9 @@ describe('studio.single-harmony unsupported range guidance',()=>{
   const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(score.title)
   fireEvent.click(screen.getByRole('button',{name:'코드 심벌 G7/B 속성 열기'}));fireEvent.keyDown(window,{key:'c',code:'KeyC',ctrlKey:true})
   fireEvent.click(screen.getByRole('button',{name:'other-bar-2-a 선택'}));fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}),{shiftKey:true})
-  fireEvent.click(screen.getByRole('button',{name:'편집'}));expect(screen.getByRole('menuitem',{name:'복사한 코드 추가'})).toBeDisabled();fireEvent.keyDown(screen.getByRole('menu',{name:'편집'}),{key:'Escape'})
+  fireEvent.click(screen.getByRole('button',{name:'편집'}));expect(screen.getByRole('menuitem',{name:'복사한 코드 1개 추가'})).toHaveAttribute('aria-disabled', 'true');fireEvent.keyDown(screen.getByRole('menu',{name:'편집'}),{key:'Escape'})
   fireEvent.keyDown(window,{key:'v',code:'KeyV',ctrlKey:true})
-  expect(document.querySelector('.editor-status')).toHaveTextContent('코드 심벌을 추가할 마디 또는 음표·쉼표 하나를 선택해 주세요.')
+  expect(document.querySelector('.editor-status')).toHaveTextContent('복사한 코드 표기를 붙여넣을 마디 또는 음표·쉼표 하나를 선택해 주세요.')
   expect(document.querySelector('.editor-status')).not.toHaveTextContent('총보 첫 보표')
   expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
  })
@@ -3287,7 +3388,7 @@ describe('studio.individual-dynamic scope',()=>{
   fireEvent.doubleClick(screen.getByRole('button',{name:'셈여림 p 속성 열기'}));const field=screen.getByRole('combobox',{name:'선택 셈여림'});expect(field).toHaveFocus();expect(field).toHaveAccessibleDescription(/마디 전체/)
   fireEvent.click(field);fireEvent.click(within(screen.getByRole('listbox',{name:'선택 셈여림'})).getByRole('option',{name:'mp'}));expect(playbackMockState.lastScore).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
   if(view==='part')chooseScoreView('파트보 선택',source.parts[1].id)
-  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:'복사한 셈여림으로 마디 설정'});expect(paste).toBeEnabled();fireEvent.click(paste)
+  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));const paste=screen.getByRole('menuitem',{name:'마디 셈여림 교체 · 복사한 셈여림 1개'});expect(paste).toBeEnabled();fireEvent.click(paste)
   const actual=structuredClone(playbackMockState.lastScore!);expected.dynamics!.at(-1)!.id=actual.dynamics!.at(-1)!.id;expect(expected.dynamics!.at(-1)!.id).toMatch(/^dynamic-/);expect(actual).toEqual(expected);expect(actual.dynamics!.at(-1)).not.toHaveProperty('tick')
   fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(edited);fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(actual)
   if(view==='part')chooseScoreView('파트보 선택',source.parts[0].id)
@@ -3322,7 +3423,7 @@ describe('studio.individual-dynamic scope',()=>{
   fireEvent.doubleClick(screen.getByRole('button',{name:'셈여림 p 속성 열기'}));fireEvent.click(screen.getByRole('combobox',{name:'선택 셈여림'}));fireEvent.click(within(screen.getByRole('listbox',{name:'선택 셈여림'})).getByRole('option',{name:'mp'}));expect(playbackMockState.lastScore).toEqual(edited)
   openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
   fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(destination.title);expect(playbackMockState.lastScore).toEqual(destination)
-  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:'복사한 셈여림으로 마디 설정'}))
+  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:'마디 셈여림 교체 · 복사한 셈여림 1개'}))
   const actual=structuredClone(playbackMockState.lastScore!);expected.dynamics!.at(-1)!.id=actual.dynamics!.at(-1)!.id;expect(expected.dynamics!.at(-1)!.id).toMatch(/^dynamic-/);expect(actual).toEqual(expected);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
   fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(destination);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(actual)
@@ -3469,10 +3570,17 @@ describe('studio.stored-dynamic',()=>{
   expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(screen.queryByRole('button',{name:'셈여림 ff 속성 열기'})).toBeNull()
   fireEvent.keyDown(field,{key:'c',code:'KeyC',ctrlKey:true});expect(document.querySelector('.editor-status')).not.toHaveTextContent('셈여림 1개를 복사')
   fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:'선택 셈여림 복사'}));expect(document.querySelector('.editor-status')).toHaveTextContent('셈여림 1개를 복사')
+  fireEvent.click(screen.getByRole('button', { name: '편집' }))
+  const paste = screen.getByRole('menuitem', { name: '마디 셈여림 교체 · 복사한 셈여림 1개' })
+  expect(paste).toHaveAccessibleDescription('셈여림을 설정할 마디 또는 음표·쉼표 하나를 선택해 주세요. 선택한 보표의 마디 전체에 적용합니다.')
+  expect(paste).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.click(paste)
+  expect(playbackMockState.lastScore).toEqual(source)
+  fireEvent.keyDown(screen.getByRole('menu', { name: '편집' }), { key: 'Escape' })
   fireEvent.click(field);fireEvent.click(within(screen.getByRole('listbox',{name:'선택 셈여림'})).getByRole('option',{name:'f'}))
   expect(playbackMockState.lastScore).toEqual(edited);expect(serializeMidi(playbackMockState.lastScore!)).toEqual(serializeMidi(source));expect(screen.getByRole('button',{name:'셈여림 p 속성 열기'})).toBeInTheDocument();expect(document.querySelector('.editor-status')).toHaveTextContent('첫 번째 값은 유지')
   openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(edited)
-  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:'복사한 셈여림으로 마디 설정'}))
+  fireEvent.click(screen.getByRole('button',{name:'other-bar-2-b 선택'}));fireEvent.click(screen.getByRole('button',{name:'편집'}));fireEvent.click(screen.getByRole('menuitem',{name:'마디 셈여림 교체 · 복사한 셈여림 1개'}))
   const actual=structuredClone(playbackMockState.lastScore!),expected=structuredClone(edited);expected.dynamics=[...edited.dynamics!.filter(m=>m.measureId!=='other-bar-2'),{id:actual.dynamics!.at(-1)!.id,measureId:'other-bar-2',value:'ff'}];expect(actual).toEqual(expected);expect(actual.dynamics!.at(-1)).not.toHaveProperty('tick');expect(actual.dynamics!.at(-1)).not.toHaveProperty('voiceId')
   fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(edited);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
   fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(edited);fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(actual)

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
 import {createDynamicPositionFixture,dynamicPositionCases} from '../../testing/dynamic-position-fixture'
@@ -20,5 +21,5 @@ it.each(dynamicPositionCases)('explains $id dynamic scope loss without changing 
   fireEvent.click(technical);expect(report.getByText(path)).toBeVisible();expect(report.getByText(/Unrepresented dynamic scope /)).toBeVisible()
  }else expect(screen.queryByRole('region',{name:'MusicXML 경고 상세'})).not.toBeInTheDocument()
  expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
- openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)
+ openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(score)
 })

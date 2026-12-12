@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createHarmonyVisibilityFixture } from '../../testing/harmony-visibility-fixture'
@@ -37,5 +38,5 @@ it.each(['hidden', 'mixed'] as const)('explains %s hidden harmony visibility los
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('저장하지 않은 변경')
   openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
+  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(JSON.parse(JSON.stringify(edited)))
 })

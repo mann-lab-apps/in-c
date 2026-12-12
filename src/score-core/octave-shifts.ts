@@ -2,9 +2,11 @@ import { measureDurationTicks, voiceEventDurationTicks } from './timing'
 import { resolveNotePitch } from './pitch'
 import type { Measure, Pitch, Score, Voice } from './types'
 
-export function convertOctaveShiftPitches(score: Score, direction: 'performed' | 'display'): Score {
-  if (!score.octaveShifts?.length) return score
+export function collectOctaveShiftOffsets(
+  score: Score, direction: 'performed' | 'display' = 'performed'
+): ReadonlyMap<string, number> {
   const offsets = new Map<string, number>()
+  if (!score.octaveShifts?.length) return offsets
   for (const part of score.parts) for (const staff of part.staves) {
     let tick = 0
     const locations = staff.measures.flatMap(measure => {
@@ -31,6 +33,12 @@ export function convertOctaveShiftPitches(score: Score, direction: 'performed' |
       }
     }
   }
+  return offsets
+}
+
+export function convertOctaveShiftPitches(score: Score, direction: 'performed' | 'display'): Score {
+  if (!score.octaveShifts?.length) return score
+  const offsets = collectOctaveShiftOffsets(score, direction)
   return {
     ...score,
     parts: score.parts.map(part => ({

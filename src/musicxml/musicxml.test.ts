@@ -5,6 +5,7 @@ import { XMLParser } from 'fast-xml-parser'
 import { describe, expect, it } from 'vitest'
 
 import {
+  LEGACY_TICKS_PER_QUARTER,
   TICKS_PER_QUARTER,
   createDuration,
   createMeasure,
@@ -477,7 +478,7 @@ describe('MusicXML MVP', () => {
     const exported = serializeMusicXml(score)
     const roundTrip = parseMusicXml(exported)
 
-    expect(exported).toContain(`<offset sound="yes">${TICKS_PER_QUARTER * 2}</offset>`)
+    expect(exported).toContain(`<offset sound="yes">${LEGACY_TICKS_PER_QUARTER * 2}</offset>`)
     expect(roundTrip.tempoEvents).toEqual([
       {
         id: 'measure-1-tempo-2',
@@ -618,7 +619,7 @@ describe('MusicXML MVP', () => {
     const roundTrip = parseMusicXml(exported)
 
     expect(exported).toContain('<words font-style="italic">espressivo</words>')
-    expect(exported).toContain(`<offset>${TICKS_PER_QUARTER}</offset>`)
+    expect(exported).toContain(`<offset>${LEGACY_TICKS_PER_QUARTER}</offset>`)
     expect(roundTrip.expressionTexts).toEqual([
       {
         id: 'measure-1-expression-text-1',
@@ -1484,7 +1485,7 @@ describe('MusicXML MVP', () => {
 
     expect(() =>
       parseMusicXml(fixture.replace('<duration>4</duration>', '<duration>3.99999999999999999999</duration>'))
-    ).toThrow('MusicXML duration을 정수 tick으로 변환할 수 없습니다: 3.99999999999999999999/4')
+    ).toThrow(/정수 tick으로 변환할 수 없습니다: 3\.99999999999999999999\/4.*1마디.*1보표.*1성부/)
   })
 
   it('rejects note-level staff assignments outside declared staves', () => {

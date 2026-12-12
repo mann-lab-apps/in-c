@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { StudioInlineLyricInput, type InlineLyricEditor } from './StudioInlineLyricInput'
+import { createDocumentDraftRegistry, DocumentDraftContext } from '../editor/document-drafts'
 import type { LyricEditorRestore } from './lyric-editor-state'
 
 afterEach(() => { cleanup(); document.body.replaceChildren() })
@@ -15,9 +16,12 @@ function setup(restore: LyricEditorRestore = { defer: false, focus: true }) {
   const editor: InlineLyricEditor = { eventId: 'note-1', number: 2, documentKey: 4, value: '기존',
     syllabic: 'single', onCommit: vi.fn(), onMoveVerse: vi.fn() }
   const props = { editor, restore, foreignObject, x: 100, y: 200, theme: 'dark' as const }
-  const view = render(<StudioInlineLyricInput {...props} />, { container: host })
+  const drafts = createDocumentDraftRegistry()
+  const view = render(<DocumentDraftContext.Provider value={drafts}>
+    <StudioInlineLyricInput {...props} />
+  </DocumentDraftContext.Provider>, { container: host })
   const input = screen.getByRole('textbox', { name: '선택 음표 가사' }) as HTMLInputElement
-  return { ...view, props, editor, input, canvas }
+  return { ...view, props, editor, input, canvas, drafts }
 }
 it('mounts the public Input with an associated label and existing anchor identity', () => {
   const { input } = setup()
@@ -205,3 +209,49 @@ it.each([{ key: ' ', code: 'Space' }, { key: '-', code: 'Minus' }, { key: ' ', c
     } finally { window.removeEventListener('keydown', global) }
   },
 )
+
+
+it.each([{ metaKey: true }, { ctrlKey: true }])('hands document save to the app and exposes only a pending lyric draft (%j)', modifiers => {
+  const { input, drafts, editor } = setup()
+  const save = vi.fn()
+  window.addEventListener('keydown', save)
+  try {
+    fireEvent.keyDown(input, { key: 's', code: 'KeyS', ...modifiers })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(drafts.findPending()).toBeUndefined()
+
+    fireEvent.input(input, { target: { value: '  기존  ' } })
+    expect(drafts.findPending()).toBeUndefined()
+
+    fireEvent.input(input, { target: { value: '' } })
+    expect(drafts.findPending()?.input).toBe(input)
+    fireEvent.keyDown(input, { key: 's', code: 'KeyS', ...modifiers })
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(editor.onCommit).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(drafts.findPending()).toBeUndefined()
+    expect(input.value).toBe('기존')
+  } finally {
+    window.removeEventListener('keydown', save)
+  }
+})
+
+it('reports its composing field to the app even before text changes and keeps save keys local during composition', () => {
+  const { input, drafts, editor } = setup()
+  const save = vi.fn()
+  window.addEventListener('keydown', save)
+  try {
+    fireEvent.compositionStart(input)
+    expect(drafts.findPending()?.input).toBe(input)
+    expect(drafts.findPending()?.isComposing()).toBe(true)
+    fireEvent.keyDown(input, { key: 's', code: 'KeyS', metaKey: true, shiftKey: true })
+    expect(save).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(input)
+    expect(editor.onCommit).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+    expect(drafts.findPending()).toBeUndefined()
+  } finally {
+    window.removeEventListener('keydown', save)
+  }
+})

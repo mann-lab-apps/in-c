@@ -9,7 +9,7 @@ import { createRepeatHairpinFixture } from '../testing/repeat-hairpin-fixture'
 import { createRepeatTempoStateFixture } from '../testing/repeat-tempo-state-fixture'
 import { secondaryRepeatFixture } from '../testing/secondary-repeat-fixture'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
-import { TICKS_PER_QUARTER, type Score } from '../score-core'
+import { LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER, type Score } from '../score-core'
 
 const envelope = (score: Score) => createPlaybackTimeline(score).events.map(event => [
   event.partId, event.staffId, event.voiceId, event.startBeat, event.durationBeats,
@@ -93,7 +93,7 @@ it('keeps the ending voice and barline release in every copy of a simultaneous t
   const stops = [...expandedXml.matchAll(/<wedge type="stop"\/>[\s\S]*?<\/direction>/g)].map(match => match[0])
   expect(stops).toHaveLength(2)
   for (const stop of stops) {
-    expect(stop).toContain(`<offset>${4 * TICKS_PER_QUARTER}</offset>`)
+    expect(stop).toContain(`<offset>${4 * LEGACY_TICKS_PER_QUARTER}</offset>`)
     expect(stop).toContain('<voice>1</voice>')
   }
 })

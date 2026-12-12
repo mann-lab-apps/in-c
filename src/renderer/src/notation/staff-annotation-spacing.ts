@@ -5,6 +5,45 @@ import { resolvePartLabel } from './part-label-layout'
 
 export interface TextInkMetrics { y: number; height: number }
 export type MeasureTextInk = (className: string, text: string) => TextInkMetrics | undefined
+
+export function measureAnnotationTexts(
+  svg: SVGSVGElement,
+  className: string,
+  texts: Iterable<string>,
+  fontSize?: number
+): Map<string, TextInkMetrics> {
+  const fragment = svg.ownerDocument.createDocumentFragment()
+  const probes = new Map<string, SVGTextElement>()
+  for (const text of texts) {
+    if (probes.has(text)) continue
+    const probe = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'text')
+    probe.setAttribute('class', className)
+    probe.setAttribute('x', '0')
+    probe.setAttribute('y', '0')
+    probe.setAttribute('aria-hidden', 'true')
+    if (fontSize !== undefined) probe.setAttribute('font-size', String(fontSize))
+    probe.textContent = text
+    fragment.append(probe)
+    probes.set(text, probe)
+  }
+  const measured = new Map<string, TextInkMetrics>()
+  // Keep probes in the same SVG styling context and measure before removing any of them.
+  svg.append(fragment)
+  try {
+    for (const [text, probe] of probes) {
+      try {
+        const { y, height } = probe.getBBox()
+        measured.set(text, { y, height })
+      } catch {
+        // Missing text metrics keep the existing spacing fallback.
+      }
+    }
+  } finally {
+    for (const probe of probes.values()) probe.remove()
+  }
+  return measured
+}
+
 export interface StaffAnnotationSpacing {
   offsets: number[]
   labelBaselines: number[]

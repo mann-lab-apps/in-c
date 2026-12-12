@@ -1,4 +1,4 @@
-import { TICKS_PER_QUARTER as T, globalSwingPlaybackUnavailableReason, measureDurationTicks, voiceEventDurationTicks, type RepeatPlaybackPlan, type Score, type VoiceAddress } from '../../../score-core'
+import { TICKS_PER_QUARTER as T, globalSwingPlaybackUnavailableReason, measureDurationTicks, tremoloPairEndpoints, voiceEventDurationTicks, type RepeatPlaybackPlan, type Score, type VoiceAddress } from '../../../score-core'
 
 export type SwingVoiceScope = Pick<VoiceAddress, 'partId' | 'staffId' | 'voiceId'>
 
@@ -35,9 +35,10 @@ export function createSwingBeatMapper(score: Score, repeatPlan?: RepeatPlaybackP
     for (const voice of sourceStaff?.measures[entry.measureIndex].voices ?? []) {
       if (voice.id !== scope?.voiceId) continue
       const tuplets = new Set(voice.tuplets?.flatMap(group => group.eventIds))
+      const tremolos = tremoloPairEndpoints(voice)
       for (const event of voice.events) {
         const duration = voiceEventDurationTicks(event, bar) / T
-        if (!event.duration.tuplet && !tuplets.has(event.id) && duration >= unit - 1e-9) continue
+        if (!event.duration.tuplet && !tuplets.has(event.id) && !tremolos.has(event.id) && duration >= unit - 1e-9) continue
         const start = event.position.tick / T + offset, end = start + duration
         for (let index = Math.floor((start + 1e-9) / pair); index <= Math.floor((end - 1e-9) / pair); index++) blocked.add(index)
       }

@@ -34,3 +34,36 @@ it.each(sources.flatMap(source => [{ source, attributes: {} }, { source, attribu
 ('keeps the existing supported/omitted $source controls quiet', ({ source, attributes }) => {
   expect(parseMusicXmlWithReport(fixture(attributes, source)).report.warnings).toEqual([])
 })
+
+it.each([
+  ['measure', 'soft-pedal', '37.5'],
+  ['measure', 'sostenuto-pedal', 'no'],
+  ['direction', 'soft-pedal', 'yes'],
+  ['direction', 'sostenuto-pedal', '0']
+] as const)('reports the %s %s instruction and its repeat condition together', (source, attribute, value) => {
+  const { score, report } = parseMusicXmlWithReport(fixture({ [attribute]: value, 'time-only': '1, 3' }, source))
+  const ordinary = parseMusicXmlWithReport(fixture({ [attribute]: value }, source))
+  const location = source === 'measure' ? 'sound[1]' : 'direction[1].sound'
+
+  expect(report.warnings).toEqual([expect.objectContaining({
+    code: 'unsupported-direction',
+    partNumber: 2,
+    measureNumber: 7,
+    path: `part[2].measure[7].${location}.@${attribute}`,
+    repeatCondition: attribute,
+    message: expect.stringContaining(`${attribute}="${value}" time-only="1, 3"`)
+  })])
+  expect('repeatCondition' in ordinary.report.warnings[0]).toBe(false)
+  expect(score).toEqual(ordinary.score)
+  expect(serializeMidi(score)).toEqual(serializeMidi(ordinary.score))
+})
+
+it('identifies each pedal when three instructions share one sound and repeat condition', () => {
+  const { score, report } = parseMusicXmlWithReport(fixture({
+    'soft-pedal': 'yes', 'sostenuto-pedal': '0', 'damper-pedal': '75', 'time-only': '2'
+  }))
+  expect(report.warnings.map(warning => warning.repeatCondition)).toEqual([
+    'damper-pedal', 'soft-pedal', 'sostenuto-pedal'
+  ])
+  expect(createPlaybackTimeline(score).pedalEvents?.map(event => event.value)).toEqual([95])
+})

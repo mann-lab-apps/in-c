@@ -71,6 +71,12 @@ export interface TremoloMark {
   marks: 1 | 2 | 3
 }
 
+export interface TremoloPair {
+  startEventId: VoiceEventId
+  endEventId: VoiceEventId
+  marks: TremoloMark['marks']
+}
+
 export type Ornament = 'trill' | 'mordent' | 'inverted-mordent' | 'turn'
 
 export interface GraceNote {
@@ -116,6 +122,7 @@ export type VoiceEvent = Note | Rest
 
 export interface TupletGroup {
   id: string
+  parentId?: string
   eventIds: VoiceEventId[]
   actualNotes: number
   normalNotes: number
@@ -125,6 +132,7 @@ export interface Voice {
   id: VoiceId
   events: VoiceEvent[]
   tuplets?: TupletGroup[]
+  tremoloPairs?: TremoloPair[]
 }
 
 export interface Measure {
@@ -479,6 +487,11 @@ export type ScoreCommand =
       event: VoiceEvent
     }
   | {
+      type: 'voice-tremolos.replace'
+      target: VoiceAddress
+      tremoloPairs?: TremoloPair[]
+    }
+  | {
       type: 'voice-events.replace'
       target: VoiceAddress
       events: VoiceEvent[]
@@ -501,6 +514,12 @@ export type ScoreCommand =
       type: 'staff-measure.remove'
       target: StaffAddress
       measureId: MeasureId
+    }
+  | {
+      type: 'staff-measure.voices.replace'
+      target: StaffAddress
+      measureId: MeasureId
+      voices: Voice[]
     }
   | {
       type: 'staff-measures.replace'

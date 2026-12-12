@@ -1,4 +1,4 @@
-import { collectSpanEndpointIds, inspectSpanEndpointChanges, isOctaveEndpoint, isRestBoundary } from './span-references'
+import { collectSpanEndpointIds, inspectSpanEndpointChanges, isLinkedNote, isOctaveEndpoint, isRestBoundary } from './span-references'
 import { createFullMeasureRest, createNote, createRest } from './factories'
 import { preserveFollowingPitchSounds } from './following-pitch-sounds'
 import { resolveNotePitch } from './pitch'
@@ -22,13 +22,14 @@ import type {
   VoiceAddress,
   VoiceEvent
 } from './types'
-import { validateVoiceTuplets } from './tuplets'
+import { isFlatCompoundTupletMember, validateVoiceTuplets } from './tuplets'
 
 interface RhythmEditInput {
   target: VoiceAddress
   eventId: string
   event: VoiceEvent
   createId: () => string
+  preserveFollowingPositions?: boolean
 }
 
 interface VoiceLocation {
@@ -99,6 +100,20 @@ export function buildRhythmEditCommand(
     startTick + voiceEventDurationTicks(replacement, location.measure)
   const measureEndTick = measureDurationTicks(location.measure)
 
+  if (convertsNoteToRest && currentEvent.duration.tuplet &&
+      isFlatCompoundTupletMember(location.voice, currentEvent.id)) {
+    if (currentEndTick !== replacementEndTick ||
+        isLinkedNote(currentEvent, location.voice, collectSpanEndpointIds(score))) {
+      return undefined
+    }
+    replacement.fermata = currentEvent.fermata
+    replacement.breathMark = currentEvent.breathMark
+  } else if (replacementEndTick === currentEndTick) {
+    // Both notes and rests can carry these marks at the same rhythmic position.
+    replacement.fermata ??= currentEvent.fermata
+    replacement.breathMark ??= currentEvent.breathMark
+  }
+
   if (replacementEndTick > measureEndTick) {
     return undefined
   }
@@ -109,7 +124,7 @@ export function buildRhythmEditCommand(
   let fillEvents: VoiceEvent[] = []
 
   if (replacementEndTick < currentEndTick) {
-    if (currentEvent.type === 'rest' && replacement.type === 'rest') {
+    if (currentEvent.type === 'rest' && replacement.type === 'rest' && !input.preserveFollowingPositions) {
       const releasedTicks = currentEndTick - replacementEndTick
       nextAfter = shiftEvents(after, -releasedTicks)
       fillEvents = createRestsForSpan({
@@ -265,7 +280,13 @@ export function buildRhythmDeleteCommand(
   }
 
   if (event.duration.tuplet) {
-    return undefined
+    if (event.type !== 'note' || !isFlatCompoundTupletMember(location.voice, event.id)) return undefined
+    return buildRhythmEditCommand(score, {
+      target,
+      eventId: event.id,
+      event: createRest({ id: event.id, position: event.position, duration: event.duration }),
+      createId: inputIdFromEvent(event.id)
+    })
   }
 
   if (event.type === 'note' && isOctaveEndpoint(score, event.id)) {
@@ -398,7 +419,7 @@ function buildTieNormalizedReplaceCommand(
       measureId: measure.id
     })
 
-    if (!previousEvents || sameEvents(previousEvents, voice.events)) {
+    if (!previousEvents || sameVoiceEvents(previousEvents, voice.events)) {
       continue
     }
 
@@ -627,7 +648,7 @@ function locateStaff(score: Score, target: VoiceAddress): Staff | undefined {
   return part?.staves.find((candidate) => candidate.id === target.staffId)
 }
 
-function sameEvents(left: VoiceEvent[], right: VoiceEvent[]): boolean {
+export function sameVoiceEvents(left: VoiceEvent[], right: VoiceEvent[]): boolean {
   // Native decoding and constructors can order the same JSON fields differently.
   // Arrays keep their musical order; values (including explicit zero) stay exact.
   const orderedFields = (_key: string, value: unknown): unknown =>

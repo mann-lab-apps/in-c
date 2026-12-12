@@ -104,16 +104,30 @@ it('does not open a length editor while an uncommitted tuplet owns input', async
   expect(playbackMockState.lastScore).toEqual(project.score)
 })
 
-it('discards the old modal draft when a pending file open replaces the document', async () => {
-  await setup()
+it('keeps a pickup draft during pending file open and isolates it after retry', async () => {
+  const source = await setup()
   const replacement = createNativeProject(createNewScore({ title: '다른 문서', measureCount: 2, keySignature: { fifths: 0 }, timeSignature: { beats: 3, beatType: 4 } }))
   let finish!: (value: { filePath: string; fileName: string; contents: string }) => void
   vi.mocked(window.inC.project.open).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
   openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
   const d = open(), form = d.getByRole('form', { name: '첫 마디 길이' })
   fireEvent.click(d.getByRole('checkbox', { name: '첫 마디를 못갖춘마디로' }))
-  fireEvent.change(d.getByRole('spinbutton', { name: '못갖춘마디 개수' }), { target: { value: '2' } })
-  await act(async () => finish({ filePath: '/fixture/replacement.chromatics', fileName: 'replacement.chromatics', contents: encodeNativeProject(replacement) }))
+  const count = d.getByRole('spinbutton', { name: '못갖춘마디 개수' })
+  fireEvent.change(count, { target: { value: '2' } })
+  const replacementFile = {
+    filePath: '/fixture/replacement.chromatics',
+    fileName: 'replacement.chromatics',
+    contents: encodeNativeProject(replacement)
+  }
+  await act(async () => finish(replacementFile))
+  await screen.findByText('미확정 입력을 확정하거나 취소한 뒤 악보를 열어 주세요.')
+  expect(count).toHaveValue(2)
+  expect(playbackMockState.lastScore).toEqual(source.score)
+
+  fireEvent.click(d.getByRole('button', { name: '취소' }))
+  vi.mocked(window.inC.project.open).mockResolvedValueOnce(replacementFile)
+  openStudioWorkspace('파일')
+  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(replacement.score))
   expect(screen.queryByRole('dialog', { name: '첫 마디 길이' })).not.toBeInTheDocument()
   expect(form.isConnected).toBe(false); fireEvent.submit(form)

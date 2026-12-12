@@ -40,7 +40,11 @@ async function saveFailure(diagnostic: string) {
   return status
 }
 
-it.each([conflict, `Error invoking remote method 'musicxml:save': Error: ${conflict}`])(
+it.each([
+  conflict,
+  `Error invoking remote method 'musicxml:save': Error: ${conflict}`,
+  `Error invoking remote method 'musicxml:save': Error: ${conflict} Invalid MXL archive.`
+])(
   'guides a pre-write XML conflict to a safe copy and preserves exact selection and undo: %s', async diagnostic => {
     const s = await setup(); vi.mocked(window.inC.musicXml.save).mockRejectedValueOnce(new Error(diagnostic))
     const status = await saveFailure(diagnostic)

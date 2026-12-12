@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
-import { TICKS_PER_QUARTER, applyScoreCommand, buildRhythmEditCommand, createDuration, createNote } from '../score-core'
+import { LEGACY_TICKS_PER_QUARTER, TICKS_PER_QUARTER, applyScoreCommand, buildRhythmEditCommand, createDuration, createNote } from '../score-core'
 import { buildSpanEndpointCommand } from '../renderer/src/editor/span-editing'
 import { locateEvent } from '../renderer/src/editor/editor-state'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
@@ -235,7 +235,7 @@ it.each([['onset', 1], ['release', 4]] as const)(
     expect(native).toEqual(score)
     const xml = serializeMusicXml(native)
     const stop = xml.match(/<wedge type="stop"\/>[\s\S]*?<\/direction>/)?.[0]
-    expect(stop).toContain(`<offset>${beat * TICKS_PER_QUARTER}</offset>`)
+    expect(stop).toContain(`<offset>${beat * LEGACY_TICKS_PER_QUARTER}</offset>`)
     expect(stop).toContain('<voice>1</voice>')
     const reopened = parseMusicXmlWithReport(xml)
     expect(reopened.report.warnings).toEqual([])
@@ -308,7 +308,7 @@ it('reports a rest-release stop still imported at the rest onset', () => {
     partNumber: 1,
     measureNumber: 1,
     path: 'part[1].measure[1].direction[2].direction-type[1].wedge',
-    message: expect.stringContaining('{"staff":1,"voice":"voice-1","sourceTick":53760,"retainedTick":13440}')
+    message: expect.stringContaining(`{"staff":1,"voice":"voice-1","sourceTick":${4 * TICKS_PER_QUARTER},"retainedTick":${TICKS_PER_QUARTER}}`)
   }])
   expect(parseMusicXmlWithReport(serializeMusicXml(score)).report.warnings).toEqual([])
 })
@@ -326,7 +326,7 @@ it.each([1, 8])('preserves an independent hairpin ending in the original staff a
   const score = parseMusicXml(xml)
   const measure = score.parts[0].staves[1].measures[0]
   expect(score.hairpins).toEqual([expect.objectContaining({
-    endTime: { measureId: measure.id, voiceId: measure.voices[0].id, tick: 20160 }
+    endTime: { measureId: measure.id, voiceId: measure.voices[0].id, tick: 1.5 * TICKS_PER_QUARTER }
   })])
   const project = createNativeProject(score)
   expect(project.version).toBe(3)
@@ -335,7 +335,7 @@ it.each([1, 8])('preserves an independent hairpin ending in the original staff a
   expect(copy.hairpins?.[0].endTime).toEqual(score.hairpins?.[0].endTime)
   const noTime = { ...score, hairpins: undefined }
   expect(createNativeProject(noTime).version).toBe(2)
-  expect(() => decodeNativeProject(JSON.stringify({ ...project, version: 2 }))).toThrow(/version 2/)
+  expect(() => decodeNativeProject(JSON.stringify({ ...JSON.parse(encodeNativeProject(project)), version: 2 }))).toThrow(/version 2/)
   for (const badEnd of [
     { measureId: score.parts[0].staves[0].measures[0].id },
     { voiceId: 'missing-voice' },
@@ -364,6 +364,6 @@ it.each([1, 8])('preserves an independent hairpin ending in the original staff a
   }] }
   expect(parseMusicXml(serializeMusicXml(collision)).hairpins?.[0].endTime?.tick).toBe(2 * TICKS_PER_QUARTER)
   const outOfBar = xml.replace(`<offset>${1.5 * divisions}</offset>`, `<offset>${5 * divisions}</offset>`)
-  expect(() => parseMusicXml(outOfBar)).toThrow(/파트 1 \(P-lower\).*보표 2.*성부 7.*1번째 마디.*번호 42.*67200 tick.*5박/)
+  expect(() => parseMusicXml(outOfBar)).toThrow(/파트 1 \(P-lower\).*보표 2.*성부 7.*1번째 마디.*번호 42.*201600 tick.*5박/)
   expect(parseMusicXml(xml.replace(`<offset>${1.5 * divisions}</offset>`, `<offset>${2 * divisions}</offset>`)).hairpins).toHaveLength(1)
 })

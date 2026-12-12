@@ -1,4 +1,4 @@
-import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -153,6 +153,38 @@ describe('native project disk lifecycle', () => {
     } finally { await env.cleanup() }
   })
 
+  it('offers an alternate save if the accepted project was replaced with invalid JSON', async () => {
+    const env = await setup()
+    const session = new NativeProjectFileSession(env.backup)
+    const invalid = '{"format":'
+    try {
+      await writeFile(env.file, encodeNativeProject(env.project))
+      const { project, revision } = await session.openSnapshot(env.file)
+      project.score.title = 'Unsaved local edit'
+      await writeFile(env.file, invalid)
+
+      await expect(session.save(env.file, project, revision)).rejects.toThrow(
+        /changed on disk.*Invalid Chromatics project JSON/
+      )
+      expect(await readdir(env.directory)).toEqual(['score.chromatics'])
+      const copy = join(env.directory, 'recovered.chromatics')
+      session.authorizeSave(copy)
+      await session.save(copy, project, revision, env.file)
+      expect(await readNativeProjectFile(copy)).toEqual(project)
+      expect(await readFile(env.file, 'utf8')).toBe(invalid)
+
+      const withoutPriorRevision = new NativeProjectFileSession(env.backup)
+      withoutPriorRevision.authorizeSave(env.file)
+      await expect(withoutPriorRevision.save(env.file, project)).rejects.toThrow(
+        /^Invalid Chromatics project JSON/
+      )
+      expect(await readFile(env.file, 'utf8')).toBe(invalid)
+      await writeFile(env.file, encodeNativeProject(env.project))
+      await session.save(env.file, project, revision)
+      expect(await readNativeProjectFile(env.file)).toEqual(project)
+    } finally { await env.cleanup() }
+  })
+
   it('keeps the file an external editor replaces while the project backup is being written', async () => {
     const env = await setup()
     const replacement = join(env.directory, 'external.chromatics')
@@ -183,6 +215,46 @@ describe('native project disk lifecycle', () => {
       expect(await session.open(env.file)).toEqual(external)
       await session.save(env.file, edited)
       expect(await readNativeProjectFile(env.file)).toEqual(edited)
+    } finally { await env.cleanup() }
+  })
+
+  it.skipIf(process.platform === 'win32')('keeps a dangling link created at a new save destination during backup', async () => {
+    const env = await setup()
+    const destination = join(await realpath(env.directory), 'recovered.chromatics')
+    const retry = join(env.directory, 'retry.chromatics')
+    const session = new NativeProjectFileSession(async path => {
+      if (path === destination) await symlink('future.chromatics', destination)
+    })
+    try {
+      session.authorizeSave(destination)
+      await expect(session.save(destination, env.project)).rejects.toThrow(/changed on disk/)
+      expect(await readlink(destination)).toBe('future.chromatics')
+      expect(await readdir(env.directory)).toEqual(['recovered.chromatics'])
+
+      session.authorizeSave(retry)
+      await session.save(retry, env.project)
+      expect(await readNativeProjectFile(retry)).toEqual(env.project)
+      expect(await readlink(destination)).toBe('future.chromatics')
+    } finally { await env.cleanup() }
+  })
+
+  it.skipIf(process.platform === 'win32')('creates the target of a selected dangling Native link without replacing the link', async () => {
+    const env = await setup()
+    const selected = join(env.directory, 'selected.chromatics')
+    try {
+      await symlink('score.chromatics', selected)
+      const session = new NativeProjectFileSession(env.backup)
+      session.authorizeSave(selected)
+      await session.save(selected, env.project)
+      expect(await readlink(selected)).toBe('score.chromatics')
+      expect(await readNativeProjectFile(env.file)).toEqual(env.project)
+
+      const { project, revision } = await session.openSnapshot(selected)
+      project.score.title = 'Saved through the selected link again'
+      await session.save(selected, project, revision)
+      expect(await readlink(selected)).toBe('score.chromatics')
+      expect(await readNativeProjectFile(env.file)).toEqual(project)
+      expect(await readNativeProjectFile(env.backupPath)).toEqual(env.project)
     } finally { await env.cleanup() }
   })
 

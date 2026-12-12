@@ -1,3 +1,6 @@
+import { eventMarkLabel, eventMarkSelectionKey, type EventMark, type EventMarkReference } from '../editor/notation-navigation'
+import { articulationTermOptions } from '../editor/korean-music-terms'
+import type { Articulation } from '../../../score-core'
 import { hairpinEndTick } from '../../../score-core/span-references'
 import { locateEvent } from '../editor/editor-state'
 import {resolveLayoutForPrimaryStaff} from '../../../project/layout-measure-reference'
@@ -30,7 +33,7 @@ import { indexMeasureDynamics } from './measure-dynamics'
 import { formatNotationVoices } from './format-voices'
 import { StaffGraceNoteGroup } from './trailing-grace-group'
 import { clearSameStaffRestHeadCollisions } from './voice-rest-clearance'
-import { createNotationTuplet } from './create-tuplet'
+import { createNotationTuplet, fullyCoveredTupletOffset } from './create-tuplet'
 import { createSharedRepeatBarlines } from './repeat-barlines'
 import { recordTimedAnnotationAnchor, resolveTimedAnnotationX, type TimedAnnotationAnchor, type TimedAnnotationLayout } from './timed-annotation-position'
 import { memo, useEffect, useRef, useState } from 'react'
@@ -39,13 +42,13 @@ import { isSameNotationFocus, isSpanOffsetOnlyChange, resolveSpanFocusTarget, re
 import { createNotationRangeDrag, type RangeDragAnchor } from './range-drag'
 import { createPortal } from 'react-dom'
 import { StudioInlineLyricInput, type InlineLyricEditor } from './StudioInlineLyricInput'
-import { createStaffAnnotationSpacing } from './staff-annotation-spacing'
+import { createStaffAnnotationSpacing, measureAnnotationTexts, type TextInkMetrics } from './staff-annotation-spacing'
 import { applyStaffLabelShifts, localStaffLabelShifts } from './staff-label-placement'
 import { measureSystemInkSpacing } from './system-ink-spacing'
 import { resolvePartLabel } from './part-label-layout'
 import { measurePrintHeaderInset } from './print-header-spacing'
 import { measureLyricInkSpacing, readStaffMusicInk, readOwnedLyricInk } from './lyric-ink-spacing'
-import { applyStaffInkSpacing, measureStaffInkSpacing, resolveStaffInkSpacing, readSvgShapeInk, type StaffInk, readSvgTextInk, type MeasureInkOwner } from './staff-ink-spacing'
+import { applyStaffInkSpacing, measureStaffInkSpacing, resolveStaffInkSpacing, readSvgShapeInk, type StaffInk, readSvgTextInk, type MeasureInkOwner, deferLongStaffText, showDeferredStaffText } from './staff-ink-spacing'
 import { resolveGlobalAnnotationMeasures } from '../editor/global-measure-reference'
 import { applyTempoStaffAnchors } from './tempo-staff-anchor'
 import { applyStaffAnnotationAnchors } from './staff-text-anchor'
@@ -74,11 +77,15 @@ import {
   durationToTicks,
   measureDurationTicks,
   resolveNotePitch,
+  pairedTremoloDuration,
+  resolveTremoloPairs,
+  tremoloPairEndpoints,
   TICKS_PER_QUARTER,
   type RhythmFeelMarking,
   shouldDisplayAccidental,
   sortVoiceEvents,
   type Measure,
+  type DurationValue,
   type Score,
   type SpanEngraving,
   type Staff,
@@ -148,6 +155,8 @@ export interface NotationPreviewProps {
   lyricWidths?: ReadonlyMap<string, number>
   harmonyWidths?: HarmonySpacingWidths
   minimumMeasureWidths?: ReadonlyMap<string, number>
+  selectedEventMark?: EventMarkReference
+  onSelectEventMark?: (reference: EventMarkReference) => void
   selectedSpan?: { kind: 'slur' | 'hairpin'; id: string }
   spanMovementDescriptionId?: string
   onBeginSpanDrag?: BeginManualSpanDrag
@@ -166,6 +175,7 @@ export interface NotationPreviewProps {
   selectedExpressionTextId?:string
   inputPosition?:{address:VoiceAddress;tick:number}
   shouldRestoreFocusViewport?:()=>boolean
+  beforeNotationLayout?: (previousLayoutSeconds: number) => void
   score: Score
   inlineLyricEditor?: InlineLyricEditor
   inlineEditorTheme?: 'light' | 'dark'
@@ -191,7 +201,7 @@ export interface NotationPreviewProps {
     address?: VoiceAddress
   ) => void
   onSelectLyric?: (eventId: string, verse: number) => void
-  onSelectMeasure: (measureId: string) => void
+  onSelectMeasure: (measureId: string, extendRange?: boolean) => void
   onOpenMeasureContextMenu: (
     measureId: string,
     position: { x: number; y: number }
@@ -199,7 +209,9 @@ export interface NotationPreviewProps {
 }
 
 
-type MeasureTextInteraction=Pick<NotationPreviewProps,'onSelectRehearsalMark'|'selectedRehearsalMarkId'|'onSelectSystemText'|'selectedSystemTextId'|'onSelectStaffText'|'selectedStaffTextId'|'onSelectExpressionText'|'selectedExpressionTextId'|'onSelectHarmony'|'selectedHarmonyId'|'onSelectDynamic'|'selectedDynamicId'>
+type MeasureTextInteraction=Pick<NotationPreviewProps,'onSelectRehearsalMark'|'selectedRehearsalMarkId'|'onSelectSystemText'|'selectedSystemTextId'|'onSelectStaffText'|'selectedStaffTextId'|'onSelectExpressionText'|'selectedExpressionTextId'|'onSelectHarmony'|'selectedHarmonyId'|'onSelectDynamic'|'selectedDynamicId'> & {
+  staffTextHits?: MeasureTextTarget[]
+}
 
 const MIN_RENDER_WIDTH = 560
 const STABLE_BEAM_MAX_SLOPE = 0.12
@@ -257,6 +269,8 @@ interface RenderedStaffTarget {
 }
 
 interface RenderedStaffInteraction extends MeasureTextInteraction {
+  selectedEventMarkKey?: string
+  onSelectEventMark?: NotationPreviewProps['onSelectEventMark']
   onSelectMeasure?:NotationPreviewProps['onSelectMeasure']
   onOpenMeasureContextMenu?:NotationPreviewProps['onOpenMeasureContextMenu']
   onMeasureContextTarget?:(target:MeasureContextTarget)=>void
@@ -306,6 +320,8 @@ function NotationCanvas({
   lyricWidths,
   harmonyWidths,
   minimumMeasureWidths,
+  selectedEventMark,
+  onSelectEventMark,
   selectedSpan,
   spanMovementDescriptionId,
   onSelectSpan,
@@ -324,6 +340,7 @@ function NotationCanvas({
   selectedStaffTextId,
   inputPosition,
   shouldRestoreFocusViewport,
+  beforeNotationLayout,
   score,
   interactionOwner = score,
   inlineLyricEditor,
@@ -346,15 +363,23 @@ function NotationCanvas({
 }: NotationPreviewProps) {
   const containerRef = useRef<HTMLDivElement>(null)
   const paintedScore = useRef<Score | undefined>(undefined)
+  const previousLayoutSeconds = useRef(0)
   // A mouse gesture outlives the SVG nodes replaced by selection redraws.
   const [rangeDrag] = useState(createNotationRangeDrag)
   const lastSelectedMarkKey=useRef<string|undefined>(undefined)
   const lastSelectedSpanKey=useRef<string|undefined>(undefined)
   const lastSelectedNoteKey = useRef<string | undefined>(undefined)
   const [inlinePortal, setInlinePortal] = useState<{ host: HTMLElement; foreignObject: SVGForeignObjectElement; x: number; y: number; editor: InlineLyricEditor; restore: LyricEditorRestore }>()
-  const [renderWidth, setRenderWidth] = useState(MIN_RENDER_WIDTH)
+  const [renderWidth, setRenderWidth] = useState<number>()
   const [draftLayoutRevision, setDraftLayoutRevision] = useState(0)
   const [fontLayoutRevision, setFontLayoutRevision] = useState(0)
+  const staffTextMeasurements = useRef<{
+    texts: NonNullable<Score['staffTexts']>
+    width: number
+    fontRevision: number
+    typography: string
+    ink: Map<string, TextInkMetrics>
+  } | undefined>(undefined)
 
   useEffect(() => {
     rangeDrag.clear()
@@ -362,11 +387,11 @@ function NotationCanvas({
   }, [interactionOwner, printLayout, rangeDrag])
 
   useEffect(() => {
-    let active = true
-    const refresh = () => { if (active) setFontLayoutRevision(revision => revision + 1) }
-    void document.fonts?.ready.then(refresh)
-    document.fonts?.addEventListener('loadingdone', refresh)
-    return () => { active = false; document.fonts?.removeEventListener('loadingdone', refresh) }
+    const fonts = document.fonts
+    if (!fonts) return
+    const refresh = () => setFontLayoutRevision(revision => revision + 1)
+    fonts.addEventListener('loadingdone', refresh)
+    return () => fonts.removeEventListener('loadingdone', refresh)
   }, [])
 
   useEffect(() => {
@@ -376,8 +401,14 @@ function NotationCanvas({
       return
     }
 
+    const updateWidth = (width: number) => {
+      setRenderWidth(Math.max(MIN_RENDER_WIDTH, Math.floor(width)))
+    }
+    // Start with the measured CSS width so the observer does not trigger a
+    // second engraving after drawing the whole score at the minimum width.
+    updateWidth(Number.parseFloat(getComputedStyle(container).width) || 0)
     const resizeObserver = new ResizeObserver(([entry]) => {
-      setRenderWidth(Math.max(MIN_RENDER_WIDTH, Math.floor(entry.contentRect.width)))
+      updateWidth(entry.contentRect.width)
     })
 
     resizeObserver.observe(container)
@@ -386,8 +417,8 @@ function NotationCanvas({
 
   useEffect(() => {
     const container = containerRef.current
-
-    if (!container) {
+    const effectiveRenderWidth = printLayoutPlan?.renderWidth ?? renderWidth
+    if (!container || effectiveRenderWidth === undefined) {
       return
     }
 
@@ -404,6 +435,8 @@ function NotationCanvas({
     }
     const previousPaintedScore = paintedScore.current
     const scoreChanged = previousPaintedScore !== score
+    if (!scoreChanged) beforeNotationLayout?.(previousLayoutSeconds.current)
+    const layoutStartedAt = performance.now()
     paintedScore.current = score
     const nextSpanKey = selectedSpan ? JSON.stringify([selectedSpan.kind, selectedSpan.id]) : undefined
     const spanSelectionChanged = nextSpanKey !== lastSelectedSpanKey.current
@@ -415,7 +448,9 @@ function NotationCanvas({
     ])
     const noteSelectionChanged = nextNoteKey !== lastSelectedNoteKey.current
     lastSelectedNoteKey.current = nextNoteKey
+    const selectedEventMarkKey = selectedEventMark ? eventMarkSelectionKey(selectedEventMark) : undefined
     const selectedMark=[
+      {id:selectedEventMarkKey,selector:'[data-event-mark-key]',attribute:'data-event-mark-key'},
       {id:selectedDynamicId,selector:'.notation-dynamic-target',attribute:'data-dynamic-id'},
       {id:selectedHarmonyId,selector:'.notation-harmony-target',attribute:'data-harmony-id'},
       {id:selectedExpressionTextId,selector:'.notation-expression-text-target',attribute:'data-expression-text-id'},
@@ -427,6 +462,7 @@ function NotationCanvas({
     const markSelectionChanged=nextMarkKey!==lastSelectedMarkKey.current
     const leavingMarkSelection=markSelectionChanged&&lastSelectedMarkKey.current!==undefined&&!selectedMark
     lastSelectedMarkKey.current=nextMarkKey
+    const focusedEventMarkKey = container.contains(previousFocus) ? previousFocus?.getAttribute('data-event-mark-key') : undefined
     const focusedEventId = previousFocus!==previousInput && container.contains(previousFocus) ? previousFocus?.getAttribute('data-event-id') : undefined
     const focusedSpanId = container.contains(previousFocus) ? previousFocus?.getAttribute('data-span-id') : undefined
     const focusedRehearsalId=container.contains(previousFocus)?previousFocus?.getAttribute('data-rehearsal-id'):undefined
@@ -437,13 +473,21 @@ function NotationCanvas({
     const focusedStaffTextId=container.contains(previousFocus)?previousFocus?.getAttribute('data-staff-text-id'):undefined
     const focusedInkBox = focusedRehearsalId||focusedSystemTextId||focusedStaffTextId||focusedExpressionTextId||focusedHarmonyId||focusedDynamicId
       ?previousFocus?.querySelector('rect')?.getBoundingClientRect()
-      :focusedEventId || focusedSpanId ? previousFocus?.getBoundingClientRect() : undefined
+      :focusedEventId || focusedSpanId || focusedEventMarkKey ? previousFocus?.getBoundingClientRect() : undefined
     const focusBox = focusedInkBox ?? (markSelectionChanged && selectedMark &&
       previousFocus === container.closest('.score-canvas') ? previousFocus?.getBoundingClientRect() : undefined)
     // A redraw is not a user blur/commit. Old detached IME callbacks also must
     // never apply their draft to a new selection/document.
     if(previousInput)previousInput.dataset.editorReplacing='true'
     const slurVoiceSides = planSlurVoiceSides(score)
+    const staffTexts = score.staffTexts
+    const canReuseStaffTextInk = !printLayout && !!staffTexts?.length && document.fonts?.status === 'loaded'
+    if (!canReuseStaffTextInk || staffTextMeasurements.current?.texts !== staffTexts ||
+      staffTextMeasurements.current?.width !== effectiveRenderWidth ||
+      staffTextMeasurements.current?.fontRevision !== fontLayoutRevision) staffTextMeasurements.current = undefined
+    // Synchronous layout passes use the same annotation typography.
+    let staffTextInk: Map<string, TextInkMetrics> | undefined
+    const staffLabelInk = new Map<string, TextInkMetrics>()
     // Measure real span/text ink before publishing focus, cursor or an editor.
     // A bounded synchronous repaint changes full system layout, not drawn notes.
     const paint = (additionalSystemSpacing: ReadonlyMap<number, number>, pass: number,
@@ -455,6 +499,7 @@ function NotationCanvas({
       additionalSystemMusicMinimum = 0, measuredPrintLayout?: MeasuredPrintLayout, printPagePass = 0): (() => void) => {
     container.replaceChildren()
 
+    const staffTextHits: MeasureTextTarget[] = []
     const renderedStaffTargets = createRenderedStaffTargets(score)
     const renderedPart = score.parts[0]
     const renderedStaff = renderedPart?.staves[0]
@@ -465,7 +510,6 @@ function NotationCanvas({
     const systemRepeatMeasures=scoreRepeatSource(score)?.measures??measures
     const systemVoltas = resolveMeasureVoltas(systemRepeatMeasures)
     const repeatBarlines = createSharedRepeatBarlines(score)
-    const effectiveRenderWidth = printLayoutPlan?.renderWidth ?? renderWidth
     const printScale = printLayoutPlan?.scale ?? 1
     const lyricScale = Math.max(0.82, printScale)
     const annotationScore = resolveGlobalAnnotationMeasures(score)
@@ -486,17 +530,28 @@ function NotationCanvas({
     let inlineEditorAnchor: { x: number; staffY: number } | undefined
     const measureAnnotationInk = (className: string, text: string) => {
       if (!svg) return undefined
-      const probe = document.createElementNS('http://www.w3.org/2000/svg', 'text')
-      probe.setAttribute('class', className)
-      probe.setAttribute('x', '0')
-      probe.setAttribute('y', '0')
-      probe.setAttribute('aria-hidden', 'true')
-      if (className === 'notation-lyric') probe.setAttribute('font-size', String(13 * lyricScale))
-      probe.textContent = text
-      svg.append(probe)
-      try { const box = probe.getBBox(); return { y: box.y, height: box.height } }
-      catch { return undefined }
-      finally { probe.remove() }
+      if (className === 'notation-staff-text') {
+        if (!staffTextInk) {
+          const typography = canReuseStaffTextInk ? getComputedStyle(svg).font : ''
+          const existing = staffTextMeasurements.current
+          staffTextInk = existing && existing.typography === typography
+            ? existing.ink : measureAnnotationTexts(svg, className, (staffTexts ?? []).map(mark => mark.text))
+          if (canReuseStaffTextInk && staffTexts) {
+            staffTextMeasurements.current = {
+              texts: staffTexts, width: effectiveRenderWidth, fontRevision: fontLayoutRevision, typography, ink: staffTextInk
+            }
+          }
+        }
+        return staffTextInk.get(text)
+      }
+      if (className === 'notation-staff-label') {
+        const cached = staffLabelInk.get(text)
+        if (cached) return cached
+        const measured = measureAnnotationTexts(svg, className, [text]).get(text)
+        if (measured) staffLabelInk.set(text, measured)
+        return measured
+      }
+      return measureAnnotationTexts(svg, className, [text], className === 'notation-lyric' ? 13 * lyricScale : undefined).get(text)
     }
     annotationLanesByMeasureId = reserveInteriorHairpinLanes(annotationScore, annotationLanesByMeasureId, measureAnnotationInk, additionalHairpinMinimums)
     annotationLanesByMeasureId = applyExpressionInkOffsets(annotationLanesByMeasureId, additionalExpressionOffsets)
@@ -841,6 +896,7 @@ function NotationCanvas({
 
       const voices = measure.voices.map((voice) => {
         const events = sortVoiceEvents(voice.events)
+        const tremoloEndpoints = tremoloPairEndpoints(voice)
         const notes = events.map((event) =>
           createStaveNote(
             event,
@@ -865,7 +921,8 @@ function NotationCanvas({
             selectedEventAddress,
             !shareMeasure && (minimumMeasureWidths?.get(placement.measure.id)??0)<=placement.width ? lyricWidths : undefined,
             selectedEventAddresses,
-            staffRenderState.respelledTieStops.has(event.id)
+            staffRenderState.respelledTieStops.has(event.id),
+            tremoloEndpoints.has(event.id) ? pairedTremoloDuration(event.duration.value, 'written') : undefined
           )
         )
         const measureNotesByEventId = new Map(
@@ -874,6 +931,7 @@ function NotationCanvas({
             note
           ])
         )
+        alignTremoloPairStems(voice, measureNotesByEventId)
         notes.forEach((note) => {
           const eventId = note.getAttribute('data-event-id') as string
           staffRenderState.notesByEventId.set(eventId, note)
@@ -913,10 +971,11 @@ function NotationCanvas({
           return createNotationTuplet(groupNotes, {
             numNotes: group.actualNotes,
             notesOccupied: group.normalNotes,
+            yOffset: fullyCoveredTupletOffset(group, voice.tuplets ?? []),
             bracketed: groupEvents.some(
               (event) =>
                 event?.type === 'rest' ||
-                (event && !isNotationBeamable(event))
+                (event && (tremoloEndpoints.has(event.id) || !isNotationBeamable(event)))
             ),
             ratioed: group.actualNotes !== 3 || group.normalNotes !== 2
           })
@@ -933,6 +992,7 @@ function NotationCanvas({
           events,
           notes,
           scoreTuplets: voice.tuplets,
+          voice,
           tuplets,
           vexVoice,
           voiceId: voice.id
@@ -975,9 +1035,10 @@ function NotationCanvas({
         let firstEventX: number | undefined
         const timedAnchors = new Map<number, TimedAnnotationAnchor>()
 
-        voices.forEach(({ beams, events, notes, tuplets, vexVoice, voiceId }) => {
+        voices.forEach(({ beams, events, notes, tuplets, vexVoice, voiceId, voice }) => {
           notes.forEach(paintNotationEventTone)
           vexVoice.draw(context, stave)
+          if (svg) drawTremoloPairs(svg, measure.id, placement.y, voice, notes)
           beams.forEach((beam) => drawOwnedBeam(beam, context, measure.id))
           tuplets.forEach((tuplet) => {
             tuplet.setContext(context).draw()
@@ -1143,12 +1204,16 @@ function NotationCanvas({
                 event.articulations,
                 measure.id,
                 event.id,
-                note
+                note,
+                eventAddress,
+                selectedEventMarkKey,
+                printLayout ? undefined : onSelectEventMark
               )
             }
 
             if (svg && event?.fermata) {
-              drawFermata(svg, eventX, placement.y, note)
+              bindEventMark(drawFermata(svg, eventX, placement.y, note), event.id, eventAddress,
+                { kind: 'pause', pause: 'fermata' }, selectedEventMarkKey, printLayout ? undefined : onSelectEventMark)
             }
 
             if (svg && event?.type === 'note' && event.tremolo) {
@@ -1161,20 +1226,14 @@ function NotationCanvas({
             }
 
             if (svg && event?.type === 'note' && event.ornaments?.length) {
-              drawOrnaments(svg, eventX, placement.y, event.ornaments, note)
+              drawOrnaments(svg, eventX, placement.y, event.ornaments, note, event.id, eventAddress,
+                selectedEventMarkKey, printLayout ? undefined : onSelectEventMark)
             }
 
             if (svg && event?.breathMark) {
-              drawBreathMark(
-                svg,
-                eventX,
-                placement.y,
-                event.breathMark,
-                Boolean(event.fermata),
-                measure.id,
-                event.id,
-                note
-              )
+              const glyph = drawBreathMark(svg, eventX, placement.y, event.breathMark, Boolean(event.fermata), measure.id, event.id, note)
+              bindEventMark(glyph, event.id, eventAddress, { kind: 'pause', pause: event.breathMark },
+                selectedEventMarkKey, printLayout ? undefined : onSelectEventMark)
             }
 
             if (svg && event?.type === 'note' && event.lyrics?.length) {
@@ -1209,7 +1268,7 @@ function NotationCanvas({
           firstEventX,
           rhythmLayout,
           stave.getYForLine(0),
-          printLayout?undefined:{onSelectRehearsalMark,selectedRehearsalMarkId,onSelectSystemText,selectedSystemTextId,onSelectStaffText,selectedStaffTextId,onSelectExpressionText,selectedExpressionTextId,onSelectHarmony,selectedHarmonyId,onSelectDynamic,selectedDynamicId},
+          printLayout?undefined:{onSelectRehearsalMark,selectedRehearsalMarkId,onSelectSystemText,selectedSystemTextId,onSelectStaffText,selectedStaffTextId,onSelectExpressionText,selectedExpressionTextId,onSelectHarmony,selectedHarmonyId,onSelectDynamic,selectedDynamicId,staffTextHits},
           stave.getYForLine(1)-stave.getYForLine(0)
         )
         if(!printLayout&&renderedPart&&renderedStaff)drawNoteInputCursor(svg,inputPosition,renderedPart.id,renderedStaff.id,measure,stave,rhythmLayout)
@@ -1245,7 +1304,9 @@ function NotationCanvas({
           annotationMaps,
           annotationLanesByMeasureId,
           {
-            ...(printLayout?{}:{onSelectStaffText,selectedStaffTextId,onSelectExpressionText,selectedExpressionTextId,onSelectHarmony,selectedHarmonyId,onSelectDynamic,selectedDynamicId,inputPosition,onSelectMeasure,onOpenMeasureContextMenu,selectedMeasureId,onMeasureContextTarget:(target:MeasureContextTarget)=>measureContextTargets.push(target)}),
+            ...(printLayout?{}:{onSelectStaffText,selectedStaffTextId,onSelectExpressionText,selectedExpressionTextId,onSelectHarmony,selectedHarmonyId,onSelectDynamic,selectedDynamicId,staffTextHits,inputPosition,onSelectMeasure,onOpenMeasureContextMenu,selectedMeasureId,onMeasureContextTarget:(target:MeasureContextTarget)=>measureContextTargets.push(target)}),
+            selectedEventMarkKey,
+            onSelectEventMark: printLayout ? undefined : onSelectEventMark,
             lyricScale,
             lyricOffset: additionalLyricSpacing.get(target.globalStaffIndex) ?? 0,
             deferDraw: sharedMeasures ? draw => deferredPassiveDraws.push(draw) : undefined,
@@ -1948,6 +2009,11 @@ function NotationCanvas({
       svg.setAttribute('data-expression-offsets', JSON.stringify([...additionalExpressionOffsets]))
     }
 
+    // Only the final screen layout needs pointer targets. Intermediate reflow
+    // passes measure the music itself and replace their SVG before it can be used.
+    appendMeasureTextHits(staffTextHits)
+    for (const { text } of staffTextHits) showDeferredStaffText(text)
+
     const overlayGroup =
       svg && playbackPoint
         ? document.createElementNS('http://www.w3.org/2000/svg', 'g')
@@ -2007,7 +2073,9 @@ function NotationCanvas({
       // current note. An explicit selection change still follows that selection.
       const passiveNoteRedraw = !scoreChanged && !noteSelectionChanged && !spanSelectionChanged && !markSelectionChanged
       const retainedNoteFocus = resolveTabNoteFocusTarget(container, previousFocus, stableSpanSelection || passiveNoteRedraw)
-      const target = changedMark??changedSelection??retainedSpanFocus??retainedNoteFocus??(focusedDynamicId
+      const target = changedMark??changedSelection??retainedSpanFocus??retainedNoteFocus??(focusedEventMarkKey
+        ?[...container.querySelectorAll<SVGElement>('[data-event-mark-key]')].find(node=>node.dataset.eventMarkKey===focusedEventMarkKey)
+        :focusedDynamicId
         ?[...container.querySelectorAll<SVGElement>('.notation-dynamic-target')].find(node=>node.dataset.dynamicId===focusedDynamicId)
         :focusedHarmonyId
         ?[...container.querySelectorAll<SVGElement>('.notation-harmony-target')].find(node=>node.dataset.harmonyId===focusedHarmonyId)
@@ -2054,7 +2122,9 @@ function NotationCanvas({
     disposeSpanDrag = attachManualSpanPointerDrag(container, { reference: selectedSpan, engraving: selectedEngraving, begin: onBeginSpanDrag, printLayout })
     return cleanup
     }
-    return paint(new Map(), 0)
+    const dispose = paint(new Map(), 0)
+    previousLayoutSeconds.current = (performance.now() - layoutStartedAt) / 1000
+    return dispose
   }, [
     draftLayoutRevision,
     fontLayoutRevision,
@@ -2077,6 +2147,9 @@ function NotationCanvas({
     selectedExpressionTextId,
     inputPosition,
     shouldRestoreFocusViewport,
+    beforeNotationLayout,
+    selectedEventMark,
+    onSelectEventMark,
     selectedSpan,
     spanMovementDescriptionId,
     onSelectEvent,
@@ -2493,7 +2566,8 @@ function drawMeasureAnnotations(
       measure.id,
       onSelectStaffText?()=>onSelectStaffText({id:staffText.id,measureId:measure.id}):undefined,
       {id:staffText.id,selected:staffText.id===selectedStaffTextId},
-      {x:resolveTimedAnnotationX(0,rhythmLayout),y:staffTopY-staffSpace+(lanes.staffTextYOffsets?.[index]??lanes.staffTextYOffset??STAFF_TEXT_Y_OFFSET)-(lanes.staffTextYOffset??STAFF_TEXT_Y_OFFSET),space:staffSpace,top:staffTopY}
+      {x:resolveTimedAnnotationX(0,rhythmLayout),y:staffTopY-staffSpace+(lanes.staffTextYOffsets?.[index]??lanes.staffTextYOffset??STAFF_TEXT_Y_OFFSET)-(lanes.staffTextYOffset??STAFF_TEXT_Y_OFFSET),space:staffSpace,top:staffTopY},
+      interaction.staffTextHits
     )
   }
 
@@ -2564,7 +2638,10 @@ export function createMeasureSelectionTarget(svg:SVGSVGElement,{
   target.setAttribute('data-measure-id',measureId)
   target.setAttribute('data-system-index',String(placement.systemIndex))
   target.setAttribute('x',String(placement.x));target.setAttribute('width',String(placement.width));target.setAttribute('rx','4')
-  target.addEventListener('click',()=>onSelectMeasure(measureId))
+  target.addEventListener('click', event => {
+    if (event.shiftKey) onSelectMeasure(measureId, true)
+    else onSelectMeasure(measureId)
+  })
   target.addEventListener('contextmenu',event=>{event.preventDefault();event.stopPropagation();onOpenMeasureContextMenu(measureId,{x:event.clientX,y:event.clientY})})
   // These pointer-only backgrounds must stay behind every staff's notes,
   // including primary notes drawn before a later passive staff is created.
@@ -2703,6 +2780,7 @@ function drawPassiveStaffMeasure(
   const annotationAnchors = new Map<number, TimedAnnotationAnchor>()
   const voices = measure.voices.map((voice) => {
     const events = sortVoiceEvents(voice.events)
+    const tremoloEndpoints = tremoloPairEndpoints(voice)
     const notes = events.map((event) =>
       createStaveNote(
         event,
@@ -2725,7 +2803,8 @@ function drawPassiveStaffMeasure(
         interaction.selectedEventAddress,
         sharedGroup ? undefined : interaction.lyricWidths,
         interaction.selectedEventAddresses,
-        renderState.respelledTieStops.has(event.id)
+        renderState.respelledTieStops.has(event.id),
+        tremoloEndpoints.has(event.id) ? pairedTremoloDuration(event.duration.value, 'written') : undefined
       )
     )
     const measureNotesByEventId = new Map(
@@ -2734,6 +2813,7 @@ function drawPassiveStaffMeasure(
         note
       ])
     )
+    alignTremoloPairStems(voice, measureNotesByEventId)
     const beams = createBeamGroups(measure, voice).map((group) =>
       createStableBeam(
         group.eventIds.map((eventId) => {
@@ -2765,10 +2845,11 @@ function drawPassiveStaffMeasure(
       return createNotationTuplet(groupNotes, {
         numNotes: group.actualNotes,
         notesOccupied: group.normalNotes,
+        yOffset: fullyCoveredTupletOffset(group, voice.tuplets ?? []),
         bracketed: groupEvents.some(
           (event) =>
             event?.type === 'rest' ||
-            (event && !isNotationBeamable(event))
+            (event && (tremoloEndpoints.has(event.id) || !isNotationBeamable(event)))
         ),
         ratioed: group.actualNotes !== 3 || group.normalNotes !== 2
       })
@@ -2785,6 +2866,7 @@ function drawPassiveStaffMeasure(
       events,
       notes,
       scoreTuplets: voice.tuplets,
+      voice,
       tuplets,
       vexVoice,
       voiceId: voice.id
@@ -2823,9 +2905,10 @@ function drawPassiveStaffMeasure(
     let firstEventX: number | undefined
     const timedAnchors = new Map<number, TimedAnnotationAnchor>()
 
-    voices.forEach(({ beams, events, notes, tuplets, vexVoice, voiceId }) => {
+    voices.forEach(({ beams, events, notes, tuplets, vexVoice, voiceId, voice }) => {
       notes.forEach(paintNotationEventTone)
       vexVoice.draw(context, stave)
+      if (svg) drawTremoloPairs(svg, measure.id, y, voice, notes)
       beams.forEach((beam) => drawOwnedBeam(beam, context, measure.id))
       tuplets.forEach((tuplet) => {
             tuplet.setContext(context).draw()
@@ -2921,15 +3004,24 @@ function drawPassiveStaffMeasure(
         firstEventX = Math.min(firstEventX ?? eventX, eventX)
         if (event && !(event.type === 'rest' && event.fullMeasure)) recordTimedAnnotationAnchor(timedAnchors, event.position.tick, note.getNoteHeadBeginX(), note.getNoteHeadEndX())
         if (svg && event.type === 'note' && event.articulations?.length) {
-          drawArticulations(svg, eventX, y, event.articulations, measure.id, event.id, note)
+          drawArticulations(svg, eventX, y, event.articulations, measure.id, event.id, note,
+            eventAddress, interaction.selectedEventMarkKey, interaction.onSelectEventMark)
         }
-        if (svg && event.fermata) drawFermata(svg, eventX, y, note)
+        if (svg && event.fermata) {
+          bindEventMark(drawFermata(svg, eventX, y, note), event.id, eventAddress,
+            { kind: 'pause', pause: 'fermata' }, interaction.selectedEventMarkKey, interaction.onSelectEventMark)
+        }
         if (svg && event.type === 'note' && event.tremolo) {
           drawTremoloMark(svg, y, note, event.tremolo.marks)
         }
-        if (svg && event.type === 'note' && event.ornaments?.length) drawOrnaments(svg, eventX, y, event.ornaments, note)
+        if (svg && event.type === 'note' && event.ornaments?.length) {
+          drawOrnaments(svg, eventX, y, event.ornaments, note, event.id, eventAddress,
+            interaction.selectedEventMarkKey, interaction.onSelectEventMark)
+        }
         if (svg && event.breathMark) {
-          drawBreathMark(svg, eventX, y, event.breathMark, Boolean(event.fermata), measure.id, event.id, note)
+          const glyph = drawBreathMark(svg, eventX, y, event.breathMark, Boolean(event.fermata), measure.id, event.id, note)
+          bindEventMark(glyph, event.id, eventAddress, { kind: 'pause', pause: event.breathMark },
+            interaction.selectedEventMarkKey, interaction.onSelectEventMark)
         }
         if (svg && event.type === 'note' && event.lyrics?.length) {
           drawLyrics(svg, event.id, eventX, y, event.lyrics, interaction.lyricScale, interaction.onSelectLyric, interaction.lyricOffset ?? 0, measure.id)
@@ -3305,7 +3397,8 @@ function drawStaffText(
   measureId?: string,
   onSelect?:()=>void,
   reference?:{id:string;selected:boolean},
-  anchor?:{x:number;y:number;space:number;top:number}
+  anchor?:{x:number;y:number;space:number;top:number},
+  hits?: MeasureTextTarget[]
 ): void {
   const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
 
@@ -3320,7 +3413,7 @@ function drawStaffText(
   if(anchor){
     text.dataset.staffAnchorX=String(anchor.x);text.dataset.staffAnchorY=String(anchor.y);text.dataset.staffAnchorSpace=String(anchor.space);text.dataset.staffAnchorTop=String(anchor.top)
   }
-  drawInteractiveMeasureText(svg,text,'staff-text','보표 글자',onSelect,reference)
+  drawInteractiveMeasureText(svg,text,'staff-text','보표 글자',onSelect,reference,undefined,hits)
 }
 
 function drawStaffLabel(
@@ -3365,10 +3458,35 @@ function drawSystemText(
   drawInteractiveMeasureText(svg,text,'system-text','시스템 텍스트',onSelect,reference)
 }
 
+type MeasureTextKind = 'system-text' | 'staff-text' | 'expression-text' | 'harmony' | 'dynamic'
+interface MeasureTextTarget { text: SVGTextElement; target: SVGGElement; kind: MeasureTextKind }
+
+function appendMeasureTextHits(targets: readonly MeasureTextTarget[]): void {
+  if (!targets.length) return
+  const context = document.createElement('canvas').getContext('2d')
+  if (!context) return
+  // Read all ink before adding any hit regions, which dirties SVG layout.
+  const measured = targets.map(({ text, target, kind }) => ({ target, kind, ink: readSvgTextInk(text, context) }))
+  for (const { target, kind, ink } of measured) {
+    if (!ink) continue
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    hit.classList.add(`notation-${kind}-hit`)
+    hit.setAttribute('aria-hidden', 'true')
+    hit.setAttribute('x', String(ink.x))
+    hit.setAttribute('y', String(ink.y))
+    hit.setAttribute('width', String(ink.width))
+    hit.setAttribute('height', String(ink.height))
+    hit.setAttribute('fill', 'transparent')
+    hit.setAttribute('stroke', 'none')
+    hit.setAttribute('stroke-width', '0')
+    target.append(hit)
+  }
+}
+
 // Screen-only interaction follows measured ink. Print keeps the original text.
 function drawInteractiveMeasureText(
-  svg:SVGSVGElement,text:SVGTextElement,kind:'system-text'|'staff-text'|'expression-text'|'harmony'|'dynamic',label:string,
-  onSelect?:()=>void,reference?:{id:string;selected:boolean},onEdit?:()=>void
+  svg:SVGSVGElement,text:SVGTextElement,kind:MeasureTextKind,label:string,
+  onSelect?:()=>void,reference?:{id:string;selected:boolean},onEdit?:()=>void,hits?:MeasureTextTarget[]
 ):void {
   if(!onSelect){svg.append(text);return}
   const target=document.createElementNS('http://www.w3.org/2000/svg','g')
@@ -3378,17 +3496,11 @@ function drawInteractiveMeasureText(
   target.setAttribute('aria-label',`${label} ${text.textContent} 속성 열기`)
   target.setAttribute('aria-pressed',String(Boolean(reference?.selected)))
   if(reference)target.setAttribute(`data-${kind}-id`,reference.id)
+  if (kind === 'staff-text' && hits) deferLongStaffText(text)
   target.append(text);svg.append(target)
-  const context=document.createElement('canvas').getContext('2d')
-  const ink=context?readSvgTextInk(text,context):undefined
-  if(ink){
-    const hit=document.createElementNS('http://www.w3.org/2000/svg','rect')
-    hit.classList.add(`notation-${kind}-hit`);hit.setAttribute('aria-hidden','true')
-    hit.setAttribute('x',String(ink.x));hit.setAttribute('y',String(ink.y))
-    hit.setAttribute('width',String(ink.width));hit.setAttribute('height',String(ink.height))
-    hit.setAttribute('fill','transparent');hit.setAttribute('stroke','none');hit.setAttribute('stroke-width','0')
-    target.append(hit)
-  }
+  const hitTarget = { text, target, kind }
+  if (hits) hits.push(hitTarget)
+  else appendMeasureTextHits([hitTarget])
   target.addEventListener('click',event=>{event.preventDefault();event.stopPropagation();if(onEdit)target.focus({preventScroll:true});onSelect()})
   if(onEdit)target.addEventListener('dblclick',event=>{event.preventDefault();event.stopPropagation();onEdit()})
   target.addEventListener('keydown',event=>{
@@ -3904,52 +4016,79 @@ function resolveSlurContinuationY(
   return side === 'above' ? bounds.y - 12 : bounds.y + 56
 }
 
+function bindEventMark(
+  node: SVGGraphicsElement,
+  id: string,
+  address: VoiceAddress | undefined,
+  mark: EventMark,
+  selectedKey: string | undefined,
+  onSelect: NotationPreviewProps['onSelectEventMark']
+): (() => void) | undefined {
+  if (!address || !onSelect) return undefined
+
+  const reference = { ...mark, id, address }
+  const key = eventMarkSelectionKey(reference)
+  const selected = key === selectedKey
+  node.dataset.eventMarkKey = key
+  node.classList.toggle('is-selected', selected)
+  node.setAttribute('role', 'button')
+  node.setAttribute('tabindex', '0')
+  node.setAttribute('aria-label', `${eventMarkLabel(mark)} 선택`)
+  node.setAttribute('aria-pressed', String(selected))
+  const activate = () => {
+    node.focus({ preventScroll: true })
+    onSelect(reference)
+  }
+  node.addEventListener('click', event => {
+    event.stopPropagation()
+    activate()
+  })
+  node.addEventListener('keydown', event => {
+    if ((event.key !== 'Enter' && event.key !== ' ') ||
+      event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    onSelect(reference)
+  })
+  return activate
+}
+
 function drawArticulations(
   svg: SVGSVGElement,
   x: number,
   staffY: number,
-  articulations: string[],
+  articulations: Articulation[],
   measureId: string,
   eventId: string,
-  note: StaveNote
+  note: StaveNote,
+  address: VoiceAddress | undefined,
+  selectedKey: string | undefined,
+  onSelect: NotationPreviewProps['onSelectEventMark']
 ): void {
-  const glyphs: {kind:string;node:SVGGraphicsElement}[] = []
+  const glyphs: {kind:Articulation;node:SVGGraphicsElement}[] = []
   articulations.forEach((articulation, index) => {
+    const term = articulationTermOptions.find(option => option.value === articulation)
+    if (!term) return
     const y = staffY - 12 - index * 12
+    const node: SVGGraphicsElement = document.createElementNS('http://www.w3.org/2000/svg', articulation === 'staccato' ? 'circle' : 'text')
 
     if (articulation === 'staccato') {
-      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle')
-
-      dot.classList.add('notation-articulation')
-      dot.dataset.articulationMeasureId = measureId
-      dot.dataset.articulationEventId = eventId
-      dot.setAttribute('cx', String(x + 4))
-      dot.setAttribute('cy', String(y))
-      dot.setAttribute('r', '2.6')
-      svg.append(dot)
-      glyphs.push({kind:articulation,node:dot})
+      node.setAttribute('cx', String(x + 4))
+      node.setAttribute('cy', String(y))
+      node.setAttribute('r', '2.6')
     } else {
-      const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
-      const symbolByArticulation: Record<string, string> = {
-        accent: '>',
-        tenuto: '−',
-        marcato: '^'
-      }
-      const symbol = symbolByArticulation[articulation]
-
-      if (!symbol) {
-        return
-      }
-
-      text.classList.add('notation-articulation')
-      text.dataset.articulationMeasureId = measureId
-      text.dataset.articulationEventId = eventId
-      text.setAttribute('x', String(x))
-      text.setAttribute('y', String(y + 4))
-      text.textContent = symbol
-      svg.append(text)
-      glyphs.push({kind:articulation,node:text})
+      node.setAttribute('x', String(x))
+      node.setAttribute('y', String(y + 4))
+      node.textContent = term.symbol
     }
+    node.classList.add('notation-articulation')
+    node.dataset.articulationMeasureId = measureId
+    node.dataset.articulationEventId = eventId
+
+    bindEventMark(node, eventId, address, { kind: 'articulation', articulation, index }, selectedKey, onSelect)
+
+    svg.append(node)
+    glyphs.push({kind:articulation,node})
   })
   // Compute close marks before staff-anchored marks without reordering DOM/model data.
   const ordered = [...glyphs.filter(g=>g.kind==='staccato'||g.kind==='tenuto'),...glyphs.filter(g=>g.kind==='accent'||g.kind==='marcato')]
@@ -3999,7 +4138,7 @@ function drawArticulations(
   }
 }
 
-function drawFermata(svg: SVGSVGElement, x: number, staffY: number, note: StaveNote): void {
+function drawFermata(svg: SVGSVGElement, x: number, staffY: number, note: StaveNote): SVGTextElement {
   const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
 
   text.classList.add('notation-fermata')
@@ -4010,14 +4149,15 @@ function drawFermata(svg: SVGSVGElement, x: number, staffY: number, note: StaveN
   text.setAttribute('y', String(staffY - 22))
   text.textContent = '𝄐'
   svg.append(text)
-  if (!document.fonts || typeof svg.getCTM !== 'function') return
+  if (!document.fonts || typeof svg.getCTM !== 'function') return text
   const context = document.createElement('canvas').getContext('2d')
-  if (!context) return
+  if (!context) return text
   const ink = readSvgTextInk(text, context)
-  if (!ink) return
+  if (!ink) return text
   const ownedInk = readAboveNoteObstacleInk(svg, note, context)
   const offset = resolveFermataInkOffset(ink, ownedInk, note.getStave()?.getYForLine(0))
   if (offset) text.setAttribute('y', String(staffY - 22 + offset))
+  return text
 }
 
 function readAboveNoteObstacleInk(svg: SVGSVGElement, note: StaveNote, context: CanvasRenderingContext2D) {
@@ -4060,7 +4200,7 @@ export function drawBreathMark(
   measureId: string,
   eventId: string,
   note?: StaveNote
-): void {
+): SVGTextElement {
   const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
 
   text.classList.add('notation-breath-mark')
@@ -4070,11 +4210,11 @@ export function drawBreathMark(
   text.setAttribute('y', String(staffY - (hasFermata ? 2 : 16)))
   text.textContent = breathMark === 'caesura' ? '//' : ','
   svg.append(text)
-  if (!note || !document.fonts || typeof svg.getCTM !== 'function') return
+  if (!note || !document.fonts || typeof svg.getCTM !== 'function') return text
   const context = document.createElement('canvas').getContext('2d')
-  if (!context) return
+  if (!context) return text
   const ink = readSvgTextInk(text, context)
-  if (!ink) return
+  if (!ink) return text
   const obstacles = readAboveNoteObstacleInk(svg, note, context)
   // Ornament layout can lift a fermata. Use its final ink on this same event
   // and measure, never a similarly named event on another staff.
@@ -4086,6 +4226,52 @@ export function drawBreathMark(
   }
   const offset = resolveFermataInkOffset(ink, obstacles, note.getStave()?.getYForLine(0))
   if (offset) text.setAttribute('y', String(Number(text.getAttribute('y')) + offset))
+  return text
+}
+
+function alignTremoloPairStems(voice: ScoreVoice, notes: ReadonlyMap<string, StaveNote>) {
+  for (const pair of resolveTremoloPairs(voice)) {
+    const first = notes.get(pair.startEventId)
+    const second = notes.get(pair.endEventId)
+    if (first?.hasStem() && second?.hasStem() && first.getStemDirection() !== second.getStemDirection()) {
+      second.setStemDirection(first.getStemDirection())
+    }
+  }
+}
+
+function drawTremoloPairs(svg: SVGSVGElement, measureId: string, staffY: number, voice: ScoreVoice, notes: StaveNote[]) {
+  const pairs = resolveTremoloPairs(voice)
+  if (!pairs.length) return
+  const byId = new Map(notes.map(note => [note.getAttribute('data-event-id'), note]))
+  for (const pair of pairs) {
+    const first = byId.get(pair.startEventId)
+    const second = byId.get(pair.endEventId)
+    if (!first || !second) continue
+    const left = resolveStemGeometry(first, staffY)
+    const right = resolveStemGeometry(second, staffY)
+    const x1 = first.hasStem() ? left.x + 2 : first.getNoteHeadEndX() + 3
+    const x2 = second.hasStem() ? right.x - 2 : second.getNoteHeadBeginX() - 3
+    if (x2 <= x1) continue
+    const group = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    group.classList.add('notation-tremolo-mark', 'notation-alternating-tremolo')
+    group.dataset.printMeasureId = measureId
+    group.dataset.tremoloStartEventId = pair.startEventId
+    group.dataset.tremoloEndEventId = pair.endEventId
+    const y1 = first.hasStem() ? (left.topY + left.baseY) / 2 : Math.min(...first.getYs()) - 12
+    const y2 = second.hasStem() ? (right.topY + right.baseY) / 2 : Math.min(...second.getYs()) - 12
+
+    for (let index = 0; index < pair.marks; index++) {
+      const offset = (index - (pair.marks - 1) / 2) * 5
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
+      line.setAttribute('x1', String(x1))
+      line.setAttribute('x2', String(x2))
+      line.setAttribute('y1', String(y1 + offset))
+      line.setAttribute('y2', String(y2 + offset))
+      line.setAttribute('stroke-width', '3')
+      group.append(line)
+    }
+    svg.append(group)
+  }
 }
 
 export function drawTremoloMark(
@@ -4147,7 +4333,11 @@ function drawOrnaments(
   x: number,
   staffY: number,
   ornaments: NonNullable<Extract<VoiceEvent, { type: 'note' }>['ornaments']>,
-  note: StaveNote
+  note: StaveNote,
+  id: string,
+  address: VoiceAddress | undefined,
+  selectedKey: string | undefined,
+  onSelect: NotationPreviewProps['onSelectEventMark']
 ): void {
   const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
 
@@ -4157,7 +4347,20 @@ function drawOrnaments(
   text.dataset.ornamentEventId = eventElement?.dataset.eventId ?? ''
   text.setAttribute('x', String(x + 4))
   text.setAttribute('y', String(staffY - 34))
-  text.textContent = ornaments.map(ornament => ornamentGlyphs[ornament]).join(' ')
+  const glyphTargets: { glyph: SVGTSpanElement; activate: () => void }[] = []
+  if (address && onSelect) {
+    // One SVG text run keeps engraving and collision measurement unchanged.
+    ornaments.forEach((ornament, index) => {
+      if (index > 0) text.append(document.createTextNode(' '))
+      const glyph = document.createElementNS('http://www.w3.org/2000/svg', 'tspan')
+      glyph.textContent = ornamentGlyphs[ornament]
+      const activate = bindEventMark(glyph, id, address, { kind: 'ornament', ornament, index }, selectedKey, onSelect)
+      if (activate) glyphTargets.push({ glyph, activate })
+      text.append(glyph)
+    })
+  } else {
+    text.textContent = ornaments.map(ornament => ornamentGlyphs[ornament]).join(' ')
+  }
   svg.append(text)
   if (!document.fonts || typeof svg.getCTM !== 'function') return
   const context = document.createElement('canvas').getContext('2d')
@@ -4179,6 +4382,31 @@ function drawOrnaments(
     if (!bounds) continue
     const offset = Math.min(0, ink.y - 6 - (bounds.y + bounds.height))
     if (offset) fermata.setAttribute('y', String(Number(fermata.getAttribute('y')) + offset))
+  }
+
+  // Bravura's text box can extend across the staff. Route the pointer and
+  // focus ring through the visible glyph, while Tab stays on the text span.
+  const padding = 2
+  for (const { glyph, activate } of glyphTargets) {
+    const bounds = readSvgTextInk(glyph, context)
+    if (!bounds) continue
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    hit.classList.add('notation-ornament-hit')
+    hit.setAttribute('data-ornament-hit-key', glyph.getAttribute('data-event-mark-key')!)
+    hit.setAttribute('x', String(bounds.x - padding))
+    hit.setAttribute('y', String(bounds.y - padding))
+    hit.setAttribute('width', String(bounds.width + 2 * padding))
+    hit.setAttribute('height', String(bounds.height + 2 * padding))
+    hit.setAttribute('rx', '2')
+    hit.setAttribute('aria-hidden', 'true')
+    hit.addEventListener('click', event => {
+      event.stopPropagation()
+      activate()
+    })
+    glyph.classList.add('has-ornament-hit')
+    glyph.addEventListener('focus', () => hit.classList.toggle('is-keyboard-focus', glyph.matches(':focus-visible')))
+    glyph.addEventListener('blur', () => hit.classList.remove('is-keyboard-focus'))
+    svg.append(hit)
   }
 }
 
@@ -4396,7 +4624,8 @@ export function createStaveNote(
   selectedEventAddress?: VoiceAddress,
   lyricWidths?: ReadonlyMap<string, number>,
   selectedEventAddresses?: ReadonlyMap<string, VoiceAddress>,
-  respelledTieStop = false
+  respelledTieStop = false,
+  tremoloWrittenDuration?: DurationValue
 ): StaveNote {
   const clef = toVexFlowClef(measure.clef)
   const isRest = event.type === 'rest'
@@ -4415,12 +4644,13 @@ export function createStaveNote(
   const note = new StaveNote({
     clef,
     keys,
-    duration: toVexFlowDuration(event.duration, isRest),
+    duration: toVexFlowDuration(tremoloWrittenDuration ? { ...event.duration, value: tremoloWrittenDuration } : event.duration, isRest),
     alignCenter: event.type === 'rest' && Boolean(event.fullMeasure),
     autoStem: !voicePresentation.stemDirection,
     stemDirection: voicePresentation.stemDirection
   })
 
+  if (tremoloWrittenDuration) note.applyTickMultiplier(1, 2)
   note.setAttribute('data-event-id', event.id)
   note.setAttribute('data-voice-lane', voicePresentation.lane)
   if (voicePresentation.stemDirection) {

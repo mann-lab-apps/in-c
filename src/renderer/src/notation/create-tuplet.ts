@@ -1,4 +1,5 @@
 import { Tuplet, type StaveNote } from 'vexflow'
+import type { TupletGroup } from '../../../score-core'
 
 export function createNotationTuplet(notes: StaveNote[], options: ConstructorParameters<typeof Tuplet>[1]): Tuplet {
   // The renderer already resolves clef and voice rest positions. VexFlow's
@@ -13,4 +14,13 @@ export function createNotationTuplet(notes: StaveNote[], options: ConstructorPar
     if (note.getKeyProps()[index]!.line !== line) note.setKeyLine(index, line)
   })
   return tuplet
+}
+
+export function fullyCoveredTupletOffset(group: TupletGroup, groups: readonly TupletGroup[]): number {
+  const childEvents = new Set(groups.filter(child => child.parentId === group.id).flatMap(child => child.eventIds))
+  // VexFlow detects nesting by the difference between the lowest and highest
+  // stack depths in the outer group. A group fully covered by children has a
+  // constant stack depth, so its outer bracket needs the offset explicitly.
+  return childEvents.size && group.eventIds.every(id => childEvents.has(id))
+    ? -Tuplet.NESTING_OFFSET : 0
 }

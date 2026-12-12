@@ -12,4 +12,6 @@
 .studio-file-tools__filter { flex: 1 1 9rem; min-width: 0; }
 .studio-file-tools__button-content { display: inline-flex; align-items: center; gap: var(--dd-control-choice-gap); max-width: 100%; vertical-align: middle; }
 .studio-file-tools__button-icon { display: inline-flex; flex: none; }
+.studio-file-tools__reason { flex-basis: 100%; }
+.studio-file-tools .dd-button[aria-disabled="true"] { background: var(--dd-disabled); color: var(--dd-on-disabled); border-color: var(--dd-border); cursor: default; }
 @media print { .studio-file-tools { display: none; } }

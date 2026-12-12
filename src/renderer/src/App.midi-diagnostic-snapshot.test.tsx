@@ -91,3 +91,44 @@ it('keeps the accepted warning disclosure through unrelated document edits and e
   expect(prior.getByText('accepted.mid')).toBeVisible();expect(prior.getByRole('button',{name:'기술 정보'})).toHaveAttribute('aria-expanded','true')
   await preserve()
 })
+
+it.each(['failure', 'warning'] as const)('returns from a MIDI %s report with F6 and preserves diagnostic reading', async kind => {
+  const { save, preserve } = await setup()
+  const midi = vi.mocked(window.inC.midi.save)
+  if (kind === 'failure') midi.mockRejectedValueOnce(new Error('Output target is a directory'))
+  else midi.mockResolvedValueOnce({fileName: 'warning.mid'})
+  await save()
+
+  const name = kind === 'failure' ? 'MIDI 오류 상세' : 'MIDI 경고 상세'
+  const report = within(screen.getByRole('region', { name }))
+  const disclosure = report.getByRole('button', { name: '기술 정보' })
+  const selected = document.createElement('button')
+  selected.className = 'notation-event is-selected'
+  selected.scrollIntoView = vi.fn()
+  screen.getByTestId('notation-preview').append(selected)
+
+  fireEvent.click(disclosure)
+  disclosure.focus()
+  for (const key of ['ArrowUp', 'ArrowDown', 'PageDown', 'Home', 'End', 'Enter', ' ']) {
+    fireEvent.keyDown(disclosure, { key })
+    expect(disclosure).toHaveFocus()
+  }
+  for (const guard of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+    fireEvent.keyDown(disclosure, { key: 'F6', code: 'F6', ...guard })
+    expect(disclosure).toHaveFocus()
+  }
+  fireEvent.keyDown(disclosure, { key: 'F6', code: 'F6' })
+  expect(selected).toHaveFocus()
+  expect(disclosure).toHaveAttribute('aria-expanded', 'true')
+  if (kind === 'warning') {
+    const list = report.getByRole('group', { name: 'MIDI 경고 상세 목록 읽기' })
+    list.focus()
+    fireEvent.keyDown(list, { key: 'PageDown' })
+    expect(list).toHaveFocus()
+    fireEvent.keyDown(list, { key: 'F6', code: 'F6' })
+    expect(selected).toHaveFocus()
+  }
+  expect(playbackMockState.play).not.toHaveBeenCalled()
+  expect(midi).toHaveBeenCalledTimes(1)
+  await preserve()
+})

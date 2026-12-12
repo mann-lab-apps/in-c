@@ -62,7 +62,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
   })
 
-  it('studio.repeat-tools discards a composed draft when a pending native open replaces the document at the same measure ID', async () => {
+  it('studio.repeat-tools protects a pending draft before retrying native open with the same measure ID', async () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     let resolveOpen!: (value: Awaited<ReturnType<typeof window.inC.project.open>>) => void
     vi.mocked(window.inC.project.open).mockImplementationOnce(()=>new Promise(resolve=>{resolveOpen=resolve}))
@@ -74,7 +74,20 @@ describe('App component shell', () => {
     act(()=>field.focus());fireEvent.compositionStart(field);fireEvent.change(field,{target:{value:'7'}});act(()=>field.blur());fireEvent.compositionEnd(field)
     const replacement={...source,title:'repeat-replacement'}
     const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
-    await act(async()=>resolveOpen({filePath:'/scores/repeat-replacement.chromatics',fileName:'repeat-replacement.chromatics',contents:encodeNativeProject(createNativeProject(replacement))}))
+    const replacementFile = {
+      filePath: '/scores/repeat-replacement.chromatics',
+      fileName: 'repeat-replacement.chromatics',
+      contents: encodeNativeProject(createNativeProject(replacement))
+    }
+    await act(async () => resolveOpen(replacementFile))
+    await screen.findByText('미확정 입력을 확정하거나 취소한 뒤 악보를 열어 주세요.')
+    expect(field).toHaveValue(7)
+    expect(playbackMockState.lastScore).toEqual(source)
+
+    fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
+    vi.mocked(window.inC.project.open).mockResolvedValueOnce(replacementFile)
+    openStudioWorkspace('파일')
+    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
     await screen.findByText('repeat-replacement')
     fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('repeat')
     expect(screen.getByRole('spinbutton',{name:'반복 횟수'})).toHaveValue(2)
@@ -160,7 +173,9 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button',{name:/새 악보 만들기/}))
     const wizard=screen.getByRole('dialog',{name:'새 악보 만들기'})
     chooseNewScoreTemplate('duet')
-    fireEvent.click(within(wizard).getByRole('button',{name:'만들기'}));openStudioWorkspace('악보')
+    fireEvent.click(within(wizard).getByRole('button',{name:'만들기'}))
+    await screen.findByTestId('notation-preview')
+    openStudioWorkspace('악보')
     const source=structuredClone(playbackMockState.lastScore)
     const mode=screen.getByRole('combobox',{name:'악보 보기'})
     expect(mode).toHaveClass('dd-select');expect(mode.closest('.studio-chrome')).toBeNull()
@@ -213,6 +228,7 @@ describe('App component shell', () => {
     const wizard=screen.getByRole('dialog',{name:'새 악보 만들기'})
     chooseNewScoreTemplate('duet')
     fireEvent.click(within(wizard).getByRole('button',{name:'만들기'}))
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('악보')
     const source=structuredClone(playbackMockState.lastScore)
     const name=()=>screen.getByRole('textbox',{name:'현재 파트 이름'})
@@ -377,7 +393,7 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('option',{name:label}));expect(field).toHaveTextContent(label)
     expect(playbackMockState.lastScore).toEqual(source)
     fireEvent.submit(q.getByRole('form',{name:'새 악보 만들기'}))
-    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     for(const part of playbackMockState.lastScore!.parts)for(const staff of part.staves)for(const measure of staff.measures)expect(measure.keySignature).toEqual({fifths,mode})
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
@@ -2130,6 +2146,7 @@ describe('App component shell', () => {
         { name: '만들기' }
       )
     )
+    await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일')
     fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
 
@@ -2213,6 +2230,7 @@ describe('App component shell', () => {
     chooseNewScoreTemplate('string-quartet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
+    await screen.findByTestId('notation-preview')
     const entries = [
       { target: 'violin-1:staff-1', code: 'KeyE', key: 'e', step: 'E' },
       { target: 'violin-2:staff-1', code: 'KeyD', key: 'd', step: 'D' },
@@ -2428,6 +2446,7 @@ describe('App component shell', () => {
         contents: expect.stringContaining('<score-partwise')
       })
     )
+    expect(await screen.findByText('release-test.musicxml에 저장했습니다.')).toBeInTheDocument()
   })
 
   it('import-export.remembers-the-saved-path-even-if-autosave-cleanup-fails', async () => {
@@ -2561,6 +2580,7 @@ describe('App component shell', () => {
     chooseNewScoreTemplate('piano-grand-staff')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
+    await screen.findByTestId('notation-preview')
     expectStaffTarget('part-1:staff-1')
 
     chooseStaffTarget('part-1:staff-2')
@@ -2595,6 +2615,7 @@ describe('App component shell', () => {
     chooseNewScoreTemplate('duet')
     fireEvent.click(within(dialog).getByRole('button', { name: '만들기' }))
 
+    await screen.findByTestId('notation-preview')
     expectStaffTarget('part-1:staff-1')
 
     chooseStaffTarget('part-2:staff-1')

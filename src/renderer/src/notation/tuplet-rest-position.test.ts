@@ -5,7 +5,7 @@ import { createNativeProject, encodeNativeProject } from '../../../project/schem
 import { serializeMusicXml } from '../../../musicxml'
 import { serializeMidi } from '../midi/serialize-midi'
 import { createStaveNote } from './NotationPreview'
-import { createNotationTuplet } from './create-tuplet'
+import { createNotationTuplet, fullyCoveredTupletOffset } from './create-tuplet'
 
 const clefs: { name: string; clef: Clef; low: number; high: number }[] = [
   { name: 'treble', clef: { sign: 'G', line: 2 }, low: 3, high: 6 },
@@ -52,4 +52,18 @@ describe('tuplet rest positions', () => {
     createNotationTuplet(notes, { numNotes: 3, notesOccupied: 2, bracketed: true })
     expect(notes.map(n => ({ line: n.getKeyProps()[0]!.line, shift: n.getYShift() }))).toEqual(before)
   })
+})
+
+it('separates a fully covered outer bracket when VexFlow sees equal stack depths', () => {
+  const { notes } = fixture({ sign: 'G', line: 2 }, 4, 0)
+  const outer = { id: 'outer', actualNotes: 3, normalNotes: 2, eventIds: ['a', 'b', 'c'] }
+  const inner = { ...outer, id: 'inner', parentId: outer.id }
+  const options = { numNotes: 3, notesOccupied: 2, bracketed: true }
+  const groups = [outer, inner]
+  const parent = createNotationTuplet(notes, { ...options, yOffset: fullyCoveredTupletOffset(outer, groups) })
+  createNotationTuplet(notes, options)
+  expect(parent.getNestedTupletCount()).toBe(0)
+  expect(fullyCoveredTupletOffset(outer, groups)).toBeLessThan(0)
+  expect(fullyCoveredTupletOffset(inner, groups)).toBe(0)
+  expect(fullyCoveredTupletOffset(outer, [outer, { ...inner, eventIds: ['a', 'b'] }])).toBe(0)
 })

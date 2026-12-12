@@ -1,4 +1,4 @@
-import { createNote, type Score } from '../score-core'
+import { TICKS_PER_QUARTER, createNote, type Score } from '../score-core'
 import { createNewScore } from '../renderer/src/editor/new-score'
 import { parseMusicXml } from '../musicxml/parse'
 import richPartXml from '../musicxml/fixtures/expanded-v1-part-export.musicxml?raw'
@@ -22,7 +22,7 @@ export function musicXmlOrderFixture(kind: XmlOrderKind): Score {
   }
   if (kind === 'dotted-accidental') upper.measures[0].voices[0].events = [
     createNote({ id: 'dotted-sharp', pitch: { step: 'C', alter: 1, octave: 4 }, duration: { value: 'half', dots: 1 } }),
-    createNote({ id: 'after-dot', position: { tick: 40320 }, pitch: { step: 'D', octave: 4 }, duration: { value: 'quarter', dots: 0 } })
+    createNote({ id: 'after-dot', position: { tick: 3 * TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 }, duration: { value: 'quarter', dots: 0 } })
   ]
   if (kind === 'lower-grace') lower.measures[0].voices[0].events = [{ ...note('lower-grace-main', 3),
     graceNotes: [{ pitch: { step: 'D', alter: 1, octave: 3 }, slash: true }] }]

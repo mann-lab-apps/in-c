@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { MusicXmlFileSession } from './musicxml-files'
 import { NativeProjectFileSession } from './project-files'
 import { decodeNativeProject } from '../project/schema'
-import { AutosaveFileStore, type AutosaveSnapshot } from './autosave-files'
+import { AutosaveFileStore, type AutosaveSnapshot, type MusicXmlOrigin } from './autosave-files'
 import { RecentFileStore } from './recent-files'
 import { NativeProjectBackupStore } from './project-backups'
 import { savePngExport } from './png-export'
@@ -47,7 +47,11 @@ if (isSmokeTest) {
   app.setPath('temp', smokeArtifacts)
 }
 configureDesktopBrand(app, qaProfile)
-const musicXmlFiles = new MusicXmlFileSession(backupExistingMusicXmlFile)
+// The profile has one recovery file. A second process must not write or clear it.
+const ownsProfile = app.requestSingleInstanceLock()
+if (!ownsProfile) app.quit()
+const autosaveFiles = new AutosaveFileStore(autosavePath)
+const musicXmlFiles = new MusicXmlFileSession(backupExistingMusicXmlFile, autosaveFiles)
 const nativeBackups = new NativeProjectBackupStore(() => join(app.getPath('userData'), 'native-project-backups'))
 const nativeFiles = new NativeProjectFileSession(filePath => nativeBackups.create(filePath))
 
@@ -92,7 +96,6 @@ ipcMain.handle('project:save', async (_event, input: {
   return { filePath, fileName: basename(filePath), revision }
 })
 
-const autosaveFiles = new AutosaveFileStore(autosavePath)
 const recentFiles = new RecentFileStore(recentMusicXmlPath)
 
 interface RecentMusicXmlFile {
@@ -205,8 +208,8 @@ ipcMain.handle(openMusicXmlChannel, async () => {
     return null
   }
 
-  const { contents, revision } = await musicXmlFiles.openSnapshot(filePath)
-  return { filePath, fileName: basename(filePath), contents, revision }
+  const snapshot = await musicXmlFiles.openSnapshot(filePath)
+  return { filePath, fileName: basename(filePath), ...snapshot }
 })
 
 ipcMain.handle(
@@ -216,6 +219,7 @@ ipcMain.handle(
     input: {
       filePath?: string
       expectedRevision?: string
+      protectedOrigin?: MusicXmlOrigin
       suggestedName: string
       contents: string
     }
@@ -225,11 +229,11 @@ ipcMain.handle(
         assertSmokeDirectSavePath(input.filePath, input.filePath.endsWith('.mxl') ? 'mxl' : 'musicxml')
         musicXmlFiles.authorizeSave(input.filePath)
       }
-      const revision = await musicXmlFiles.save(input.filePath, input.contents, input.expectedRevision)
+      const saved = await musicXmlFiles.saveSnapshot(input.filePath, input.contents, input.expectedRevision)
       return {
         filePath: input.filePath,
         fileName: basename(input.filePath),
-        revision
+        ...saved
       }
     }
 
@@ -253,18 +257,18 @@ ipcMain.handle(
     }
 
     musicXmlFiles.authorizeSave(result.filePath)
-    const revision = await musicXmlFiles.save(result.filePath, input.contents)
+    const saved = await musicXmlFiles.saveSnapshot(result.filePath, input.contents, undefined, input.protectedOrigin)
     return {
       filePath: result.filePath,
       fileName: basename(result.filePath),
-      revision
+      ...saved
     }
   }
 )
 
 ipcMain.handle(exportMusicXmlChannel, async (
   _event,
-  input: { filePath?: string; suggestedName: string; contents: string }
+  input: { filePath?: string; suggestedName: string; contents: string; protectedOrigin?: MusicXmlOrigin }
 ) => {
   if (input.filePath) assertSmokeDirectSavePath(input.filePath, 'xml')
   const result = input.filePath
@@ -280,7 +284,7 @@ ipcMain.handle(exportMusicXmlChannel, async (
         ]
       })
   if (result.canceled || !result.filePath) return null
-  await musicXmlFiles.exportCopy(result.filePath, input.contents)
+  await musicXmlFiles.exportCopy(result.filePath, input.contents, input.protectedOrigin)
   return { filePath: result.filePath, fileName: basename(result.filePath) }
 })
 
@@ -393,11 +397,14 @@ ipcMain.handle(
       score: unknown
       title: string
       project?: AutosaveSnapshot['project']
+      allowScoreOnlyFallback?: boolean
+      musicXmlOrigin?: MusicXmlOrigin
     }
   ) => {
     const snapshot: AutosaveSnapshot = {
       score: input.score,
       ...(input.project ? { project: input.project } : {}),
+      ...(input.musicXmlOrigin ? { musicXmlOrigin: input.musicXmlOrigin } : {}),
       metadata: {
         title: input.title,
         updatedAt: new Date().toISOString(),
@@ -405,7 +412,7 @@ ipcMain.handle(
       }
     }
 
-    return autosaveFiles.write(snapshot)
+    return autosaveFiles.write(snapshot, input.allowScoreOnlyFallback === true)
   }
 )
 
@@ -440,10 +447,10 @@ ipcMain.handle(
     const fileName = recent?.fileName ?? basename(input.filePath)
 
     try {
-      const { contents, revision } = recent?.format === 'native'
+      const snapshot = recent?.format === 'native'
         ? await nativeFiles.openSnapshot(input.filePath)
         : await musicXmlFiles.openSnapshot(input.filePath)
-      return { filePath: input.filePath, fileName, contents, revision }
+      return { filePath: input.filePath, fileName, ...snapshot }
     } catch (error) {
       if (isMissingFileError(error)) {
         throw new Error(`최근 파일을 찾을 수 없습니다: ${fileName}`)
@@ -1131,15 +1138,24 @@ const createWindow = (): void => {
   void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
 }
 
-void app.whenReady().then(() => {
-  createWindow()
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
+if (ownsProfile) {
+  app.on('second-instance', () => {
+    const [window] = BrowserWindow.getAllWindows()
+    if (!window) {
       createWindow()
+      return
     }
+    if (window.isMinimized()) window.restore()
+    window.focus()
   })
-})
+
+  void app.whenReady().then(() => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
+  })
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

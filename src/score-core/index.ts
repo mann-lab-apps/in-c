@@ -1,3 +1,4 @@
+export * from './alternating-tremolo'
 export * from './commands'
 export * from './factories'
 export * from './following-pitch-sounds'

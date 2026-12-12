@@ -11,6 +11,84 @@ const hvFileTools = () => within(screen.getByRole('region', { name: '파일 및 
 
 registerAppTestHooks()
 
+it.each([
+  { initial: 'part', current: 'part', expectedPart: 'P2' },
+  { initial: 'score', current: 'part', expectedPart: 'P2' },
+  { initial: 'part', current: 'score', expectedPart: undefined }
+] as const)('studio.xml-layout-save reopens in the view chosen during a pending save ($initial to $current)', async ({
+  initial, current, expectedPart
+}) => {
+  const xml = serializeMusicXml(createPartSpanResetFixture().score)
+  const file = { filePath: '/fixture/view.musicxml', fileName: 'view.musicxml', contents: xml }
+  vi.mocked(window.inC.musicXml.open).mockResolvedValue(file)
+  let finishSave!: (value: typeof file) => void
+  vi.mocked(window.inC.musicXml.save).mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
+
+  const { App } = await import('./App')
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: 'MusicXML 가져오기' }))
+  await waitFor(() => expect(playbackMockState.lastScore?.title).toBe('Independent part structural layout'))
+  chooseScoreView('악보 보기', initial)
+  if (initial === 'part') chooseScoreView('파트보 선택', 'P1')
+  openStudioWorkspace('파일')
+  fireEvent.click(hvFileTools().getByRole('button', { name: 'MusicXML로 저장' }))
+  expect(finishSave).toBeTypeOf('function')
+
+  chooseScoreView('악보 보기', current)
+  if (expectedPart) chooseScoreView('파트보 선택', expectedPart)
+  await act(async () => finishSave(file))
+
+  openStudioWorkspace('파일')
+  fireEvent.click(hvFileTools().getByRole('button', { name: 'MusicXML 가져오기' }))
+  await waitFor(() => expect(window.inC.musicXml.open).toHaveBeenCalledTimes(2))
+  openStudioWorkspace('악보')
+  const mode = screen.getByRole('combobox', { name: '악보 보기' })
+  const part = screen.getByRole('combobox', { name: '파트보 선택' })
+  expect(mode).toHaveTextContent(current === 'part' ? '파트보' : '총보')
+  if (expectedPart) {
+    const selectedPart = playbackMockState.lastScore!.parts.find(candidate => candidate.id === expectedPart)!
+    expect(part).toHaveTextContent(selectedPart.name)
+  } else {
+    expect(part).toBeDisabled()
+  }
+})
+
+it.each(['recovery cleanup', 'recent list'] as const)(
+  'studio.xml-layout-save remembers a view chosen during %s after the file write',
+  async stage => {
+    const xml = serializeMusicXml(createPartSpanResetFixture().score)
+    const file = { filePath: '/fixture/view-after-write.musicxml', fileName: 'view-after-write.musicxml', contents: xml }
+    vi.mocked(window.inC.musicXml.open).mockResolvedValue(file)
+    vi.mocked(window.inC.musicXml.save).mockResolvedValueOnce(file)
+
+    const { App } = await import('./App')
+    render(<App />)
+    fireEvent.click(await screen.findByRole('button', { name: 'MusicXML 가져오기' }))
+    await waitFor(() => expect(window.inC.recentMusicXml.add).toHaveBeenCalledOnce())
+    chooseScoreView('악보 보기', 'part')
+    chooseScoreView('파트보 선택', 'P1')
+
+    let resume!: () => void
+    if (stage === 'recovery cleanup') {
+      vi.mocked(window.inC.autosave.clear).mockImplementationOnce(() => new Promise(resolve => { resume = resolve }))
+    } else {
+      vi.mocked(window.inC.recentMusicXml.add).mockImplementationOnce(() => new Promise(resolve => { resume = () => resolve([]) }))
+    }
+    openStudioWorkspace('파일')
+    fireEvent.click(hvFileTools().getByRole('button', { name: 'MusicXML로 저장' }))
+    await waitFor(() => expect(resume).toBeTypeOf('function'))
+    chooseScoreView('파트보 선택', 'P2')
+    await act(async () => resume())
+
+    openStudioWorkspace('파일')
+    fireEvent.click(hvFileTools().getByRole('button', { name: 'MusicXML 가져오기' }))
+    await waitFor(() => expect(window.inC.recentMusicXml.add).toHaveBeenCalledTimes(3))
+    openStudioWorkspace('악보')
+    const part = playbackMockState.lastScore!.parts.find(candidate => candidate.id === 'P2')!
+    expect(screen.getByRole('combobox', { name: '파트보 선택' })).toHaveTextContent(part.name)
+  }
+)
+
 it.each(['success', 'cancel', 'failure'] as const)('studio.xml-layout-save keeps newer part page preferences through %s', async outcome => {
   window.history.replaceState({}, '', '/?fixture=demo')
   const xml = serializeMusicXml(createPartSpanResetFixture().score)

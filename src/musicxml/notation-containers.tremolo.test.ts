@@ -54,9 +54,14 @@ it.each([0, 4, 8])('preserves explicit unsupported-stroke rejection for %i', mar
     .toThrow(`지원하지 않는 tremolo 표시입니다: single ${marks}`)
 })
 
-it.each(['start', 'stop', 'unmeasured'])('does not add the unsupported %s tremolo model', type => {
+it.each(['start', 'stop'])('reports the location of a lone %s tremolo', type => {
   expect(() => parseMusicXmlWithReport(fixture([ornaments(`<tremolo type="${type}">1</tremolo>`)])))
-    .toThrow(`지원하지 않는 tremolo 표시입니다: ${type} 1`)
+    .toThrow(/1마디.*교대 트레몰로/)
+})
+
+it('keeps the unsupported unmeasured tremolo diagnostic', () => {
+  expect(() => parseMusicXmlWithReport(fixture([ornaments('<tremolo type="unmeasured">1</tremolo>')])))
+    .toThrow('지원하지 않는 tremolo 표시입니다: unmeasured 1')
 })
 
 it('does not invent a tremolo from empty or unrelated groups', () => {

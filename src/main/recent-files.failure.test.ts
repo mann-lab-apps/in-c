@@ -13,15 +13,19 @@ vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
   return {
     ...actual,
-    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args)
       const path = String(args[0])
       if (fault.stage === 'write' && !fault.fired && path.startsWith(fault.root)) {
-        fault.fired = true
-        await actual.writeFile(args[0], 'partial fixture write', args[2])
-        fault.observed.push({stage:'write', path, bytes:await actual.readFile(args[0], 'utf8'), original:await actual.readFile(fault.index, 'utf8')})
-        throw Object.assign(new Error('Injected owned ENOSPC'), {code:'ENOSPC'})
+        const write = handle.writeFile.bind(handle)
+        handle.writeFile = async () => {
+          fault.fired = true
+          await write('partial fixture write')
+          fault.observed.push({ stage: 'write', path, bytes: await actual.readFile(path, 'utf8'), original: await actual.readFile(fault.index, 'utf8') })
+          throw Object.assign(new Error('Injected owned ENOSPC'), { code: 'ENOSPC' })
+        }
       }
-      return actual.writeFile(...args)
+      return handle
     },
     rename: async (...args: Parameters<typeof actual.rename>) => {
       const path = String(args[0])

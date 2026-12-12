@@ -1,10 +1,16 @@
 import { z } from 'zod'
-import { measureDurationTicks, validateMeasureRhythm, validateTieRelations, validateVoiceTuplets, type Measure, type Score, type Staff } from '../score-core'
+import { LEGACY_TICK_SCALE, rescaleScoreTicks, scoreNeedsExtendedTuplets, scoreNeedsFineTicks } from './tick-resolution'
+import { MAX_TUPLET_COUNT, measureDurationTicks, resolveTremoloPairs, validateMeasureRhythm, validateTieRelations, validateVoiceTuplets, type Measure, type Score, type Staff } from '../score-core'
 
 export const NATIVE_FORMAT = 'chromatics-project'
 export const NATIVE_VERSION = 2
 const TIME_HAIRPIN_NATIVE_VERSION = 3
+// The separate main format already uses version 4.
+const EXTENDED_RHYTHM_NATIVE_VERSION = 5
+const NESTED_RHYTHM_NATIVE_VERSION = 6
+const nativeVersions = [NATIVE_VERSION, TIME_HAIRPIN_NATIVE_VERSION, EXTENDED_RHYTHM_NATIVE_VERSION, NESTED_RHYTHM_NATIVE_VERSION] as const
 export const MAX_PROJECT_BYTES = 16 * 1024 * 1024
+export const NATIVE_PROJECT_SIZE_LIMIT_ERROR = 'Chromatics project exceeds the 16 MiB limit.'
 
 const id = z.string().min(1).max(256)
 const text = z.string().max(8192)
@@ -16,7 +22,7 @@ const alter = z.union([z.literal(-2), z.literal(-1), z.literal(0), z.literal(1),
 const harmonyPitch = z.strictObject({ step, alter: alter.optional() })
 const pitch = harmonyPitch.extend({ octave: integer.min(-1).max(9) })
 const durationValue = z.enum(['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'])
-const ratio = { actualNotes: positive.max(64), normalNotes: positive.max(64) }
+const ratio = { actualNotes: positive.max(MAX_TUPLET_COUNT), normalNotes: positive.max(MAX_TUPLET_COUNT) }
 const duration = z.strictObject({ value: durationValue, dots: integer.min(0).max(3), tuplet: z.strictObject(ratio).optional() })
 const eventBase = {
   id, position: z.strictObject({ tick }), duration,
@@ -42,7 +48,8 @@ const event = z.discriminatedUnion('type', [
 ])
 const voice = z.strictObject({
   id, events: z.array(event).max(4096),
-  tuplets: z.array(z.strictObject({ id, eventIds: z.array(id).min(1).max(4096), ...ratio })).max(4096).optional()
+  tremoloPairs: z.array(z.strictObject({ startEventId: id, endEventId: id, marks: z.literal([1, 2, 3]) })).min(1).max(2048).optional(),
+  tuplets: z.array(z.strictObject({ id, parentId: id.optional(), eventIds: z.array(id).min(1).max(4096), ...ratio })).max(4096).optional()
 })
 const voltaEndpoints = { start: z.boolean().optional(), end: z.boolean().optional() }
 const volta = z.union([
@@ -118,14 +125,14 @@ export const scoreSchema: z.ZodType<Score> = z.strictObject({
 })
 
 export const nativeProjectSchema = z.strictObject({
-  format: z.literal(NATIVE_FORMAT), version: z.union([z.literal(NATIVE_VERSION), z.literal(TIME_HAIRPIN_NATIVE_VERSION)]), score: scoreSchema,
+  format: z.literal(NATIVE_FORMAT), version: z.literal(nativeVersions), score: scoreSchema,
   partLayouts: z.array(z.strictObject({ partId: id, title: text.optional(), layout: layoutSchema })).max(128),
   view: z.discriminatedUnion('mode', [z.strictObject({ mode: z.literal('score') }), z.strictObject({ mode: z.literal('part'), partId: id })]),
   settings: z.strictObject({ inputMode: z.enum(['duration-first', 'pitch-first']) })
 })
 export type NativeProject = z.infer<typeof nativeProjectSchema>
 
-export function validateNativeProject(input: unknown): NativeProject {
+export function validateNativeProject(input: unknown, units: 'editor' | 'file' = 'editor'): NativeProject {
   assertBoundedTree(input)
   // Version 1 had no portable span geometry. Reject invented v1 geometry rather
   // than treating it as an authorized migration payload.
@@ -139,19 +146,34 @@ export function validateNativeProject(input: unknown): NativeProject {
     }
     input = { ...legacy, version: NATIVE_VERSION }
   }
-  if (input && typeof input === 'object' && 'format' in input && input.format === NATIVE_FORMAT && 'version' in input && input.version !== NATIVE_VERSION && input.version !== TIME_HAIRPIN_NATIVE_VERSION) {
+  if (input && typeof input === 'object' && 'format' in input && input.format === NATIVE_FORMAT && 'version' in input && !nativeVersions.some(version => version === input.version)) {
     const version = typeof input.version === 'number' && Number.isSafeInteger(input.version) ? `: ${input.version}` : ' value'
     throw new Error(`Unsupported Chromatics project version${version}. Original file was not modified.`)
   }
   const project = nativeProjectSchema.parse(input)
-  if (project.version !== nativeProjectVersion(project.score)) {
-    throw new Error(`Unsupported Chromatics project version ${project.version} for these hairpin endpoints. Original file was not modified.`)
-  }
+  if (units === 'file' && project.version !== NESTED_RHYTHM_NATIVE_VERSION) rescaleScoreTicks(project.score, LEGACY_TICK_SCALE)
   validateReferences(project)
+  const expectedVersion = nativeProjectVersion(project.score)
+  if (project.version !== expectedVersion) {
+    const feature = expectedVersion >= EXTENDED_RHYTHM_NATIVE_VERSION || project.version >= EXTENDED_RHYTHM_NATIVE_VERSION
+      ? 'this extended rhythm' : 'these hairpin endpoints'
+    throw new Error(`Unsupported Chromatics project version ${project.version} for ${feature}. Original file was not modified.`)
+  }
   return project
 }
 
+function hasExtendedRhythm(score: Score): boolean {
+  return score.parts.some(part => part.staves.some(staff => staff.measures.some(measure =>
+    measure.voices.some(voice => voice.tremoloPairs?.length ||
+      (voice.tuplets?.length && voice.events.some(event => event.duration.tuplet && event.duration.dots > 0)
+        && validateVoiceTuplets(voice, { allowUndottedSlots: false }).length > 0)))))
+}
+
 export function nativeProjectVersion(score: Score): NativeProject['version'] {
+  if (scoreNeedsFineTicks(score) || scoreNeedsExtendedTuplets(score)) {
+    return NESTED_RHYTHM_NATIVE_VERSION
+  }
+  if (hasExtendedRhythm(score)) return EXTENDED_RHYTHM_NATIVE_VERSION
   return score.hairpins?.some(hairpin => hairpin.endTime) ? TIME_HAIRPIN_NATIVE_VERSION : NATIVE_VERSION
 }
 
@@ -163,18 +185,20 @@ export function decodeNativeProject(contents: string): NativeProject {
   assertSize(contents)
   let input: unknown
   try { input = JSON.parse(contents) } catch { throw new Error('Invalid Chromatics project JSON. Original file was not modified.') }
-  return validateNativeProject(input)
+  return validateNativeProject(input, 'file')
 }
 
 export function encodeNativeProject(project: NativeProject): string {
-  const contents = JSON.stringify(validateNativeProject(project))
+  const output = validateNativeProject(project)
+  if (output.version !== NESTED_RHYTHM_NATIVE_VERSION) rescaleScoreTicks(output.score, 1 / LEGACY_TICK_SCALE)
+  const contents = JSON.stringify(output)
   assertSize(contents)
   return contents
 }
 
 function assertSize(contents: string): void {
   if (contents.length > MAX_PROJECT_BYTES || new TextEncoder().encode(contents).byteLength > MAX_PROJECT_BYTES) {
-    throw new Error('Chromatics project exceeds the 16 MiB limit.')
+    throw new Error(NATIVE_PROJECT_SIZE_LIMIT_ERROR)
   }
 }
 
@@ -219,6 +243,9 @@ function validateReferences(project: NativeProject): void {
           for (const event of voice.events) {
             add(eventIds, event.id)
             eventOwners.set(event.id, { partId: part.id, staff, measureIndex, tick: event.position.tick })
+          }
+          if (voice.tremoloPairs && resolveTremoloPairs(voice).length !== voice.tremoloPairs.length) {
+            throw new Error(`Invalid project alternating tremolo in ${measure.id} / ${voice.id}`)
           }
           const errors = validateVoiceTuplets(voice)
           if (errors.length) throw new Error(`Invalid project tuplet: ${errors.join('; ')}`)

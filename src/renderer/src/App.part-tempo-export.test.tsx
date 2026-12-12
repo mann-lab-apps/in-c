@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createTempoRoundtripFixture } from '../../testing/tempo-roundtrip-fixture'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
@@ -9,6 +9,7 @@ import { readTestMidiEvents } from '../../testing/midi-events'
 import { beatDeltaToSeconds, createPlaybackTimeline, tempoMarkingToQuarterBpm } from './playback/timeline'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
+const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
 
 function clock(score: ReturnType<typeof parseMusicXml>, partId = score.parts[0].id) {
   const timeline = createPlaybackTimeline(score), bpm = score.tempo ? tempoMarkingToQuarterBpm(score.tempo) : 120
@@ -34,10 +35,12 @@ it.each((['primary', 'alias', 'selected'] as const).flatMap(anchor => (['midi', 
   const original = encodeNativeProject(project), expected = clock(score, part.id)
   expect(expected).toEqual([0, 2, 6])
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/common-tempo.chromatics', fileName: 'common-tempo.chromatics', contents: original })
-  const { App } = await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  const { App } = await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
   const selection = screen.getByTestId('notation-preview').getAttribute('data-selected-event-address'), preview = structuredClone(playbackMockState.lastPreviewScore)
-  openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button', { name: format === 'midi' ? 'MIDI 내보내기' : format === 'structure' ? 'MusicXML 내보내기' : '반복 펼치기 MusicXML 내보내기' }))
+  openStudioWorkspace('내보내기')
+  const exportTools = within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
+  fireEvent.click(exportTools.getByRole('button', { name: format === 'midi' ? 'MIDI 내보내기' : format === 'structure' ? 'MusicXML 내보내기' : '반복 펼치기 MusicXML 내보내기' }))
   if (format === 'midi') {
     await waitFor(() => expect(window.inC.midi.save).toHaveBeenCalledOnce())
     expect(midiClock(vi.mocked(window.inC.midi.save).mock.calls[0][0].contents)).toEqual(expected)
@@ -50,7 +53,7 @@ it.each((['primary', 'alias', 'selected'] as const).flatMap(anchor => (['midi', 
   expect(playbackMockState.lastScore).toEqual(score);expect(playbackMockState.lastPreviewScore).toEqual(preview)
   expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-address', selection!)
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음');expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
   const saved = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents)
   expect(saved.score).toEqual(score);expect(saved.view).toEqual(project.view)

@@ -43,17 +43,26 @@ export class MetronomeTransport {
     if(loop)this.loopQueue=new PracticeLoopQueue(createPracticeLoopClock(timeline,loop,fromBeat,bpm),(from,end)=>clicks.filter(c=>c.beat>=from-1e-9&&c.beat<end-1e-9).map(c=>({time:beatDeltaToSeconds(timeline,from,c.beat,bpm),accent:c.accent})))
     else this.commands=clicks.filter(c=>c.beat>=fromBeat-1e-9).map(c=>({at:origin+beatDeltaToSeconds(timeline,fromBeat,c.beat,bpm),accent:c.accent}))
     this.pump()
-    if(this.loopQueue||this.cursor<this.commands.length)this.timer=setInterval(()=>{
-      try { this.pump() } catch(error) {
-        this.stop()
-        if(this.onError)this.onError(error)
-        else throw error
-      }
-    },20)
+    if (this.loopQueue || this.cursor < this.commands.length) this.timer = setInterval(() => this.pumpSafely(), 20)
   }
-  private pump(){
+
+  reservePracticeLoop(lookahead: number) {
+    if (this.loopQueue) this.pumpSafely(lookahead)
+  }
+
+  private pumpSafely(lookahead?: number) {
+    try {
+      this.pump(lookahead)
+    } catch (error) {
+      this.stop()
+      if (this.onError) this.onError(error)
+      else throw error
+    }
+  }
+
+  private pump(lookahead?: number) {
     if(this.loopQueue){
-      const due=this.loopQueue.takeDue(this.context.currentTime-this.origin)
+      const due=this.loopQueue.takeDue(this.context.currentTime-this.origin,lookahead)
       for(const[index,item]of due.entries()){
         const at=this.origin+item.at,next=due[index+1]?.at??item.end
         const source=scheduleMetronomeClick(this.context,at,item.command.accent,Math.min(next-item.at,item.end-item.at)*.7)

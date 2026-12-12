@@ -27,7 +27,7 @@ describe('actual print page boundary failure ownership',()=>{
     await waitFor(()=>expect(button).toBeEnabled());await waitFor(()=>expect(button).toHaveFocus())
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(before)
     fireEvent.keyDown(window,{key:'y',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(edited)
-    state.check.mockReturnValue(undefined)
+    state.check.mockReturnValue({lyricClipped:false})
     if(format==='PDF')vi.mocked(window.inC.pdf.save).mockResolvedValue({fileName:'retry.pdf',filePath:'/tmp/retry.pdf'})
     else vi.mocked(window.inC.png.save).mockResolvedValue({fileName:'retry.png',filePath:'/tmp/retry.png',pageCount:1,kind:'file'})
     fireEvent.click(button);await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent(format==='PDF'?'retry.pdf':'retry.png'))

@@ -2,6 +2,7 @@ import {
   TICKS_PER_QUARTER,
   durationToTicks,
   sortVoiceEvents,
+  tremoloPairEndpoints,
   voiceEventDurationTicks,
   type Measure,
   type Tick,
@@ -18,6 +19,7 @@ export function createBeamGroups(
 ): BeamGroup[] {
   const groupTicks = beatGroupDurationTicks(measure)
   const groups: BeamGroup[] = []
+  const tremoloEndpoints = tremoloPairEndpoints(voice)
   let candidates: string[] = []
   let candidateEndTick: Tick | undefined
   let beatGroupIndex = -1
@@ -43,7 +45,7 @@ export function createBeamGroups(
       tuplet: undefined
     }
     const isBeamable =
-      event.type === 'note' &&
+      event.type === 'note' && !tremoloEndpoints.has(event.id) &&
       durationToTicks(notationDuration) < TICKS_PER_QUARTER &&
       endTick <= groupEndTick
     const isContinuous =

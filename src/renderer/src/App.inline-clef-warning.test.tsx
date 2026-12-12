@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { decodeNativeProject } from '../../project/schema'
 import {fireEvent,render,screen,within,waitFor} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
 import {createInlineClefFixture} from '../../testing/inline-clef-fixture'
@@ -18,5 +19,5 @@ it('shows the exact inline-clef loss outside technical disclosure and preserves 
  expect(playbackMockState.lastScore).toEqual(source)
  fireEvent.click(report.getByRole('button',{name:'기술 정보'}));expect(report.getByText('part[1].measure[2].attributes[1].clef[1]')).toBeVisible()
  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
- expect(JSON.parse(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source)
+ expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source)
 })

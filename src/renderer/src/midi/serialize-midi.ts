@@ -1,9 +1,11 @@
-import { collectUnsupportedChordTieWarnings, globalSwingPlaybackUnavailableReason, type Part, type Score, type VoiceAddress } from '../../../score-core'
+import { collectUnsupportedChordTieWarnings, globalSwingPlaybackUnavailableReason, type Ornament, type Part, type Score, type VoiceAddress } from '../../../score-core'
 import {
   createPlaybackTimeline,
   tempoMarkingToQuarterBpm,
+  type PlaybackEvent,
   type PlaybackTimeline
 } from '../playback/timeline'
+import { createAlternatingTremoloPulses, createOrnamentNotes, createTremoloPulses, createTrillNotes } from '../playback/ornament-notes'
 
 const MIDI_TICKS_PER_QUARTER = 480
 const DEFAULT_QUARTER_BPM = 120
@@ -33,8 +35,24 @@ interface TimedMidiMessage {
   bytes: number[]
 }
 
+type MidiExpression = Ornament | 'tremolo'
+type OrnamentOmission = 'overlap' | 'resolution' | 'pitch-range'
+type OrnamentExport = { kind: MidiExpression; omission?: OrnamentOmission }
+type MidiNoteSpan = { pitch: number; start: number; end: number }
+type MidiEventPlan = {
+  event: PlaybackEvent
+  channel: number
+  principal: MidiNoteSpan[]
+  ornamentKind?: MidiExpression
+  ornament?: MidiNoteSpan[]
+  omission?: OrnamentOmission
+}
+type OccupiedNote = MidiNoteSpan & { owner: MidiEventPlan; isOrnament: boolean }
+
 export interface MidiExportWarning {
   code: 'unsupported-midi-clef' | 'unsupported-chord-tie' | 'shared-midi-channel' | 'unsupported-midi-grace' | 'unsupported-midi-expression' | 'unsupported-midi-swing'
+  ornament?: MidiExpression
+  ornamentOmission?: OrnamentOmission
   measureId?: string
   measureNumber?: number
   path: string
@@ -72,16 +90,24 @@ export function serializeMidiWithReport(score: Score): MidiExportReport {
   const unsupportedMeasureKeys = collectUnsupportedMidiMeasureKeys(score)
   const timeline = createPlaybackTimeline(score)
   const tempoTrack = createTempoTrack(score, timeline)
-  const partTracks = score.parts.map((part, partIndex) =>
-    createPartNoteTrack(
-      score,
-      timeline,
-      part,
-      resolveMidiChannel(partIndex),
-      resolveMidiProgram(part),
-      unsupportedMeasureKeys
-    )
-  )
+  const partPlans = score.parts.map((part, partIndex) => timeline.events.flatMap(event =>
+    event.partId === part.id && event.frequencies?.length &&
+      !unsupportedMeasureKeys.has(createMeasureKey(event.partId, event.staffId, event.measureId))
+      ? [planMidiEvent(event, event.frequencies, resolveMidiChannel(partIndex))] : []
+  ))
+  resolveOrnamentOverlaps(partPlans.flat())
+  const partTracks = score.parts.map((part, partIndex) => createPartNoteTrack(
+    score, timeline, part, resolveMidiChannel(partIndex), resolveMidiProgram(part), partPlans[partIndex]
+  ))
+  const ornamentExports = new Map<string, OrnamentExport>()
+  for (const plans of partPlans) {
+    for (const plan of plans) {
+      const id = plan.event.eventId
+      if (plan.ornamentKind && !ornamentExports.get(id)?.omission) {
+        ornamentExports.set(id, { kind: plan.ornamentKind, omission: plan.omission })
+      }
+    }
+  }
 
   return {
     bytes: concatBytes([
@@ -93,7 +119,7 @@ export function serializeMidiWithReport(score: Score): MidiExportReport {
       createTrackChunk(tempoTrack),
       ...partTracks.map((track) => createTrackChunk(track))
     ]),
-    warnings: [...collectUnsupportedMidiWarnings(score), ...collectUnsupportedChordTieWarnings(score), ...collectSharedMidiChannels(score), ...collectUnperformedMidiWarnings(score, timeline), ...collectUnavailableSwingWarnings(score)]
+    warnings: [...collectUnsupportedMidiWarnings(score), ...collectUnsupportedChordTieWarnings(score), ...collectSharedMidiChannels(score), ...collectUnperformedMidiWarnings(score, timeline, ornamentExports), ...collectUnavailableSwingWarnings(score)]
   }
 }
 
@@ -112,25 +138,32 @@ function createTempoTrack(score: Score, timeline: PlaybackTimeline): number[] {
   const initialQuarterBpm = score.tempo
     ? tempoMarkingToQuarterBpm(score.tempo)
     : DEFAULT_QUARTER_BPM
-  const messages: TimedMidiMessage[] = [
+
+  // Match playback's last tempo at a position even in players that read the
+  // first of several tempo events at the same MIDI tick.
+  const tempoMessages = new Map<number, TimedMidiMessage>()
+  tempoMessages.set(0, {
+    tick: 0,
+    order: 1,
+    bytes: tempoMetaEvent(initialQuarterBpm, 'score.tempo', { scope: 'score' })
+  })
+  for (const [index, event] of timeline.tempoEvents.entries()) {
+    const tick = beatToMidiTick(event.startBeat)
+    tempoMessages.set(tick, {
+      tick,
+      order: index + 2,
+      bytes: tempoMetaEvent(event.quarterBpm, `tempo@beat[${event.startBeat}]`, { scope: 'measure', measureId: event.measureId })
+    })
+  }
+
+  return renderTimedMessages([
     {
       tick: 0,
       order: 0,
       bytes: metaText(0x03, 'Chromatics Tempo')
     },
-    {
-      tick: 0,
-      order: 1,
-      bytes: tempoMetaEvent(initialQuarterBpm, 'score.tempo', { scope: 'score' })
-    },
-    ...timeline.tempoEvents.map((event, index) => ({
-      tick: beatToMidiTick(event.startBeat),
-      order: index + 2,
-      bytes: tempoMetaEvent(event.quarterBpm, `tempo@beat[${event.startBeat}]`, { scope: 'measure', measureId: event.measureId })
-    }))
-  ]
-
-  return renderTimedMessages(messages)
+    ...tempoMessages.values()
+  ])
 }
 
 function createPartNoteTrack(
@@ -139,7 +172,7 @@ function createPartNoteTrack(
   part: Part,
   channel: number,
   program: number,
-  unsupportedMeasureKeys: Set<string>
+  plans: MidiEventPlan[]
 ): number[] {
   const messages: TimedMidiMessage[] = [
     {
@@ -164,52 +197,130 @@ function createPartNoteTrack(
       bytes: [0xb0 | channel, 64, 0] })
   }
 
-  for (const event of timeline.events.filter((candidate) => candidate.partId === part.id)) {
-    if (
-      unsupportedMeasureKeys.has(
-        createMeasureKey(event.partId, event.staffId, event.measureId)
-      )
-    ) {
-      continue
-    }
-
-    const frequencies = event.frequencies ?? []
-
-    if (frequencies.length === 0) {
-      continue
-    }
-
-    const startTick = beatToMidiTick(event.startBeat)
-    // Round shared split endpoints once so a same-pitch principal starts after
-    // the grace note-off, including when the split falls between MIDI ticks.
-    const endTick = Math.max(startTick + 1, event.graceSegment
-      ? beatToMidiTick(event.startBeat + event.durationBeats)
-      : startTick + beatToMidiTick(event.durationBeats))
-    const velocity = velocityToMidi(event.velocityStart)
-
-    for (const frequency of frequencies) {
-      const note = frequencyToMidiNote(frequency, `part=${event.partId}, staff=${event.staffId}, measure=${event.measureId}, event=${event.eventId}`,
-        { partId: event.partId, staffId: event.staffId, measureId: event.measureId })
-
-      messages.push({
-        tick: startTick,
-        order,
-        bytes: [0x90 | channel, note, velocity]
-      })
-      order += 1
-      messages.push({
-        tick: endTick,
-        order,
-        bytes: [0x80 | channel, note, 0]
-      })
-      order += 1
-    }
-  }
+  const notes = plans.flatMap(plan => (plan.omission ? plan.principal : plan.ornament ?? plan.principal)
+    .map(note => ({ ...note, velocity: velocityToMidi(plan.event.velocityStart) })))
+  const hasOrnaments = plans.some(plan => plan.ornament && !plan.omission)
+  notes.forEach(({ pitch, start, end, velocity }, index) => {
+    const noteOrder = order + index * 2
+    // On a track with expanded figures, a later pulse and an earlier note-off
+    // can share a tick even when their source events were ordered differently.
+    messages.push({ tick: start, order: noteOrder + (hasOrnaments ? 2 * notes.length : 0), bytes: [0x90 | channel, pitch, velocity] })
+    messages.push({ tick: end, order: noteOrder + 1, bytes: [0x80 | channel, pitch, 0] })
+  })
 
   return renderTimedMessages(messages)
 }
 
-function collectUnperformedMidiWarnings(score: Score, timeline: PlaybackTimeline): MidiExportWarning[] {
+function planMidiEvent(event: PlaybackEvent, frequencies: number[], channel: number): MidiEventPlan {
+  const note = (frequency: number) => frequencyToMidiNote(frequency,
+    `part=${event.partId}, staff=${event.staffId}, measure=${event.measureId}, event=${event.eventId}`,
+    { partId: event.partId, staffId: event.staffId, measureId: event.measureId })
+  const start = beatToMidiTick(event.startBeat)
+  const end = Math.max(start + 1, event.graceSegment
+    ? beatToMidiTick(event.startBeat + event.durationBeats)
+    : start + beatToMidiTick(event.durationBeats))
+  const principal = frequencies.map(frequency => ({ pitch: note(frequency), start, end }))
+  const alternation = createAlternatingTremoloPulses(event)
+  const pulses = alternation
+    ? alternation.flatMap(({ startBeat, endBeat, frequencies }) => frequencies.map(frequency => ({ startBeat, endBeat, frequency })))
+    : event.standaloneTremolo
+    ? createTremoloPulses(event)?.flatMap(pulse => frequencies.map(frequency => ({ ...pulse, frequency })))
+    : event.standaloneTrill ? createTrillNotes(event, frequencies[0]) : createOrnamentNotes(event)
+  if (!pulses) return { event, channel, principal }
+
+  const ornamentKind: MidiExpression | undefined = alternation || event.standaloneTremolo ? 'tremolo'
+    : event.standaloneTrill ? 'trill' : event.ornamentPlayback?.kind
+  const plan = { event, channel, principal, ornamentKind }
+  try {
+    const ornament = pulses.map(pulse => ({
+      pitch: note(pulse.frequency), start: beatToMidiTick(pulse.startBeat), end: beatToMidiTick(pulse.endBeat)
+    }))
+    if ((!alternation && !ornament.length) || ornament.some(pulse => pulse.end <= pulse.start)) {
+      return { ...plan, omission: 'resolution' }
+    }
+    return { ...plan, ornament }
+  } catch (error) {
+    if (error instanceof MidiPitchRangeError) return { ...plan, omission: 'pitch-range' }
+    throw error
+  }
+}
+
+function resolveOrnamentOverlaps(plans: MidiEventPlan[]): void {
+  const groups = new Map<NonNullable<PlaybackEvent['alternatingTremolo']>, MidiEventPlan[]>()
+  for (const plan of plans) {
+    const pair = plan.event.alternatingTremolo
+    if (!pair) continue
+    const members = groups.get(pair)
+    if (members) members.push(plan)
+    else groups.set(pair, [plan])
+  }
+  const retainWholePairs = () => {
+    for (const members of groups.values()) {
+      const omission = members.find(member => member.omission)?.omission
+      if (omission) for (const member of members) member.omission = omission
+    }
+  }
+  retainWholePairs()
+  const byKey = new Map<number, OccupiedNote[]>()
+  const key = (plan: MidiEventPlan, note: MidiNoteSpan) => plan.channel * 128 + note.pitch
+  // Only inspect keys that an expanded figure intends to use.
+  for (const plan of plans) {
+    for (const note of plan.omission ? [] : plan.ornament ?? []) {
+      const pitchKey = key(plan, note)
+      const entry = { ...note, owner: plan, isOrnament: true }
+      const notes = byKey.get(pitchKey)
+      if (notes) notes.push(entry)
+      else byKey.set(pitchKey, [entry])
+    }
+  }
+  for (const plan of plans) {
+    for (const note of plan.principal) {
+      byKey.get(key(plan, note))?.push({ ...note, owner: plan, isOrnament: false })
+    }
+  }
+  // Reserve every original note before considering intersections between
+  // expansions. A figure that will already fall back has no auxiliary notes.
+  for (const notes of byKey.values()) {
+    notes.sort((a, b) => a.start - b.start)
+    forEachMidiOverlap(notes, (a, b) => {
+      if (a.isOrnament !== b.isOrnament) (a.isOrnament ? a : b).owner.omission = 'overlap'
+    })
+  }
+  retainWholePairs()
+  const conflicting = new Set<MidiEventPlan>()
+  for (const notes of byKey.values()) {
+    forEachMidiOverlap(notes.filter(note => note.isOrnament && !note.owner.omission), (a, b) => {
+      conflicting.add(a.owner)
+      conflicting.add(b.owner)
+    })
+  }
+  for (const plan of conflicting) plan.omission = 'overlap'
+  retainWholePairs()
+}
+
+function forEachMidiOverlap(
+  notes: OccupiedNote[],
+  visit: (previous: OccupiedNote, note: OccupiedNote) => void
+): void {
+  let active: OccupiedNote[] = []
+  for (const note of notes) {
+    active = active.filter(previous => previous.end >= note.start)
+    for (const previous of active) {
+      const pair = note.owner.event.alternatingTremolo
+      if (previous.owner === note.owner || (pair && previous.owner.event.alternatingTremolo === pair) ||
+          (!previous.isOrnament && !note.isOrnament)) continue
+      // Across tracks we cannot guarantee the ordering of a shared key's
+      // off/on at the same tick. Within a track the renderer orders them.
+      if (previous.end === note.start && previous.owner.event.partId === note.owner.event.partId) continue
+      visit(previous, note)
+    }
+    active.push(note)
+  }
+}
+
+function collectUnperformedMidiWarnings(
+  score: Score, timeline: PlaybackTimeline, ornamentExports: ReadonlyMap<string, OrnamentExport>
+): MidiExportWarning[] {
   const graceEvents = new Set(timeline.events.filter(event => event.graceSegment === 'leading').map(event => event.eventId))
   const warnings: MidiExportWarning[] = []
   score.parts.forEach((part, partIndex) => {
@@ -218,23 +329,41 @@ function collectUnperformedMidiWarnings(score: Score, timeline: PlaybackTimeline
         // The existing clef diagnostic already explains whole-measure omission.
         if (isUnsupportedMidiClef(measure.clef.sign)) return
         measure.voices.forEach((voice, voiceIndex) => {
+          const voicePath = `part[${partIndex + 1}].staff[${staffIndex + 1}].measure[${measureIndex + 1}].voice[${voiceIndex + 1}]`
+          const pairStarts = new Map(voice.tremoloPairs?.map((pair, index) => [pair.startEventId, index + 1]))
+          const pairEnds = new Set(voice.tremoloPairs?.map(pair => pair.endEventId))
           voice.events.forEach((event, eventIndex) => {
             if (event.type !== 'note') return
             const source = { measureId: measure.id, measureNumber: measure.number }
-            const path = `part[${partIndex + 1}].staff[${staffIndex + 1}].measure[${measureIndex + 1}].voice[${voiceIndex + 1}].event[${eventIndex + 1}]`
+            const path = `${voicePath}.event[${eventIndex + 1}]`
             if (event.graceNotes?.length && !graceEvents.has(event.id)) warnings.push({
               code: 'unsupported-midi-grace',
               ...source,
               path: path + '.graceNotes',
               message: `Grace notes (${event.graceNotes.length}) are not performed in MIDI export; the main note is retained. Keep the project or MusicXML for notation.`
             })
-            if (event.ornaments?.includes('trill')) warnings.push({
+            const ornament = ornamentExports.get(event.id)
+            if (event.ornaments?.includes('trill') && !ornament) warnings.push({
               code: 'unsupported-midi-expression', ...source, path: path + '.ornaments',
               message: 'Notated trill is not expanded in MIDI export; the main notes are retained. Keep the project or MusicXML and compare exported playback.'
             })
-            if (event.tremolo?.type === 'single') warnings.push({
+            const pairIndex = pairStarts.get(event.id)
+            if (ornament?.omission && !pairEnds.has(event.id)) {
+              const reasons = {
+                overlap: 'a shared MIDI key conflicts with another note',
+                resolution: 'the ornament cannot fit into the available MIDI ticks',
+                'pitch-range': 'an auxiliary pitch is outside the MIDI range'
+              }
+              warnings.push({
+                code: 'unsupported-midi-expression', ornament: ornament.kind, ornamentOmission: ornament.omission,
+                ...source,
+                path: pairIndex ? `${voicePath}.tremoloPairs[${pairIndex}]` : path + (ornament.kind === 'tremolo' ? '.tremolo' : '.ornaments'),
+                message: `Notated ${ornament.kind} was exported as the main note at one or more occurrences because ${reasons[ornament.omission]}.`
+              })
+            }
+            if (event.tremolo?.type === 'single' && ornament?.kind !== 'tremolo') warnings.push({
               code: 'unsupported-midi-expression', ...source, path: path + '.tremolo',
-              message: `Single-note tremolo (marks=${event.tremolo.marks}) is not expanded in MIDI export; the main notes are retained. Keep the project or MusicXML and compare exported playback.`
+              message: `Single-event tremolo (marks=${event.tremolo.marks}) is not expanded in MIDI export; the main notes are retained. Keep the project or MusicXML and compare exported playback.`
             })
           })
         })
