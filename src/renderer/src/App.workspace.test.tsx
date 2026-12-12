@@ -1367,7 +1367,7 @@ describe('App component shell', () => {
 
   it.each(['cancel','failure','clean-success','replace-success','replace-error','edit-success'] as const)(
     'export.midi-warning-lifecycle %s keeps completed reports and current native state scoped correctly', async outcome => {
-      window.history.replaceState({}, '', '/?fixture=release-test')
+      window.history.replaceState({}, '', '/')
       const { createMidiWarningScore, midiWarningRestOracle } = await import('../../testing/midi-warning-fixture')
       const { createNativeProject, encodeNativeProject, decodeNativeProject } = await import('../../project/schema')
       const source = createMidiWarningScore('percussion'), expected = structuredClone(source)
@@ -1379,7 +1379,7 @@ describe('App component shell', () => {
       render(<App />)
       const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
       const outputs = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
-      openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 열기'}))
+      fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
       await screen.findByText(source.title);await act(async () => {})
       openStudioWorkspace('내보내기');fireEvent.click(outputs().getByRole('button',{name:'MIDI 내보내기'}))
       await screen.findByRole('region',{name:'MIDI 경고 상세'})
@@ -1395,7 +1395,8 @@ describe('App component shell', () => {
         expect(playbackMockState.lastScore?.parts[1]?.staves[0]?.measures[0]?.clef).toEqual({sign:'G',line:2})
         expected.parts[1]!.staves[0]!.measures[0]!.clef = {sign:'G',line:2}
       }
-      openStudioWorkspace('내보내기');fireEvent.click(outputs().getByRole('button',{name:'MIDI 내보내기'}))
+      if (outcome === 'clean-success') openStudioWorkspace('내보내기')
+      fireEvent.click(outputs().getByRole('button', { name: 'MIDI 내보내기' }))
       await waitFor(() => expect(window.inC.midi.save).toHaveBeenCalledTimes(1))
       const bytes = [...vi.mocked(window.inC.midi.save).mock.calls[0]![0].contents]
       if (outcome.startsWith('replace-')) {
@@ -1405,9 +1406,10 @@ describe('App component shell', () => {
         await screen.findByText(replacement.title);await act(async () => {})
         Object.assign(expected,replacement)
       } else if (outcome === 'edit-success') {
-        fireEvent.click(screen.getByRole('button',{name:'악보 제목 수정'}))
-        fireEvent.change(screen.getByLabelText('악보 제목'),{target:{value:'MIDI 이후 편집'}})
-        fireEvent.keyDown(screen.getByLabelText('악보 제목'),{key:'Enter'})
+        const title = within(document.querySelector<HTMLElement>('.score-title')!)
+        fireEvent.click(title.getByRole('button', { name: '악보 제목 수정' }))
+        fireEvent.change(title.getByRole('textbox', { name: '악보 제목' }),{target:{value:'MIDI 이후 편집'}})
+        fireEvent.keyDown(title.getByRole('textbox', { name: '악보 제목' }),{key:'Enter'})
         expected.title='MIDI 이후 편집'
       }
       const status = document.querySelector('.editor-status > span:last-child')!.textContent
@@ -1423,7 +1425,7 @@ describe('App component shell', () => {
       } else if (outcome.startsWith('replace-') || outcome === 'cancel') expect(document.querySelector('.editor-status > span:last-child')!.textContent).toBe(status)
       else if (outcome === 'failure') expect(screen.getByText('Expected MIDI request failure')).toBeInTheDocument()
       expect(vi.mocked(window.inC.midi.save).mock.calls[0]![0].contents).toEqual(bytes)
-      openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 저장'}))
+      fireEvent.keyDown(window, { code: 'KeyS', ctrlKey: true })
       await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(1))
       expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score).toEqual(JSON.parse(JSON.stringify(expected)))
     }
@@ -1434,25 +1436,24 @@ describe('App component shell', () => {
     'newer-error-older-success', 'newer-cancel-older-success',
     'older-success-newer-error', 'older-error-newer-success'
   ] as const)('export.midi-request-order %s retains latest-request feedback and current editing state', async order => {
-    window.history.replaceState({}, '', '/?fixture=release-test')
+    window.history.replaceState({}, '', '/')
     const { createMidiWarningScore } = await import('../../testing/midi-warning-fixture')
     const { createNativeProject, encodeNativeProject, decodeNativeProject } = await import('../../project/schema')
     const source = createMidiWarningScore('percussion')
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/order.chromatics',fileName:'order.chromatics',contents:encodeNativeProject(createNativeProject(source))})
     vi.mocked(window.inC.midi.save).mockResolvedValueOnce({fileName:'prior.mid'})
     const { App } = await import('./App');render(<App />)
-    const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
     const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
-    openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 열기'}))
+    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
     await screen.findByText(source.title);await act(async () => {})
     openStudioWorkspace('내보내기');fireEvent.click(exportTools().getByRole('button',{name:'MIDI 내보내기'}))
     await waitFor(() => expect(document.querySelector('section[aria-label="MIDI 경고 상세"]')).toBeVisible())
-    fireEvent.click(screen.getByRole('button',{name:'악보 제목 수정'}))
-    fireEvent.change(screen.getByLabelText('악보 제목'),{target:{value:'내보내기 순서 검사'}})
-    fireEvent.keyDown(screen.getByLabelText('악보 제목'),{key:'Enter'})
+    const title = within(document.querySelector<HTMLElement>('.score-title')!)
+    fireEvent.click(title.getByRole('button', { name: '악보 제목 수정' }))
+    fireEvent.change(title.getByRole('textbox', { name: '악보 제목' }),{target:{value:'내보내기 순서 검사'}})
+    fireEvent.keyDown(title.getByRole('textbox', { name: '악보 제목' }),{key:'Enter'})
     const pending: {resolve:(value:{fileName:string}|null)=>void;reject:(error:Error)=>void}[] = []
     vi.mocked(window.inC.midi.save).mockReset().mockImplementation(() => new Promise((resolve,reject)=>pending.push({resolve,reject})))
-    openStudioWorkspace('내보내기')
     fireEvent.click(exportTools().getByRole('button',{name:'MIDI 내보내기'}))
     fireEvent.click(exportTools().getByRole('button',{name:'MIDI 내보내기'}))
     await waitFor(()=>expect(pending).toHaveLength(2))
@@ -1488,7 +1489,7 @@ describe('App component shell', () => {
     expect(document.querySelector('.studio-document')).toHaveTextContent('저장하지 않은 변경')
     expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-address',selection)
     expect(vi.mocked(window.inC.midi.save).mock.calls.map(call=>call[0].contents)).toEqual(bytes)
-    openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 저장'}))
+    fireEvent.keyDown(window, { code: 'KeyS', ctrlKey: true })
     await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score).toEqual({...source,title:'내보내기 순서 검사'})
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true});fireEvent.keyDown(window,{code:'KeyS',ctrlKey:true})
