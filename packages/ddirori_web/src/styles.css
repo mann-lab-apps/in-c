@@ -100,6 +100,7 @@
 .ddirori .dd-button--secondary:active:not(:disabled),.ddirori .dd-button--quiet:active:not(:disabled),.ddirori .dd-button--danger:active:not(:disabled){background:var(--dd-interaction-pressed)}
 .ddirori .dd-button[aria-pressed="true"]:not(:disabled){background:var(--dd-selection);color:var(--dd-on-selection)}
 .ddirori .dd-button[aria-pressed="true"]:active:not(:disabled){border-color:var(--dd-control-border)}
+.ddirori .dd-button[aria-busy="true"][aria-disabled="true"]{background:var(--dd-disabled);color:var(--dd-on-disabled);cursor:default;border-color:var(--dd-border)}
 .ddirori .dd-banner--info{border-color:var(--dd-info)}
 .ddirori .dd-banner--info .dd-banner-symbol{color:var(--dd-info)}
 

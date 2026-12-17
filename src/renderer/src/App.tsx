@@ -1,5 +1,5 @@
 import { resolveNotePointerOwner } from './notation/note-pointer-owner'
-import type { MusicXmlOrigin, ScoreFile } from '../../preload'
+import type { MusicXmlOrigin, SavedScoreFile, ScoreFile } from '../../preload'
 import { ZodError } from 'zod'
 import { readPaletteEventInk } from './notation/palette-event-ink'
 import { tupletInputLabel } from './editor/tuplet-labels'
@@ -13,6 +13,9 @@ import { buildGraceConversion } from './editor/grace-conversion'
 import { buildEmptyVoiceMove } from './editor/empty-voice-move'
 import { StudioVoiceMoveProperties } from './StudioVoiceMoveProperties'
 import { studioWindowTitle } from '../../desktop-identity'
+import {
+  invalidRecentIndexMessage, invalidRecentRegistrationTargetMessage, recentRegistrationRevisionMismatchMessage
+} from '../../desktop-recent-index'
 import { readScoreVoiceNumber, sortScoreVoices } from '../../score-core/voice-order'
 import { resolveSameStaffVoicePresentation } from './notation/visual-state'
 import { expandScoreRepeatsForMusicXml } from '../../musicxml/expand-repeats'
@@ -20,7 +23,11 @@ import { buildMusicXmlPageDefaults } from '../../musicxml/page-layout'
 import { musicXmlPrintBreaksKey } from '../../musicxml/serialize'
 import { tempoEventsForMusicXml } from '../../musicxml/tempo-measure-reference'
 import { createAlignedTempoMeasureResolver } from '../../score-core/measure-reference'
-import { collectPartRepeatProjectionWarnings, createMusicXmlRepeatConflictError, MusicXmlRepeatConflictError, type StudioPartRepeatProjectionWarning } from './editor/musicxml-repeat-conflicts'
+import {
+  collectMusicXmlRepeatPlaybackWarnings, collectPartRepeatProjectionWarnings,
+  createMusicXmlRepeatConflictError, MusicXmlRepeatConflictError,
+  type StudioPartRepeatProjectionWarning, type StudioRepeatPlaybackWarning
+} from './editor/musicxml-repeat-conflicts'
 import { preparePartSwingExport, partSwingProjectionSummary, partSwingProjectionMessagePrefix, type StudioPartSwingProjectionWarning } from './editor/part-swing-export'
 import { preparePartTempoExport } from './editor/part-tempo-export'
 import { describeEmptyMusicXmlMeasure } from './editor/musicxml-empty-measure'
@@ -146,6 +153,8 @@ import {
   buildTieCommand,
   collectMeasureNavigation,
   collectNavigationRepeatSettings,
+  createScoreRepeatPlaybackPlan,
+  scoreNavigationPlaybackIssue,
   collectUnsupportedChordTieWarnings,
   createFullMeasureRest,
   createMeasure,
@@ -454,6 +463,7 @@ type MusicXmlReportWarning =
   | MusicXmlExportReport['warnings'][number]
   | StudioPartRepeatProjectionWarning
   | StudioPartSwingProjectionWarning
+  | StudioRepeatPlaybackWarning
 
 interface MusicXmlReportPanelState {
   snapshotId: number
@@ -473,12 +483,33 @@ interface StudioFileStatus {
   tone: 'neutral' | 'error'
   message: string
   details?: StudioOperationDiagnostic
+  autosaveFailure?: StudioOperationDiagnostic
+  documentAction?: Pick<StudioFileStatus, 'message' | 'details'>
+  recentRegistrationComplete?: true
+  recentRegistration?: {
+    file: Pick<RecentMusicXmlFile, 'filePath' | 'fileName' | 'format'>
+    expectedRevision?: string
+    archivedPath?: string
+  }
+}
+
+type DraftSaveOwner =
+  | { kind: 'metadata'; session: number }
+  | { kind: 'lyric'; eventId: string; verse: number }
+  | { kind: 'tempo'; session: symbol }
+
+interface BlockedDraftSave {
+  documentKey: number
+  owner: DraftSaveOwner
+  writeSequenceAtBlock: number
+  status: StudioFileStatus
 }
 
 const pngDiagnosticSelector = '[aria-label="PNG 출력 기술 정보"]'
 const pngStatusDiagnosticSelector = `.studio-status__technical ${pngDiagnosticSelector}`
 type DiagnosticTextPoint = { part: 'meta' | 'message'; offset: number }
 const midiExportFailureMessage = 'MIDI 내보내기를 완료하지 못했습니다. 다시 시도하거나 기술 정보를 확인해 주세요.'
+const autosaveFailureMessage = '자동저장에 실패했습니다. 편집 내용은 유지됩니다. 프로젝트 파일로 저장해 주세요.'
 
 function isReadingFileStatus(message: string): boolean {
   const details = document.querySelector('.studio-status__technical')
@@ -572,6 +603,7 @@ function describeMusicXmlRecentUpdateFailure(error: unknown) {
 
 type ScoreViewMode = 'score' | 'part'
 const concertPitchDraftMessage = '편집 중인 입력을 완료하거나 취소한 뒤 실음 보기를 켜 주세요.'
+const draftActionMessage = (instruction: string) => `미확정 입력을 확정하거나 취소한 뒤 ${instruction}`
 const paletteClefMime = 'application/x-ddirori-studio-clef'
 const paletteKeyMime = 'application/x-ddirori-studio-key'
 const paletteMeasureMimes = { clef: paletteClefMime, key: paletteKeyMime, time: 'application/x-ddirori-studio-time', dynamic: 'application/x-ddirori-studio-dynamic', articulation: 'application/x-ddirori-studio-articulation', ornament: 'application/x-ddirori-studio-ornament', pause: 'application/x-ddirori-studio-pause' } as const
@@ -895,14 +927,14 @@ function scrollWorkspaceTargetIntoView(target: Element, readingPosition?: Range)
 export const App = () => {
   const [documentDrafts] = useState(createDocumentDraftRegistry)
   const revealPendingDraft = useRef<(pending: PendingDocumentDraft) => void>(() => {})
-  const allowConfirmedDocumentInput = useCallback(() => {
+  const allowConfirmedDocumentInput = useCallback((reveal = revealPendingDraft.current) => {
     const pending = documentDrafts.findPending()
     if (!pending) return true
     // An explicit command may reveal its pending field; ending an IME session
     // by moving focus is not a substitute for the user's confirmation.
     if (!pending.isComposing()) {
       pending.onBlocked()
-      revealPendingDraft.current(pending)
+      reveal(pending)
     }
     return false
   }, [documentDrafts])
@@ -1128,6 +1160,12 @@ export const App = () => {
   const applicationMenusRef = useRef<readonly StudioMenuDefinition[]>([])
   const [nativeBackupsOpen, setNativeBackupsOpen] = useState(false)
   const backupRequest = useRef(0)
+  const backupDraftFocus = useRef<{
+    input: HTMLInputElement
+    generation: number
+    request: number
+    viewportIntent: number
+  }>(undefined)
   const [partMixer, setPartMixer] =
     useState<PlaybackPartMixerMap>(readStoredPartMixer)
   const paletteWorkspace=useStudioPaletteWorkspace()
@@ -1336,11 +1374,21 @@ export const App = () => {
     notice?: string
     autosaveAfterReading?: { next: StudioFileStatus | undefined }
   }>()
-  const allowDocumentReplacement = useCallback((instruction: string) => {
-    if (allowConfirmedDocumentInput()) return true
-    setFileStatus({ tone: 'neutral', message: `미확정 입력을 확정하거나 취소한 뒤 ${instruction}` })
-    return false
-  }, [allowConfirmedDocumentInput])
+  const currentFileStatus = useRef(fileStatus)
+  currentFileStatus.current = fileStatus
+  const showDocumentActionResult = useCallback((result: Pick<StudioFileStatus, 'tone' | 'message' | 'details'>, beforeDraftGuard?: typeof fileStatus) => {
+    setFileStatus(current => {
+      // A draft field may synchronously report its own guidance before returning to the document command.
+      const registration = current?.recentRegistration || current?.recentRegistrationComplete ? current : beforeDraftGuard
+      if (!registration?.recentRegistration && !registration?.recentRegistrationComplete) return result
+      const deferred = registration.autosaveAfterReading?.next
+      return {
+        ...registration,
+        documentAction: result,
+        autosaveAfterReading: deferred ? { next: { ...deferred, documentAction: result } } : registration.autosaveAfterReading
+      }
+    })
+  }, [])
   const [musicXmlReport, setMusicXmlReport] =
     useState<MusicXmlReportPanelState>()
   const [autosaveRevision, setAutosaveRevision] = useState(0)
@@ -1558,10 +1606,9 @@ export const App = () => {
     [score, selection, activeSpanReference, spanViewKey, documentGeneration.current])
   const liveSpanDragContext = useRef(spanDragContext)
   liveSpanDragContext.current = spanDragContext
-  const currentFileStatus = useRef(fileStatus)
-  currentFileStatus.current = fileStatus
   const fileWriteSequence = useRef(0)
   const displayedFileWrite = useRef(0)
+  const displayedRegistrationExport = useRef(0)
   const canShowFileWriteFeedback = useCallback((request: number, generation: number) =>
     generation === documentGeneration.current && request >= displayedFileWrite.current, [])
   const claimFileWriteFeedback = useCallback((request: number, generation: number) => {
@@ -1570,23 +1617,45 @@ export const App = () => {
     displayedFileWrite.current = request
     return true
   }, [canShowFileWriteFeedback])
-  const metadataSaveGuidance = useRef<{
-    documentKey: number
-    session: number
-    writeSequenceAtBlock: number
-    status: NonNullable<typeof fileStatus>
-  } | undefined>(undefined)
-  const canShowExportFeedback = useCallback((request: number, generation: number) => {
+  const blockedDraftSave = useRef<BlockedDraftSave | undefined>(undefined)
+  const showBlockedDraftSave = useCallback((owner: DraftSaveOwner, message: string) => {
+    const status = { tone: 'neutral' as const, message: `${message} ${draftSaveGuidance}` }
+    blockedDraftSave.current = {
+      documentKey: documentGeneration.current,
+      owner,
+      writeSequenceAtBlock: fileWriteSequence.current,
+      status
+    }
+    showDocumentActionResult(status)
+  }, [showDocumentActionResult])
+  const allowConfirmedInputForAction = useCallback((message: string, reveal?: (pending: PendingDocumentDraft) => void) => {
+    const beforeDraftGuard = currentFileStatus.current
+    const beforeBlocked = blockedDraftSave.current
+    if (allowConfirmedDocumentInput(reveal)) return true
+    const status = { tone: 'neutral' as const, message }
+    const blocked = blockedDraftSave.current
+    // When this command revealed a tracked draft, resolving it also clears
+    // the command-specific instruction displayed in place of the Save notice.
+    if (blocked && blocked !== beforeBlocked) blockedDraftSave.current = { ...blocked, status }
+    showDocumentActionResult(status, beforeDraftGuard)
+    return false
+  }, [allowConfirmedDocumentInput, showDocumentActionResult])
+  const claimExportFeedback = useCallback((request: number, generation: number, options?: { preserveFileWrite?: boolean }) => {
     // Keep a later blocked Save's guidance until its draft is resolved.
-    const guidance = metadataSaveGuidance.current
+    const guidance = blockedDraftSave.current
     if (guidance?.documentKey === generation && guidance.writeSequenceAtBlock >= request) return false
-    return canShowFileWriteFeedback(request, generation)
-  }, [canShowFileWriteFeedback])
-  const claimExportFeedback = useCallback((request: number, generation: number) => {
-    if (!canShowExportFeedback(request, generation)) return false
-    displayedFileWrite.current = request
+    if (!canShowFileWriteFeedback(request, generation)) return false
+    const shown = currentFileStatus.current
+    if (shown?.recentRegistration || shown?.recentRegistrationComplete) {
+      // Order the accompanying export notices without invalidating the save
+      // sequence that owns the outstanding registration.
+      if (request < displayedRegistrationExport.current) return false
+      displayedRegistrationExport.current = request
+    } else if (!options?.preserveFileWrite) {
+      displayedFileWrite.current = request
+    }
     return true
-  }, [canShowExportFeedback])
+  }, [canShowFileWriteFeedback])
   const saveInFlight = useRef(false)
   const activeFileSave = useRef<{ generation: number; kind: 'project' | 'musicxml'; previousStatus: typeof fileStatus } | undefined>(undefined)
   const activeMusicXmlCopy = useRef<{ generation: number; previousStatus: typeof fileStatus } | undefined>(undefined)
@@ -1685,6 +1754,7 @@ export const App = () => {
   const [recentMusicXmlFiles, setRecentMusicXmlFiles] = useState<
     RecentMusicXmlFile[]
   >([])
+  const [recentIndexRepair, setRecentIndexRepair] = useState<'available' | 'busy'>()
   useEffect(() => {
     const owner = startupFeedbackOwner.current
     const banner = startupFeedbackBanner.current
@@ -2194,12 +2264,12 @@ export const App = () => {
       const promoted=activeMeasureTextRequest.family==='dynamics'&&
         score.dynamics?.find(mark=>mark.measureId===focusedMeasureTextObject.measureId)?.id===focusedMeasureTextObject.id
         ?score.dynamics?.find(mark=>mark.measureId===focusedMeasureTextObject.measureId&&mark.id!==focusedMeasureTextObject.id):undefined
-      setFileStatus({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'
+      showDocumentActionResult({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'
         ?`선택한 셈여림을 지웠습니다.${promoted?` 이 마디의 다음 셈여림(${promoted.value})을 표시·재생합니다.`:''}`
         :`선택한 ${measureTextLabels[activeMeasureTextRequest.family]}를 지웠습니다.`})
     }
     return true
-  },[activeMeasureTextRequest,focusedMeasureTextObject,score.rehearsalMarks,score.systemTexts,score.staffTexts,score.expressionTexts,score.harmonies,score.dynamics,executeCommand])
+  },[activeMeasureTextRequest,focusedMeasureTextObject,score.rehearsalMarks,score.systemTexts,score.staffTexts,score.expressionTexts,score.harmonies,score.dynamics,executeCommand,showDocumentActionResult])
 
   const selectSpan = useCallback((reference?: SpanReference) => {
     if (!reference) {
@@ -2857,10 +2927,15 @@ export const App = () => {
       })
       .catch((error) => {
         if (!cancelled && generation === documentGeneration.current && intent === documentOpenIntent.current) {
+          const message = getErrorMessage(error)
+          const repairable = message.includes(invalidRecentIndexMessage)
+          if (repairable) setRecentIndexRepair('available')
           setFileStatus({
             tone: 'error',
-            message: '최근 악보 목록을 불러오지 못했습니다. 프로젝트 파일을 직접 열거나 새 악보로 시작해 주세요.',
-            details: { operation: '최근 악보 목록', message: getErrorMessage(error) }
+            message: repairable
+              ? '최근 악보 목록을 불러오지 못했습니다. 손상된 파일을 보관한 뒤 새 목록을 시작할 수 있습니다.'
+              : '최근 악보 목록을 불러오지 못했습니다. 프로젝트 파일을 직접 열거나 새 악보로 시작해 주세요.',
+            details: { operation: '최근 악보 목록', message }
           })
         }
       })
@@ -2887,6 +2962,21 @@ export const App = () => {
       const shown = currentFileStatus.current
       const reader = shown && isReadingFileStatus(shown.message) ? shown : undefined
       setFileStatus(status => {
+        if (status?.recentRegistration || status?.recentRegistrationComplete) {
+          const autosaveFailure = next?.details
+          if (status.autosaveFailure === autosaveFailure) return status
+          const updated = { ...status, autosaveFailure, notice: undefined, autosaveAfterReading: undefined }
+          if (status.autosaveFailure && status === reader) {
+            return {
+              ...status,
+              notice: next
+                ? '자동저장에 다시 실패했습니다. 이전 오류 안내를 보고 있습니다.'
+                : '자동저장 복구본을 갱신했습니다. 이전 오류 안내를 보고 있습니다.',
+              autosaveAfterReading: { next: updated }
+            }
+          }
+          return updated
+        }
         const showingAutosave = status?.details?.operation === '자동저장'
         if (!next && !showingAutosave) {
           if (!status?.autosaveAfterReading) return status
@@ -2918,7 +3008,7 @@ export const App = () => {
         publishAutosaveStatus()
       }).catch((error) => publishAutosaveStatus({
         tone: 'error',
-        message: '자동저장에 실패했습니다. 편집 내용은 유지됩니다. 프로젝트 파일로 저장해 주세요.',
+        message: autosaveFailureMessage,
         details: { operation: '자동저장', message: getErrorMessage(error) }
       }))
     }, 1200)
@@ -2992,6 +3082,7 @@ export const App = () => {
       return
     }
 
+    const { project, musicXmlOrigin } = recoverySnapshot
     beginDocumentOpen()
     playback.stop()
     documentGeneration.current += 1
@@ -3016,11 +3107,20 @@ export const App = () => {
       recoverySnapshot.project?.view.mode === 'part' ? recoverySnapshot.project.view.partId : undefined))
     pendingStartupRecovery.current = false
     setRecoverySnapshot(undefined)
-    currentMusicXmlFileRef.current = recoverySnapshot.musicXmlOrigin ? { origin: recoverySnapshot.musicXmlOrigin } : undefined
+    currentMusicXmlFileRef.current = musicXmlOrigin ? { origin: musicXmlOrigin, preserveSource: true } : undefined
     setStartScreenVisible(false)
+    let message = project
+      ? '프로젝트 복구본을 열었습니다. 새 파일로 저장해 주세요.'
+      : '복구본을 열었습니다. 필요한 경우 MusicXML로 내보내 주세요.'
+    if (musicXmlOrigin) {
+      message = project
+        ? '프로젝트 복구본을 열었습니다. 새 프로젝트 파일로 저장해 주세요.'
+        : '복구본을 열었습니다.'
+      message += ' MusicXML 원본은 보호됩니다. MusicXML을 저장하거나 내보낼 때는 별도 경로를 선택해 주세요.'
+    }
     setFileStatus({
       tone: 'neutral',
-      message: withNativeInputModeNotice(recoverySnapshot.project ? '프로젝트 복구본을 열었습니다. 새 파일로 저장해 주세요.' : '복구본을 열었습니다. 필요한 경우 MusicXML로 내보내 주세요.', recoverySnapshot.project)
+      message: withNativeInputModeNotice(message, project)
     })
   }, [beginDocumentOpen, playback, recoverySnapshot])
 
@@ -3082,16 +3182,45 @@ export const App = () => {
     if (scoreViewMode === 'part' && partId) setSelectedScoreViewPartId(partId)
   }, [applyEditorCommand, noteInputState, redoStack, selection, scoreViewMode,activeMeasureTextRequest,isConcertReadOnly])
 
-  const resolveMetadataSaveGuidance = useCallback((draft: MetadataEdit | undefined, message: string) => {
-    const owner = metadataSaveGuidance.current
-    if (!draft || !owner || owner.documentKey !== documentGeneration.current ||
-      owner.documentKey !== draft.documentKey || owner.session !== draft.session) return
-    metadataSaveGuidance.current = undefined
+  const resolveBlockedDraftSave = useCallback((blocked: BlockedDraftSave, message: string) => {
+    if (blocked !== blockedDraftSave.current || blocked.documentKey !== documentGeneration.current) return
+    blockedDraftSave.current = undefined
     // A later IO result can contain the same instruction as a historical
     // snapshot advisory. Only replace this exact draft-owned status object.
     // The updater also handles block + Escape in the same React batch.
-    setFileStatus(current => current === owner.status ? { tone: 'neutral', message } : current)
+    const result = { tone: 'neutral' as const, message }
+    setFileStatus(current => {
+      if (current === blocked.status) return result
+      if (current?.documentAction !== blocked.status) return current
+      const deferred = current.autosaveAfterReading?.next
+      return {
+        ...current,
+        documentAction: result,
+        autosaveAfterReading: deferred?.documentAction === blocked.status
+          ? { next: { ...deferred, documentAction: result } }
+          : current.autosaveAfterReading
+      }
+    })
   }, [])
+
+  const resolveMetadataSaveGuidance = useCallback((draft: MetadataEdit | undefined, message: string) => {
+    const blocked = blockedDraftSave.current
+    if (!draft || blocked?.owner.kind !== 'metadata' ||
+      blocked.documentKey !== draft.documentKey || blocked.owner.session !== draft.session) return
+    resolveBlockedDraftSave(blocked, message)
+  }, [resolveBlockedDraftSave])
+
+  const resolveLyricSaveGuidance = useCallback((eventId: string, verse: number, message: string) => {
+    const blocked = blockedDraftSave.current
+    if (blocked?.owner.kind !== 'lyric' || blocked.owner.eventId !== eventId || blocked.owner.verse !== verse) return
+    resolveBlockedDraftSave(blocked, message)
+  }, [resolveBlockedDraftSave])
+
+  const resolveTempoSaveGuidance = useCallback((session: symbol, result: 'confirm' | 'cancel') => {
+    const blocked = blockedDraftSave.current
+    if (blocked?.owner.kind !== 'tempo' || blocked.owner.session !== session) return
+    resolveBlockedDraftSave(blocked, result === 'confirm' ? '빠르기 입력을 확인했습니다.' : '빠르기 입력을 취소했습니다.')
+  }, [resolveBlockedDraftSave])
 
   const beginMetadataEdit = useCallback(
     (field: MetadataField, returnTarget?: HTMLButtonElement) => {
@@ -3162,13 +3291,13 @@ export const App = () => {
           composer
         })
       ) {
-        setFileStatus({
+        showDocumentActionResult({
           tone: 'neutral',
           message: '악보 정보를 수정했습니다.'
         })
       }
     },
-    [executeCommand, score.composer, score.title, score.parts, metadataEdit, resolveMetadataSaveGuidance]
+    [executeCommand, score.composer, score.title, score.parts, metadataEdit, resolveMetadataSaveGuidance, showDocumentActionResult]
   )
 
   const metadataSaveGuard = {
@@ -3183,14 +3312,7 @@ export const App = () => {
     },
     onBlocked: () => {
       if (!metadataEdit || metadataEdit.documentKey !== documentGeneration.current || metadataEdit.session !== metadataSession.current) return
-      const status = { tone: 'neutral' as const, message: `악보 정보 입력을 확인해 주세요. ${draftSaveGuidance}` }
-      metadataSaveGuidance.current = {
-        documentKey: metadataEdit.documentKey,
-        session: metadataEdit.session,
-        writeSequenceAtBlock: fileWriteSequence.current,
-        status
-      }
-      setFileStatus(status)
+      showBlockedDraftSave({ kind: 'metadata', session: metadataEdit.session }, '악보 정보 입력을 확인해 주세요.')
     }
   }
 
@@ -3245,7 +3367,7 @@ export const App = () => {
   )
 
   const openNewScoreWizard = useCallback(() => {
-    if (!allowDocumentReplacement('새 악보를 만들어 주세요.')) return
+    if (!allowConfirmedInputForAction(draftActionMessage('새 악보를 만들어 주세요.'))) return
     if (
       !isFixtureMode() &&
       !shouldReplaceCurrentScore(
@@ -3267,7 +3389,7 @@ export const App = () => {
     setNewScoreMeterError(undefined)
     setNewScoreCountError(undefined)
     setNewScoreDraft(draft)
-  }, [allowDocumentReplacement, autosaveRevision, playback.tempo, beginDocumentOpen])
+  }, [allowConfirmedInputForAction, autosaveRevision, playback.tempo, beginDocumentOpen])
 
   const cancelNewScoreWizard = useCallback(() => {
     const root = document.querySelector('.app-shell')
@@ -3708,14 +3830,14 @@ export const App = () => {
     (movement: PitchMovement, direction: -1 | 1) => {
       const command = buildPitchMovementCommand(score, selection, movement, direction)
       if (!command) {
-        setFileStatus({ tone: 'error', message: '선택한 음표 또는 화음을 이동할 수 없습니다. 음높이 범위를 확인해 주세요.' })
+        showDocumentActionResult({ tone: 'error', message: '선택한 음표 또는 화음을 이동할 수 없습니다. 음높이 범위를 확인해 주세요.' })
         return
       }
       if (executeCommand(command) && eventLocation?.event.type === 'note' && (eventLocation.event.pitches?.length ?? 0) > 1) {
-        setFileStatus({ tone: 'neutral', message: '선택한 화음의 모든 음을 이동했습니다.' })
+        showDocumentActionResult({ tone: 'neutral', message: '선택한 화음의 모든 음을 이동했습니다.' })
       }
     },
-    [executeCommand, score, selection, eventLocation]
+    [executeCommand, score, selection, eventLocation, showDocumentActionResult]
   )
 
   const respellEnharmonically = useCallback(() => {
@@ -3936,10 +4058,11 @@ export const App = () => {
   const convertSelectionToRest = useCallback(() => {
     if (selection.type === 'range') {
       const result = buildRangeRestResult(score, selection)
+      if (result.command && !allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
       if (executeCommand(result.command)) {
         setMode('select')
         setNoteInputState(undefined)
-        setFileStatus({
+        showDocumentActionResult({
           tone: 'neutral',
           message: result.convertedNoteCount
             ? `${result.convertedNoteCount}개 음표를 쉼표로 바꿨습니다.`
@@ -3948,7 +4071,7 @@ export const App = () => {
         return
       }
 
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'error',
         message: result.blockedByOctaveEndpoint ? octaveRestConflictMessage() :
           result.blockedByLinkedNote ? linkedRangeRestConflict :
@@ -3958,7 +4081,7 @@ export const App = () => {
     }
 
     if (selection.type !== 'event' || !eventLocation) {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'error',
         message: '쉼표로 바꿀 음표를 선택해 주세요.'
       })
@@ -3966,7 +4089,7 @@ export const App = () => {
     }
 
     if (eventLocation.event.type === 'rest') {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: '이미 쉼표가 선택되어 있습니다.'
       })
@@ -3975,30 +4098,25 @@ export const App = () => {
 
     const octaveConflict = describeOctaveRestConflict(score, eventLocation.event.id)
     if (octaveConflict) {
-      setFileStatus({ tone: 'error', message: octaveConflict })
+      showDocumentActionResult({ tone: 'error', message: octaveConflict })
       return
     }
 
-    if (
-      executeCommand(
-        buildRestEntryCommand(
-          score,
-          selection,
-          eventLocation.event.duration,
-          () => createInputId('event')
-        )
-      )
-    ) {
+    const command = buildRestEntryCommand(
+      score, selection, eventLocation.event.duration, () => createInputId('event')
+    )
+    if (command && !allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
+    if (executeCommand(command)) {
       setMode('select')
       setNoteInputState(undefined)
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: '음표를 쉼표로 바꿨습니다.'
       })
     } else if (selectedCompoundTupletNote) {
-      setFileStatus({ tone: 'error', message: compoundTupletRestConflict })
+      showDocumentActionResult({ tone: 'error', message: compoundTupletRestConflict })
     }
-  }, [eventLocation, executeCommand, score, selectedCompoundTupletNote, selection])
+  }, [allowConfirmedInputForAction, eventLocation, executeCommand, score, selectedCompoundTupletNote, selection, showDocumentActionResult])
 
   const clearMeasureContents = useCallback((measureId: string) => {
     const result = buildClearMeasureContents(score, measureId, () => createInputId('event'))
@@ -4063,7 +4181,7 @@ export const App = () => {
     if (deleteSelectedEventMark() || deleteSelectedMeasureText()) return
     if (measureMarkingPlan) {
       if (!measureMarkingPlan.deleteCommand) {
-        if (markingDeleteReason) setFileStatus({
+        if (markingDeleteReason) showDocumentActionResult({
           tone: markingTargetReason ? 'neutral' : 'error',
           message: markingDeleteReason
         })
@@ -4071,7 +4189,7 @@ export const App = () => {
       }
 
       if (executeCommand(measureMarkingPlan.deleteCommand)) {
-        setFileStatus({
+        showDocumentActionResult({
           tone: 'neutral',
           message: `${describeSelectionObjectFilter(selectionObjectTypeFilter)} 표기를 지웠습니다.`
         })
@@ -4088,15 +4206,16 @@ export const App = () => {
 
     const { command, convertedNoteCount, filteredEventCount, deleteBlockedBy } = eventDeleteResult
     if (!command) {
-      if (eventDeleteReason) setFileStatus({
+      if (eventDeleteReason) showDocumentActionResult({
         tone: deleteBlockedBy === 'unchanged-rest' ? 'neutral' : 'error',
         message: eventDeleteReason
       })
       return
     }
 
+    if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
     applyEventClear(command, selection)
-    setFileStatus({
+    showDocumentActionResult({
       tone: 'neutral',
       message: convertedNoteCount
         ? `${convertedNoteCount}개 음표를 쉼표로 바꿨습니다.`
@@ -4109,6 +4228,7 @@ export const App = () => {
           : '음표를 지웠습니다.'
     })
   }, [
+    allowConfirmedInputForAction,
     eventLocation,
     eventDeleteResult,
     eventDeleteReason,
@@ -4120,6 +4240,7 @@ export const App = () => {
     deleteSelectedMeasureText,
     executeCommand,
     applyEventClear,
+    showDocumentActionResult,
     isConcertReadOnly,
     selectedCompoundTupletNote,
     selection,
@@ -4241,11 +4362,11 @@ export const App = () => {
       const clipboard=focusedMeasureTextObject&&buildSingleMeasureTextClipboard(score,activeMeasureTextRequest.family,focusedMeasureTextObject.id)
       if(!clipboard)return
       setMeasureMarkingClipboard(clipboard);setRangeClipboard(undefined)
-      setFileStatus({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'?'셈여림 1개를 복사했습니다. 붙여넣으면 선택한 보표의 마디 전체 셈여림을 교체합니다.':`선택한 ${measureTextLabels[activeMeasureTextRequest.family]} 1개를 복사했습니다. 대상 마디나 음표를 선택해 추가하세요.`});return
+      showDocumentActionResult({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'?'셈여림 1개를 복사했습니다. 붙여넣으면 선택한 보표의 마디 전체 셈여림을 교체합니다.':`선택한 ${measureTextLabels[activeMeasureTextRequest.family]} 1개를 복사했습니다. 대상 마디나 음표를 선택해 추가하세요.`});return
     }
     if (measureMarkingPlan) {
       if (!measureMarkingPlan.clipboard) {
-        if (markingCopyReason) setFileStatus({
+        if (markingCopyReason) showDocumentActionResult({
           tone: markingTargetReason ? 'neutral' : 'error',
           message: markingCopyReason
         })
@@ -4254,7 +4375,7 @@ export const App = () => {
 
       setMeasureMarkingClipboard(measureMarkingPlan.clipboard)
       setRangeClipboard(undefined)
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: `${describeSelectionObjectFilter(selectionObjectTypeFilter)} 표기를 복사했습니다.`
       })
@@ -4262,14 +4383,14 @@ export const App = () => {
     }
 
     if (pendingMeasureCopyReason) {
-      setFileStatus({ tone: 'neutral', message: pendingMeasureCopyReason })
+      showDocumentActionResult({ tone: 'neutral', message: pendingMeasureCopyReason })
       return
     }
 
     const clipboard = rangeCopyResult.clipboard
 
     if (!clipboard) {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'error',
         message: rangeCopyReason ?? '같은 보표·성부에서 이어진 음표와 쉼표를 선택해 주세요.'
       })
@@ -4282,7 +4403,7 @@ export const App = () => {
     const copiedHairpinCount = clipboard.hairpins?.length
     const copiedOctaveShiftCount = clipboard.octaveShifts?.length
     const copiedEventLabel = selectionEventTypeFilter === 'notes-and-rests' ? '이벤트' : '필터된 이벤트'
-    setFileStatus({
+    showDocumentActionResult({
       tone: 'neutral',
       message: [
         `${clipboard.eventCount}개 ${copiedEventLabel}를 복사했습니다.`,
@@ -4292,28 +4413,25 @@ export const App = () => {
       ].filter(Boolean).join(' ')
     })
   }, [score, selectionEventTypeFilter, selectionObjectTypeFilter, measureMarkingPlan, rangeCopyResult,
-    markingCopyReason, markingTargetReason, rangeCopyReason, activeMeasureTextRequest, focusedMeasureTextObject, pendingMeasureCopyReason])
+    markingCopyReason, markingTargetReason, rangeCopyReason, activeMeasureTextRequest, focusedMeasureTextObject, pendingMeasureCopyReason, showDocumentActionResult])
 
   const cutSelection = useCallback(() => {
     if (isConcertReadOnly()) return
     if (!cutClipboard || !cutCommand || selection.type === 'measure') {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: cutSelectionReason ?? cutRangeSelectionMessage
       })
       return
     }
-    if (!allowConfirmedDocumentInput()) {
-      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.' })
-      return
-    }
+    if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
     applyEventClear(cutCommand, selection, cutClipboard.measureDurations ? cutClipboard.events[0]?.event.id : undefined)
     setRangeClipboard({ clipboard: captureCutClipboard(score, cutClipboard), generation: documentGeneration.current })
     setMeasureMarkingClipboard(undefined)
     const copiedSlurCount = cutClipboard.slurs?.length
     const copiedHairpinCount = cutClipboard.hairpins?.length
     const copiedOctaveShiftCount = cutClipboard.octaveShifts?.length
-    setFileStatus({
+    showDocumentActionResult({
       tone: 'neutral',
       message: [
         `${cutClipboard.eventCount}개 이벤트를 잘라냈습니다.`,
@@ -4323,49 +4441,50 @@ export const App = () => {
         '원래 자리는 리듬을 보존하는 쉼표로 남습니다. 같은 길이의 범위를 선택해 붙여넣으세요.'
       ].filter(Boolean).join(' ')
     })
-  }, [allowConfirmedDocumentInput, applyEventClear, cutClipboard, cutCommand, cutSelectionReason, isConcertReadOnly, score, selection])
+  }, [allowConfirmedInputForAction, applyEventClear, cutClipboard, cutCommand, cutSelectionReason, isConcertReadOnly, score, selection, showDocumentActionResult])
 
   const pasteSelection = useCallback(() => {
     if (isConcertReadOnly()) return
     if (pendingPasteReason) {
-      setFileStatus({ tone: 'neutral', message: pendingPasteReason })
+      showDocumentActionResult({ tone: 'neutral', message: pendingPasteReason })
       return
     }
     if (activeMeasureTextRequest) {
-      setFileStatus({ tone: 'neutral', message: markingPasteReason ?? '붙여넣을 마디나 음표를 먼저 선택해 주세요.' })
+      showDocumentActionResult({ tone: 'neutral', message: markingPasteReason ?? '붙여넣을 마디나 음표를 먼저 선택해 주세요.' })
       return
     }
 
     if (measureMarkingClipboard && markingPaste) {
       if (markingPasteReason) {
-        setFileStatus({ tone: markingPaste.block === 'needs-target' ? 'neutral' : 'error', message: markingPasteReason })
+        showDocumentActionResult({ tone: markingPaste.block === 'needs-target' ? 'neutral' : 'error', message: markingPasteReason })
         return
       }
       const command = markingPaste.measureId && buildMeasureMarkingPasteCommand(
         score, markingPaste.measureId, measureMarkingClipboard, () => crypto.randomUUID(), markingPaste.tick
       )
-      if (command && executeCommand(command)) {
+      if (!command || !allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
+      if (executeCommand(command)) {
         const label = describeSelectionObjectFilter(measureMarkingClipboard.type)
         const mode = measureMarkingClipboard.pasteMode
         const message = mode === 'replace-measure' ? '선택한 보표의 마디 전체 셈여림을 복사한 값으로 교체했습니다.'
           : mode === 'append-single' ? `${label} 1개를 추가했습니다. 기존 표기는 유지했습니다.`
             : `${label} 표기를 붙여넣었습니다.`
-        setFileStatus({ tone: 'neutral', message })
+        showDocumentActionResult({ tone: 'neutral', message })
       }
       return
     }
 
     if (rangePasteReason) {
-      setFileStatus({ tone: rangePasteBlockedByNotation ? 'error' : 'neutral', message: rangePasteReason })
+      showDocumentActionResult({ tone: rangePasteBlockedByNotation ? 'error' : 'neutral', message: rangePasteReason })
       return
     }
     if (selectionObjectTypeFilter !== 'none' && selection.type !== 'measure') {
-      setFileStatus({ tone: 'neutral', message: markingFilterNeedsMeasure })
+      showDocumentActionResult({ tone: 'neutral', message: markingFilterNeedsMeasure })
       return
     }
 
     if (!rangeClipboard) {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'error',
         message: '먼저 음표·쉼표 범위를 복사해 주세요.'
       })
@@ -4383,7 +4502,7 @@ export const App = () => {
     )
 
     if (!command) {
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'error',
         message: rangeClipboard.measureStartTicks
           ? crossbarPasteSelectionMessage
@@ -4394,10 +4513,7 @@ export const App = () => {
       return
     }
 
-    if (!allowConfirmedDocumentInput()) {
-      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.' })
-      return
-    }
+    if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
 
     const result = applyScoreCommand(score, command)
     setScore(result.score)
@@ -4427,7 +4543,7 @@ export const App = () => {
       }
     }
 
-    setFileStatus({
+    showDocumentActionResult({
       tone: 'neutral',
       message: [
         `${pastedEventCount ?? rangeClipboard.eventCount}개 이벤트를 붙여넣었습니다.`,
@@ -4443,7 +4559,7 @@ export const App = () => {
       ].filter(Boolean).join(' ')
     })
   }, [
-    allowConfirmedDocumentInput,
+    allowConfirmedInputForAction,
     executeCommand,
     activeMeasureTextRequest,
     markingPaste,
@@ -4459,7 +4575,8 @@ export const App = () => {
     score,
     selection,
     selectionEventTypeFilter,
-    selectionObjectTypeFilter
+    selectionObjectTypeFilter,
+    showDocumentActionResult
   ])
 
   const insertMeasure = useCallback((
@@ -5106,10 +5223,11 @@ export const App = () => {
     (
       update: (note: Note) => Note,
       message: string,
-      location = selectedEventLocation
+      location = selectedEventLocation,
+      reportResult: (result: Pick<StudioFileStatus, 'tone' | 'message'>) => void = setFileStatus
     ) => {
       if (!location || location.event.type !== 'note') {
-        setFileStatus({
+        reportResult({
           tone: 'error',
           message: '음표를 선택해 주세요.'
         })
@@ -5125,11 +5243,11 @@ export const App = () => {
         : { type: 'voice-event.replace' as const, target: location.address,
           eventId: location.event.id, event: next }
       if (!command) {
-        setFileStatus({ tone: 'error', message: '선택한 화음의 구성음을 바꿀 수 없습니다. 음높이 범위와 마디 구성을 확인해 주세요.' })
+        reportResult({ tone: 'error', message: '선택한 화음의 구성음을 바꿀 수 없습니다. 음높이 범위와 마디 구성을 확인해 주세요.' })
         return false
       }
       if (executeCommand(command)) {
-        setFileStatus({
+        reportResult({
           tone: 'neutral',
           message
         })
@@ -5252,16 +5370,12 @@ export const App = () => {
       reason: noteInputState ? '음표 입력을 마친 뒤 선택한 음표를 옮기세요.' : result.reason }
   }), [score, selection, eventLocation, noteInputState, activeSpanReference, activeMeasureTextRequest])
   const moveSelectedNoteToVoice = useCallback((voiceId: string) => {
-    const pending = documentDrafts.findPending()
-    if (pending) {
-      if (!pending.isComposing()) { pending.onBlocked(); revealPendingDraft.current(pending) }
-      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 음표를 옮기세요.' }); return
-    }
+    if (!allowConfirmedInputForAction(draftActionMessage('음표를 옮기세요.'))) return
     const plan = voiceMovePlans.find(plan => plan.value === voiceId)
     if (!plan || plan.reason || !plan.selection || !executeCommand(plan.command)) return
     setSelection(plan.selection)
     setMeasureContextMenu(undefined)
-    setFileStatus({ tone: 'neutral', message: `선택 음표를 ${plan.label}로 옮겼습니다. 원래 자리는 같은 음가의 쉼표이며 다른 음표는 유지됩니다.` })
+    showDocumentActionResult({ tone: 'neutral', message: `선택 음표를 ${plan.label}로 옮겼습니다. 원래 자리는 같은 음가의 쉼표이며 다른 음표는 유지됩니다.` })
     const origin = document.activeElement, generation = documentGeneration.current
     const request = ++workspaceFocusRequest.current, intent = workspaceViewportIntent.current
     requestAnimationFrame(() => {
@@ -5269,7 +5383,7 @@ export const App = () => {
       if (document.activeElement !== origin && document.activeElement !== document.body) return
       focusScoreLatest.current()
     })
-  }, [documentDrafts, voiceMovePlans, executeCommand])
+  }, [allowConfirmedInputForAction, voiceMovePlans, executeCommand, showDocumentActionResult])
 
   const graceConversion = useMemo(() => buildGraceConversion(score,
     !noteInputState && !activeSpanReference && selection.type === 'event' ? eventLocation : undefined,
@@ -5312,11 +5426,11 @@ export const App = () => {
       }
     ) => {
       if (selectedEventLocation?.event.type !== 'note') {
-        setFileStatus({ tone: 'error', message: '음표를 선택해 주세요.' })
+        showDocumentActionResult({ tone: 'error', message: '음표를 선택해 주세요.' })
         return
       }
       if (selectedEventLocation?.event.type === 'note' && hasAmbiguousLyricVerses(selectedEventLocation.event.lyrics)) {
-        setFileStatus({ tone: 'error', message: ambiguousLyricMessage })
+        showDocumentActionResult({ tone: 'error', message: ambiguousLyricMessage })
         return
       }
       const trimmedText = text.trim()
@@ -5357,7 +5471,7 @@ export const App = () => {
             ...note,
             lyrics: lyrics.length > 0 ? lyrics : undefined
           }
-        }, trimmedText ? '가사를 갱신했습니다.' : '가사를 삭제했습니다.')
+        }, trimmedText ? '가사를 갱신했습니다.' : '가사를 삭제했습니다.', selectedEventLocation, showDocumentActionResult)
       }
 
       if (options?.moveNext && selectedEventLocation) {
@@ -5373,7 +5487,7 @@ export const App = () => {
         }
       }
     },
-    [activeLyricVerse, selectedEventLocation, replaceSelectedNote, score]
+    [activeLyricVerse, selectedEventLocation, replaceSelectedNote, score, showDocumentActionResult]
   )
 
   const updateHarmonyText = useCallback(
@@ -5395,7 +5509,7 @@ export const App = () => {
           (annotationId === undefined || harmony.id === annotationId)
       )
       if (annotationId !== undefined && !existingHarmony) {
-        setFileStatus({ tone: 'error', message: '선택한 표기가 현재 위치에 없습니다. 다시 선택해 주세요.' })
+        showDocumentActionResult({ tone: 'error', message: '선택한 표기가 현재 위치에 없습니다. 다시 선택해 주세요.' })
         return
       }
       const otherHarmonies = currentHarmonies.filter(
@@ -5404,7 +5518,7 @@ export const App = () => {
       const parsedHarmony = text.length > 0 ? parseHarmonyText(text) : undefined
 
       if (text.length > 0 && !parsedHarmony) {
-        setFileStatus({
+        showDocumentActionResult({
           tone: 'error',
           message: '지원하는 코드 심벌 형식으로 입력해 주세요. 예: C, Cm, C7, C/G'
         })
@@ -5429,12 +5543,12 @@ export const App = () => {
         type: 'score-harmonies.update',
         harmonies: harmonies.length > 0 ? harmonies : undefined
       })
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: parsedHarmony ? '코드 심벌을 갱신했습니다.' : '코드 심벌을 삭제했습니다.'
       })
     },
-    [activeMeasureTextRequest,deleteSelectedMeasureText,selectedAnnotationTick, activeMeasureId, eventLocation, executeCommand, noteInputState?.tick, score.harmonies]
+    [activeMeasureTextRequest, deleteSelectedMeasureText, selectedAnnotationTick, activeMeasureId, eventLocation, executeCommand, noteInputState?.tick, score.harmonies, showDocumentActionResult]
   )
 
   const updateTempoEvent = useCallback(
@@ -5467,12 +5581,12 @@ export const App = () => {
         type: 'score-tempo-events.update',
         tempoEvents: tempoEvents.length > 0 ? tempoEvents : undefined
       })
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: tempo ? '위치별 빠르기를 갱신했습니다.' : '위치별 빠르기를 삭제했습니다.'
       })
     },
-    [tempoTargetMeasureId, tempoTargetTick, executeCommand, score.tempoEvents, activeTempoEvent]
+    [tempoTargetMeasureId, tempoTargetTick, executeCommand, score.tempoEvents, activeTempoEvent, showDocumentActionResult]
   )
 
   const applyPauseMark = useCallback(
@@ -5950,12 +6064,12 @@ export const App = () => {
       }
 
       setActiveLyricVerse(nextVerse)
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: `${nextVerse}절 가사 입력으로 전환했습니다.`
       })
     },
-    [activeLyricVerse]
+    [activeLyricVerse, showDocumentActionResult]
   )
 
   const selectEvent = useCallback(
@@ -6179,7 +6293,7 @@ export const App = () => {
 
   const openNativeProject = useCallback(async (recent?: RecentMusicXmlFile) => {
     if ((nativeOpenInFlight.current && !recent) || !window.inC?.project ||
-      !allowDocumentReplacement('악보를 열어 주세요.')) return
+      !allowConfirmedInputForAction(draftActionMessage('악보를 열어 주세요.'))) return
     if (!shouldReplaceCurrentScore({ autosaveRevision }, window.confirm.bind(window))) return
     const generation = documentGeneration.current
     const intent = beginDocumentOpen('native')
@@ -6189,7 +6303,7 @@ export const App = () => {
       if (!file) return
       if (startupRecoveryRead.current) await startupRecoveryRead.current
       if (generation !== documentGeneration.current || intent !== documentOpenIntent.current) return
-      if (!allowDocumentReplacement('악보를 열어 주세요.')) return
+      if (!allowConfirmedInputForAction(draftActionMessage('악보를 열어 주세요.'))) return
       if ((currentNativeContext.current.score !== initialContext.score || currentNativeContext.current.partPageSetupPreferences !== initialContext.partPageSetupPreferences || currentNativeContext.current.autosaveRevision !== initialContext.autosaveRevision || currentNativeContext.current.partLayoutRevision !== initialContext.partLayoutRevision) && !window.confirm('파일 선택 중 편집한 내용을 버리고 프로젝트를 열까요?')) return
       const project = decodeNativeProject(file.contents)
       if (!confirmReplacingStartupRecovery()) return
@@ -6216,7 +6330,7 @@ export const App = () => {
         const message = getErrorMessage(error)
         const missing = recent && message.includes('최근 파일을 찾을 수 없습니다')
         if (missing) setMissingRecentFilePath(recent.filePath)
-        setFileStatus({
+        showDocumentActionResult({
           tone: 'error',
           message: missing
             ? '최근 프로젝트 파일을 찾을 수 없습니다. 파일 위치를 확인하거나 목록에서 지워 주세요.'
@@ -6231,16 +6345,34 @@ export const App = () => {
         setOpeningNative(false)
       }
     }
-  }, [allowDocumentReplacement, autosaveRevision, openScore, playback, beginDocumentOpen, confirmReplacingStartupRecovery])
+  }, [allowConfirmedInputForAction, autosaveRevision, openScore, playback, beginDocumentOpen, confirmReplacingStartupRecovery, showDocumentActionResult])
 
   const closeNativeBackups = useCallback(() => {
     backupRequest.current += 1
     setNativeBackupsOpen(false)
   }, [])
 
+  useEffect(() => {
+    if (nativeBackupsOpen) return
+    const focus = backupDraftFocus.current
+    backupDraftFocus.current = undefined
+    if (!focus || focus.generation !== documentGeneration.current ||
+      focus.request !== workspaceFocusRequest.current || focus.viewportIntent !== workspaceViewportIntent.current) return
+    const pending = documentDrafts.findPending()
+    if (pending?.input === focus.input && !pending.isComposing()) revealPendingDraft.current(pending)
+  }, [documentDrafts, nativeBackupsOpen])
+
   const restoreNativeBackup = useCallback(async (id: string) => {
     const canRestore = () => {
-      if (allowDocumentReplacement('백업을 복구해 주세요.')) return true
+      if (allowConfirmedInputForAction(draftActionMessage('백업을 복구해 주세요.'), pending => {
+        // The modal restores its opener on unmount. Reveal the draft afterward.
+        backupDraftFocus.current = {
+          input: pending.input,
+          generation: documentGeneration.current,
+          request: workspaceFocusRequest.current,
+          viewportIntent: workspaceViewportIntent.current
+        }
+      })) return true
       closeNativeBackups()
       return false
     }
@@ -6271,7 +6403,7 @@ export const App = () => {
     nativeEnvelope.current = project
     currentMusicXmlFileRef.current = undefined
     closeNativeBackups()
-  }, [allowDocumentReplacement, autosaveRevision, playback, openScore, closeNativeBackups, beginDocumentOpen, confirmReplacingStartupRecovery])
+  }, [allowConfirmedInputForAction, autosaveRevision, playback, openScore, closeNativeBackups, beginDocumentOpen, confirmReplacingStartupRecovery])
 
   const saveNativeProject = useCallback(async (saveAs = false) => {
     if (saveInFlight.current || !window.inC?.project) return
@@ -6291,6 +6423,7 @@ export const App = () => {
     const sameSnapshot = () => sameDocument() && currentNativeContext.current.score === context.score && currentNativeContext.current.partPageSetupPreferences === context.partPageSetupPreferences && currentNativeContext.current.scoreViewMode === context.scoreViewMode && currentNativeContext.current.selectedScoreViewPartId === context.selectedScoreViewPartId && currentNativeContext.current.autosaveRevision === context.autosaveRevision && (context.scoreViewMode !== 'part' || currentNativeContext.current.livePartViewPartId === context.livePartViewPartId)
     let nativeSaveRequested = false
     let postWriteStep: 'recent' | 'recovery' | undefined
+    let recentRegistration: StudioFileStatus['recentRegistration']
     let nativeSaveCancelled = false
     try {
       if (context.noteInputState?.tupletInput) throw new Error(`${tupletInputLabel(context.noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 저장해 주세요.`)
@@ -6304,12 +6437,19 @@ export const App = () => {
         suggestedName: `${toFileName(context.score.title)}.chromatics`, contents
       })
       nativeSaveCancelled = result === null
-      if (!result || !sameDocument()) return
+      if (!result) return
+
+      if (!sameDocument()) {
+        if (!result.recent) await recentFilesAfterSave(result, 'native')
+        return
+      }
+
       nativeFile.current = result
       nativeEnvelope.current ??= project
       currentMusicXmlFileRef.current = undefined
       postWriteStep = 'recent'
-      const files = await window.inC.recentMusicXml.add({ filePath: result.filePath, fileName: result.fileName, format: 'native' })
+      recentRegistration = recentRegistrationForSave(result, 'native')
+      const files = await recentFilesAfterSave(result, 'native')
       if (!sameDocument()) return
       setRecentMusicXmlFiles(files)
       if (sameSnapshot()) {
@@ -6335,7 +6475,8 @@ export const App = () => {
         setFileStatus(nativeSaveRequested || diagnostic === NATIVE_PROJECT_SIZE_LIMIT_ERROR ? {
           tone: 'error',
           message: describeNativeSaveFailure(diagnostic, postWriteStep, !sameSnapshot()),
-          details: { operation: '프로젝트 저장', message: diagnostic }
+          details: { operation: '프로젝트 저장', message: diagnostic, disclosureKey: recentRegistration?.file.filePath },
+          ...(postWriteStep === 'recent' && recentRegistration ? { recentRegistration } : {})
         } : { tone: 'error', message: diagnostic })
       }
     } finally {
@@ -6347,7 +6488,7 @@ export const App = () => {
   }, [allowConfirmedDocumentInput, claimFileWriteFeedback, clearSavedRecovery, describeDocumentWriteCompletion, returnFileOperationFocus, writeLatestDirtyRecovery])
 
   const importMusicXml = useCallback(async () => {
-    if (musicXmlOpenInFlight.current || !allowDocumentReplacement('악보를 열어 주세요.')) return
+    if (musicXmlOpenInFlight.current || !allowConfirmedInputForAction(draftActionMessage('악보를 열어 주세요.'))) return
     if (
       !isFixtureMode() &&
       !shouldReplaceCurrentScore(
@@ -6369,7 +6510,7 @@ export const App = () => {
       if (generation !== documentGeneration.current || intent !== documentOpenIntent.current) {
         return
       }
-      if (!allowDocumentReplacement('악보를 열어 주세요.')) return
+      if (!allowConfirmedInputForAction(draftActionMessage('악보를 열어 주세요.'))) return
 
       const latest = currentNativeContext.current
       if ((latest.score !== initialContext.score || latest.partPageSetupPreferences !== initialContext.partPageSetupPreferences || latest.autosaveRevision !== initialContext.autosaveRevision || latest.partLayoutRevision !== initialContext.partLayoutRevision) && !window.confirm('파일 선택 중 편집한 내용을 버리고 MusicXML을 가져올까요?')) return
@@ -6416,14 +6557,14 @@ export const App = () => {
         if (openedGeneration === documentGeneration.current && intent === documentOpenIntent.current) setFileStatus(describeMusicXmlRecentUpdateFailure(recentError))
       }
     } catch (error) {
-      if (generation === documentGeneration.current && intent === documentOpenIntent.current) setFileStatus(describeMusicXmlImportFailure(error))
+      if (generation === documentGeneration.current && intent === documentOpenIntent.current) showDocumentActionResult(describeMusicXmlImportFailure(error))
     } finally {
       if (intent === documentOpenIntent.current) {
         musicXmlOpenInFlight.current = false
         setOpeningMusicXml(false)
       }
     }
-  }, [allowDocumentReplacement, autosaveRevision, openScore, beginDocumentOpen, confirmReplacingStartupRecovery])
+  }, [allowConfirmedInputForAction, autosaveRevision, openScore, beginDocumentOpen, confirmReplacingStartupRecovery, showDocumentActionResult])
 
   const openRecentMusicXml = useCallback(
     async (file: RecentMusicXmlFile) => {
@@ -6498,13 +6639,13 @@ export const App = () => {
           setMissingRecentFilePath(file.filePath)
         }
 
-        setFileStatus(describeMusicXmlImportFailure(error))
+        showDocumentActionResult(describeMusicXmlImportFailure(error))
       } finally {
         // An older read cannot clear a newer read of the same path.
         if (generation === documentGeneration.current && intent === documentOpenIntent.current) setReadingRecentMusicXml(undefined)
       }
     },
-    [autosaveRevision, openScore, openNativeProject, beginDocumentOpen, confirmReplacingStartupRecovery]
+    [autosaveRevision, openScore, openNativeProject, beginDocumentOpen, confirmReplacingStartupRecovery, showDocumentActionResult]
   )
 
   const removeMissingRecentMusicXml = useCallback(async () => {
@@ -6542,6 +6683,90 @@ export const App = () => {
       returnFileOperationFocus(trigger, generation, viewportIntent, focusRequest)
     }
   }, [missingRecentFilePath, returnFileOperationFocus])
+
+  const repairRecentMusicXml = useCallback(async () => {
+    if (recentIndexRepair !== 'available') return
+    const generation = documentGeneration.current
+    const intent = documentOpenIntent.current
+    const ownsFeedback = () => generation === documentGeneration.current && intent === documentOpenIntent.current
+    setRecentIndexRepair('busy')
+    try {
+      const { files, archivedPath } = await window.inC.recentMusicXml.repair()
+      setRecentIndexRepair(undefined)
+      if (generation === documentGeneration.current) setRecentMusicXmlFiles(files)
+      if (ownsFeedback()) setFileStatus({
+        tone: 'neutral',
+        message: archivedPath ? '최근 악보 목록을 다시 시작했습니다.' : '최근 악보 목록을 다시 불러왔습니다.',
+        ...(archivedPath ? { details: { operation: '최근 악보 목록', message: archivedPath } } : {})
+      })
+    } catch (error) {
+      setRecentIndexRepair('available')
+      if (ownsFeedback()) setFileStatus({
+        tone: 'error',
+        message: '손상된 최근 악보 목록을 보관하지 못했습니다. 다시 시도하거나 기술 정보를 확인해 주세요.',
+        details: { operation: '최근 악보 목록', message: getErrorMessage(error) }
+      })
+    }
+  }, [recentIndexRepair])
+
+  const registerSavedFileAfterRecentRepair = useCallback(async () => {
+    const registration = currentFileStatus.current?.recentRegistration
+    if (!registration) return
+    const repairButton = document.activeElement?.closest('.studio-status__result-action button')
+    const { file, expectedRevision } = registration
+    let { archivedPath } = registration
+    const generation = documentGeneration.current
+    // Cancelled dialogs leave the current document and displayed write in place.
+    const write = displayedFileWrite.current
+    const isCurrentResult = () => generation === documentGeneration.current && write === displayedFileWrite.current
+    const ownsFeedback = () => isCurrentResult() && registration === currentFileStatus.current?.recentRegistration
+    const publishResult = (result: StudioFileStatus) => setFileStatus(current => {
+      if (!isCurrentResult() || current?.recentRegistration !== registration) return current
+      const updated = { ...result, autosaveFailure: current.autosaveFailure, documentAction: current.documentAction }
+      const deferred = current.autosaveAfterReading?.next
+      return deferred ? {
+        ...updated,
+        notice: current.notice,
+        autosaveAfterReading: { next: { ...updated, autosaveFailure: deferred.autosaveFailure } }
+      } : updated
+    })
+    let registering = false
+    try {
+      const repaired = await window.inC.recentMusicXml.repair()
+      archivedPath = repaired.archivedPath ?? archivedPath
+      registering = true
+      const files = await window.inC.recentMusicXml.add({ ...file, requireExistingFile: true, expectedRevision })
+      if (!ownsFeedback()) return
+      setRecentMusicXmlFiles(files)
+      publishResult({
+        tone: 'neutral',
+        message: '저장한 파일을 최근 악보에 등록했습니다.',
+        recentRegistrationComplete: true,
+        details: { operation: '최근 악보 목록', message: archivedPath ?? file.filePath, disclosureKey: file.filePath }
+      })
+    } catch (error) {
+      if (!ownsFeedback()) return
+      const message = getErrorMessage(error)
+      const invalidTarget = registering && message.includes(invalidRecentRegistrationTargetMessage)
+      const changedTarget = registering && message.includes(recentRegistrationRevisionMismatchMessage)
+      let retryMessage = registering
+        ? '저장한 파일을 최근 악보에 등록하지 못했습니다. 다시 시도해 주세요.'
+        : '손상된 최근 악보 목록을 보관하지 못했습니다. 다시 시도해 주세요.'
+      if (invalidTarget) {
+        retryMessage = `${file.fileName}의 저장 위치를 확인해 주세요. 파일을 원래 위치로 되돌린 뒤 다시 시도해 주세요.`
+      } else if (changedTarget) {
+        retryMessage = `${file.fileName}이 저장 당시의 내용과 다릅니다. 원래 저장본을 되돌린 뒤 다시 시도해 주세요.`
+      }
+      publishResult({
+        tone: 'error',
+        message: retryMessage,
+        details: { operation: '최근 악보 목록', message: archivedPath ? `${message}\n${archivedPath}` : message, disclosureKey: file.filePath },
+        recentRegistration: { file, expectedRevision, archivedPath }
+      })
+      return
+    }
+    if (repairButton && document.activeElement === repairButton) focusScoreLatest.current()
+  }, [])
 
   const saveMusicXml = useCallback(async () => {
     if (saveInFlight.current) return
@@ -6590,12 +6815,15 @@ export const App = () => {
 
       musicXmlWriteCompleted = result !== null
       musicXmlSaveCancelled = result === null
-      if (!result || !sameDocument()) {
-        return
-      }
+      if (!result) return
 
       if (!result.filePath) {
         throw new Error('MusicXML 저장 경로를 확인하지 못했습니다.')
+      }
+
+      if (!sameDocument()) {
+        if (!result.recent) await recentFilesAfterSave(result)
+        return
       }
 
       currentMusicXmlFileRef.current = {
@@ -6639,22 +6867,19 @@ export const App = () => {
         return
       }
 
-      if (!sameDocument()) return
-
       try {
-        const recentFiles = await window.inC.recentMusicXml.add({
-          filePath: result.filePath,
-          fileName: result.fileName
-        })
+        const recentFiles = await recentFilesAfterSave(result)
 
         if (!sameDocument()) return
         setRecentMusicXmlFiles(recentFiles)
       } catch (recentError) {
         if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
+        const recentRegistration = recentRegistrationForSave(result)
         setFileStatus({
           tone: 'error',
           message: 'MusicXML 파일은 저장했지만 최근 악보 목록을 갱신하지 못했습니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
-          details: { operation: 'MusicXML 저장', message: getErrorMessage(recentError) }
+          details: { operation: 'MusicXML 저장', message: getErrorMessage(recentError), disclosureKey: recentRegistration?.file.filePath },
+          ...(recentRegistration ? { recentRegistration } : {})
         })
         return
       }
@@ -6667,7 +6892,7 @@ export const App = () => {
           : `${result.fileName}에 저장했습니다. 저장 중 추가한 변경사항은 아직 저장되지 않았습니다.`)
       })
       setMusicXmlReport(
-        createMusicXmlReportPanelState('export', result.fileName, report)
+        createMusicXmlReportPanelState('export', result.fileName, report, collectMusicXmlRepeatPlaybackWarnings(score))
       )
     } catch (error) {
       if (!claimFileWriteFeedback(writeRequest, savedGeneration)) return
@@ -6745,7 +6970,8 @@ export const App = () => {
       }
       const { contents, report } = serializeMusicXmlWithReport(copyScore)
       assertMusicXmlSaveSafe(copyScore, contents, report)
-      const projectionWarnings = [
+      const studioWarnings = [
+        ...collectMusicXmlRepeatPlaybackWarnings(copyScore),
         ...(selectedPart ? collectPartRepeatProjectionWarnings(score, exportScore, selectedPart.id) : []),
         ...(partProjection?.warning ? [partProjection.warning] : [])
       ]
@@ -6777,7 +7003,7 @@ export const App = () => {
         expanded: ' 반복을 마디로 펼친 사본이며 원본 악보는 유지됩니다.',
         timing: ' 중첩 괄호를 한 겹으로 바꾼 재생 길이 사본입니다.'
       }[mode]
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: describeDocumentWriteCompletion(
           `${result.fileName}로 MusicXML을 내보냈습니다.${modeNotice}${sameCopySourceScore(currentScoreRef.current, score) && !partTitleChanged && !partPageChanged && !partBreaksChanged ? '' : ' 내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.'}` +
@@ -6787,14 +7013,17 @@ export const App = () => {
           draftExportGuidance
         )
       })
-      setMusicXmlReport(createMusicXmlReportPanelState('export', result.fileName, report, projectionWarnings))
+      setMusicXmlReport(createMusicXmlReportPanelState('export', result.fileName, report, studioWarnings))
     } catch (error) {
       if (claimExportFeedback(writeRequest, generation)) {
-        const validationError = error instanceof MusicXmlRepeatConflictError || error instanceof MusicXmlMetadataConflictError || error instanceof MusicXmlSignatureConflictError || error instanceof MusicXmlTextOutputError ? error : describeUnsupportedTabMusicXml(error, 'export') ?? describeEmptyMusicXmlMeasure(exportScoreForDiagnostics, getErrorMessage(error))
-        setFileStatus(copyExportRequested ? {
+        const diagnostic = getErrorMessage(error)
+        const validationError = error instanceof MusicXmlRepeatConflictError || error instanceof MusicXmlMetadataConflictError || error instanceof MusicXmlSignatureConflictError || error instanceof MusicXmlTextOutputError ? error : describeUnsupportedTabMusicXml(error, 'export') ?? describeEmptyMusicXmlMeasure(exportScoreForDiagnostics, diagnostic)
+        showDocumentActionResult(copyExportRequested ? {
           tone: 'error',
-          message: 'MusicXML 사본 내보내기를 마무리하지 못했습니다. 원본 악보와 변경 사항은 유지됩니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
-          details: { operation: 'MusicXML 내보내기', message: getErrorMessage(error) }
+          message: isProtectedMusicXmlPathError(diagnostic)
+            ? '원본 악보를 보존했습니다. 내보내기를 다시 실행하고 별도 경로를 선택해 주세요.'
+            : 'MusicXML 사본 내보내기를 마무리하지 못했습니다. 원본 악보와 변경 사항은 유지됩니다. 기술 정보를 확인한 뒤 다시 시도해 주세요.',
+          details: { operation: 'MusicXML 내보내기', message: diagnostic }
         } : validationError ? {
           tone: 'error', message: validationError.message,
           details: { operation: 'MusicXML 내보내기', message: validationError.technicalMessage }
@@ -6806,7 +7035,7 @@ export const App = () => {
       setExportingMusicXml(false)
       returnFileOperationFocus(exportTrigger, generation, viewportIntent, focusRequest)
     }
-  }, [claimExportFeedback, describeDocumentWriteCompletion, score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus, showDocumentActionResult])
 
   const savePdf = useCallback(async (groupPartRests = false) => {
     const startedWithTupletInput = noteInputState?.tupletInput ? tupletInputLabel(noteInputState.tupletInput) : undefined
@@ -6815,14 +7044,15 @@ export const App = () => {
     let context = currentPdfContext.current
     if (!context || context.generation !== generation) return
     const writeRequest = ++fileWriteSequence.current
+    const claimFeedback = () => claimExportFeedback(writeRequest, generation)
     if (!measuredLyrics.ready || !measuredHarmonies.ready) {
-      if (claimExportFeedback(writeRequest, generation)) setFileStatus({tone:'neutral',message: !measuredLyrics.ready
+      if (claimFeedback()) showDocumentActionResult({tone:'neutral',message: !measuredLyrics.ready
         ? '가사 배치를 준비하고 있습니다. 잠시 후 다시 출력해 주세요.'
         : '코드 심벌 배치를 준비하고 있습니다. 잠시 후 다시 출력해 주세요.'})
       return
     }
     if (!parsePdfTargetPages(pdfTargetPages)) {
-      if (claimExportFeedback(writeRequest, generation)) setFileStatus({
+      if (claimFeedback()) showDocumentActionResult({
         tone: 'error',
         message: 'PDF 장수는 1 이상이어야 합니다.'
       })
@@ -6834,7 +7064,7 @@ export const App = () => {
       if (original.viewMode !== 'part') return
       const grouped = planPartMultimeasureRests(original.score)
       if (!grouped) {
-        setFileStatus({ tone:'neutral', message:'이 파트보에서 묶을 수 있는 연속 온마디 쉼표가 없습니다.' })
+        showDocumentActionResult({ tone:'neutral', message:'이 파트보에서 묶을 수 있는 연속 온마디 쉼표가 없습니다.' })
         return
       }
       context = refreshPrintSnapshotWidths({ ...original, score:grouped.score, multimeasureRestCounts:grouped.counts })
@@ -6877,8 +7107,8 @@ export const App = () => {
       }
 
       setPdfResult({generation,fileName:result.fileName,source:groupPartRests ? original : context,lyricOverlap,lyricClipped,harmonyClipped,pageTargetExceeded})
-      if (!claimExportFeedback(writeRequest, generation)) return
-      setFileStatus({
+      if (!claimFeedback()) return
+      showDocumentActionResult({
         tone: 'neutral',
         message: describeDocumentWriteCompletion(
           `${result.fileName}로 ${groupPartRests ? '묶음 쉼표를 사용한 파트보 ' : ''}PDF를 만들었습니다.` +
@@ -6888,7 +7118,7 @@ export const App = () => {
         )
       })
     } catch (error) {
-      if (claimExportFeedback(writeRequest, generation)) setFileStatus({
+      if (claimFeedback()) showDocumentActionResult({
         tone: 'error',
         message: error instanceof PrintPageInkError ? error.message : 'PDF 출력을 완료하지 못했습니다. 악보와 변경 사항은 유지됩니다. 다시 시도하거나 기술 정보를 확인해 주세요.',
         details: { operation: 'PDF 출력', message: getErrorMessage(error) }
@@ -6899,7 +7129,7 @@ export const App = () => {
       setPdfExporting(false)
       returnFileOperationFocus(trigger, generation, viewportIntent, focusRequest)
     }
-  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewTitle, measuredLyrics.ready, measuredHarmonies.ready, pdfTargetPages, score.title, scoreViewMode, returnFileOperationFocus])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewTitle, measuredLyrics.ready, measuredHarmonies.ready, pdfTargetPages, score.title, scoreViewMode, returnFileOperationFocus, showDocumentActionResult])
 
   const savePng = useCallback(async () => {
     let context = currentPdfContext.current
@@ -6907,13 +7137,14 @@ export const App = () => {
     const viewportIntent = workspaceViewportIntent.current
     if (!context || context.generation !== generation || pngOwner.current?.generation === generation) return
     if (!measuredLyrics.ready || !measuredHarmonies.ready || noteInputState?.tupletInput) {
-      setFileStatus({tone:'neutral',message:'입력과 표기 배치를 마친 뒤 PNG를 출력해 주세요.'});return
+      showDocumentActionResult({tone:'neutral',message:'입력과 표기 배치를 마친 뒤 PNG를 출력해 주세요.'});return
     }
     const page = Number(pngPage)
     if (pngScope === 'page' && (!/^\d+$/.test(pngPage) || !Number.isSafeInteger(page) || page < 1)) {
-      setFileStatus({tone:'error',message:'PNG 페이지 번호는 1 이상의 정수여야 합니다.'});return
+      showDocumentActionResult({tone:'error',message:'PNG 페이지 번호는 1 이상의 정수여야 합니다.'});return
     }
     const writeRequest = ++fileWriteSequence.current
+    const claimFeedback = () => claimExportFeedback(writeRequest, generation, { preserveFileWrite: true })
     const focusRequest = ++workspaceFocusRequest.current
     const owner = {generation,id:++pngRequest.current}, current = () => pngOwner.current === owner && documentGeneration.current === generation
     const trigger = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
@@ -6939,18 +7170,18 @@ export const App = () => {
       )
       // The export tools keep their PNG result even if the footer belongs to a later save.
       setPngNotice({generation,message})
-      if (canShowExportFeedback(writeRequest, generation)) setFileStatus({tone:'neutral',message})
+      if (claimFeedback()) showDocumentActionResult({tone:'neutral',message})
     } catch(error) {
       if(current()) {
         const message=error instanceof PrintPageInkError || error instanceof PngPageRangeError ? error.message : 'PNG 출력을 완료하지 못했습니다. 악보와 변경 사항은 유지됩니다. 저장 위치와 출력 설정을 확인한 뒤 다시 시도해 주세요.'
         const details: StudioOperationDiagnostic = { operation: 'PNG 출력', message: getErrorMessage(error) }
         setPngNotice({generation,message,details})
-        if (canShowExportFeedback(writeRequest, generation)) setFileStatus({tone:'error',message,details})
+        if (claimFeedback()) showDocumentActionResult({tone:'error',message,details})
       }
     } finally {
       if(pngOwner.current===owner){pngOwner.current=undefined;setPngSnapshot(undefined);setPngJob(undefined);returnFileOperationFocus(trigger,generation,viewportIntent,focusRequest)}
     }
-  },[canShowExportFeedback,describeDocumentWriteCompletion,pngScope,pngPage,pngDpi,measuredLyrics.ready,measuredHarmonies.ready,noteInputState?.tupletInput,returnFileOperationFocus])
+  },[claimExportFeedback,describeDocumentWriteCompletion,pngScope,pngPage,pngDpi,measuredLyrics.ready,measuredHarmonies.ready,noteInputState?.tupletInput,returnFileOperationFocus,showDocumentActionResult])
 
   const saveMidi = useCallback(async () => {
     const startedWithTupletInput = noteInputState?.tupletInput ? tupletInputLabel(noteInputState.tupletInput) : undefined
@@ -6959,13 +7190,23 @@ export const App = () => {
     const writeRequest = ++fileWriteSequence.current
     // MIDI retains its own report order even when another operation owns the status.
     const ownsFeedback = () => generation === documentGeneration.current && request === midiRequest.current
+    const showResult = (result: StudioFileStatus) => {
+      if (claimExportFeedback(writeRequest, generation)) {
+        showDocumentActionResult(result)
+      }
+    }
     try {
       const partProjection =
         scoreViewMode === 'part' && livePartViewPartId
           ? preparePartSwingExport(score, preparePartTempoExport(score, createLivePartViewScore(score, livePartViewPartId)))
           : undefined
       const midiScore = partProjection?.score ?? score
-      const serialized = serializeMidiWithReport(midiScore)
+      // A part view may have omitted navigation that the full-score plan could not resolve.
+      const hasSourceNavigation = partProjection && score.parts.some(part =>
+        part.staves.some(staff => staff.measures.some(measure => measure.navigation?.length))
+      )
+      const sourceNavigationIssue = hasSourceNavigation ? createScoreRepeatPlaybackPlan(score)?.navigationIssue : undefined
+      const serialized = serializeMidiWithReport(midiScore, sourceNavigationIssue)
       const midiReport = {
         ...serialized,
         warnings: [
@@ -6992,8 +7233,7 @@ export const App = () => {
 
       setMidiReport(midiReport.warnings.length > 0 ? { generation, requestId: request, fileName: result.fileName, warnings: midiReport.warnings } : undefined)
       setMidiFailure(undefined)
-      if (!claimExportFeedback(writeRequest, generation)) return
-      setFileStatus({
+      showResult({
         tone: 'neutral',
         message: describeDocumentWriteCompletion(
           describeMidiExportResult(result.fileName, midiReport.warnings) +
@@ -7011,10 +7251,10 @@ export const App = () => {
           ? describeMidiPitchRangeFailure(score, error)
           : error instanceof MidiTempoRangeError ? describeMidiTempoRangeFailure(score, error) : undefined
         setMidiFailure({ generation, requestId: request, message: getErrorMessage(error), summary })
-        if (claimExportFeedback(writeRequest, generation)) setFileStatus({ tone: 'error', message: summary ?? midiExportFailureMessage })
+        showResult({ tone: 'error', message: summary ?? midiExportFailureMessage })
       }
     }
-  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewPartId, score, scoreViewMode])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, isTupletInput, noteInputState?.tupletInput, livePartViewPart, livePartViewPartId, score, scoreViewMode, showDocumentActionResult])
 
   // Keyboard commands must see the document represented by the committed DOM,
   // including the first input before passive effects replace the welcome closure.
@@ -7871,16 +8111,27 @@ export const App = () => {
   // A retry temporarily replaces its prior result. A newer result from another
   // file operation must remain visible while the outstanding operation runs.
   const mayShowActivity = (previousStatus: typeof fileStatus) => !fileStatus || fileStatus === previousStatus
+  const hasRecentRegistration = Boolean(fileStatus?.recentRegistration || fileStatus?.recentRegistrationComplete)
+  const musicXmlCopyActivity = ownedMusicXmlCopy && exportingMusicXml &&
+    (hasRecentRegistration || mayShowActivity(ownedMusicXmlCopy.previousStatus))
+    ? 'MusicXML 사본을 내보내는 중입니다.' : undefined
   const currentFileActivityMessage = [
     ownedFileSave && mayShowActivity(ownedFileSave.previousStatus) ? fileSaveMessage : undefined,
-    ownedMusicXmlCopy && exportingMusicXml && mayShowActivity(ownedMusicXmlCopy.previousStatus)
-      ? 'MusicXML 사본을 내보내는 중입니다.' : undefined
+    hasRecentRegistration ? undefined : musicXmlCopyActivity
   ].filter(Boolean).join(' ')
   const visibleFileStatus: typeof fileStatus = currentFileActivityMessage
     ? { tone: 'neutral', message: currentFileActivityMessage } : fileStatus ?? undefined
+  const registrationAutosaveFailure = visibleFileStatus?.autosaveFailure
+  const registrationDocumentAction = visibleFileStatus?.documentAction
+  const fileStatusNotice = [
+    registrationDocumentAction?.message,
+    hasRecentRegistration ? musicXmlCopyActivity : undefined,
+    visibleFileStatus?.notice ?? (registrationAutosaveFailure ? autosaveFailureMessage : undefined)
+  ].filter(Boolean).join(' ')
   const currentPngNotice = pngNotice?.generation === documentGeneration.current ? pngNotice : undefined
   const currentPngDiagnostic = currentPngNotice?.details
-  const pngDetailsInTools = currentPngDiagnostic === visibleFileStatus?.details ? undefined : currentPngDiagnostic
+  const pngDetailsInTools = currentPngDiagnostic === visibleFileStatus?.details ||
+    currentPngDiagnostic === registrationDocumentAction?.details ? undefined : currentPngDiagnostic
 
   // A relocated PNG error gets one handoff within the current commit.
   const detachedPngReader = useRef<{
@@ -7972,12 +8223,12 @@ export const App = () => {
   })
   // Replacing the footer with another format must detach the PNG group before
   // its focused toggle is removed, even when the footer itself stays mounted.
-  const renderOperationDetails = (details: StudioOperationDiagnostic) => details === currentPngDiagnostic
-    ? <StudioOperationDetails key="png" details={details} ref={pngDiagnosticRef} disclosure={{
+  const renderOperationDetails = (details: StudioOperationDiagnostic, showOperation = false) => details === currentPngDiagnostic
+    ? <StudioOperationDetails key="png" details={details} ref={pngDiagnosticRef} showOperation={showOperation} disclosure={{
         open: currentPngNotice?.detailsOpen ?? false,
         onOpenChange: detailsOpen => setPngNotice(notice => notice?.details === details ? { ...notice, detailsOpen } : notice)
       }} />
-    : <StudioOperationDetails details={details} />
+    : <StudioOperationDetails details={details} showOperation={showOperation} />
 
   const openCommandSearch = () => {
     workspaceFocusRequest.current += 1
@@ -8021,19 +8272,31 @@ export const App = () => {
       setConcertPreview(undefined)
       return
     }
-    if (noteInputState || metadataEdit || documentDrafts.findPending()) {
-      setFileStatus({ tone: 'neutral', message: concertPitchDraftMessage })
+    if (!allowConfirmedInputForAction(concertPitchDraftMessage)) return
+    if (noteInputState || metadataEdit) {
+      showDocumentActionResult({ tone: 'neutral', message: concertPitchDraftMessage })
       return
     }
     const projection = createConcertPitchView(score)
     if (!projection.score) {
-      setFileStatus({ tone: 'neutral', message: projection.reason })
+      showDocumentActionResult({ tone: 'neutral', message: projection.reason })
       return
     }
     clearPaletteMeasureDrag()
     setMeasureContextMenu(undefined)
     setMetadataActionsOpen(false)
-    setFileStatus(current => current?.message === concertPitchDraftMessage ? undefined : current)
+    setFileStatus(current => {
+      if (current?.message === concertPitchDraftMessage) return undefined
+      if (current?.documentAction?.message !== concertPitchDraftMessage) return current
+      const deferred = current.autosaveAfterReading?.next
+      return {
+        ...current,
+        documentAction: undefined,
+        autosaveAfterReading: deferred?.documentAction?.message === concertPitchDraftMessage
+          ? { next: { ...deferred, documentAction: undefined } }
+          : current.autosaveAfterReading
+      }
+    })
     concertSource.current = score
     setConcertPreview({ written: score, display: projection.score })
   }
@@ -8043,10 +8306,7 @@ export const App = () => {
     : selectedEventLocation?.address
   const selectCurrentMeasure = () => {
     if (!currentMeasureTarget) return
-    if (!allowConfirmedDocumentInput()) {
-      setFileStatus({ tone: 'neutral', message: '미확정 입력을 확정하거나 취소한 뒤 현재 마디를 선택하세요.' })
-      return
-    }
+    if (!allowConfirmedInputForAction(draftActionMessage('현재 마디를 선택하세요.'))) return
     setMeasureContextMenu(undefined)
     scoreCanvas.current?.focus({ preventScroll: true })
     selectAndReveal({ type: 'measure', measureId: currentMeasureTarget.measureId, address: currentMeasureTarget })
@@ -8086,8 +8346,7 @@ export const App = () => {
           {id:'palette',label:'팔레트',checked:dockShown('palette'),onSelect:()=>toggleDock('palette')},
           {id:'properties',label:'속성',checked:dockShown('properties'),onSelect:()=>toggleDock('properties')},
           {id:'dock-layouts',label:'도크 배치…',onSelect:()=>{
-            const pending=documentDrafts.findPending()
-            if(pending){if(!pending.isComposing()){pending.onBlocked();revealPendingDraft.current(pending)}setFileStatus({tone:'neutral',message:'미확정 문서 입력을 확정하거나 취소한 뒤 도크 배치를 여세요.'});return}
+            if (!allowConfirmedInputForAction('미확정 문서 입력을 확정하거나 취소한 뒤 도크 배치를 여세요.')) return
             workspaceFocusRequest.current+=1;workspaceViewportIntent.current+=1;setDockLayoutDialogOpen(true)
           }},
           {id:'mixer',label:'믹서',checked:mixerOpen,onSelect:toggleMixer},
@@ -8221,6 +8480,9 @@ export const App = () => {
                 <div className="studio-start__recent-title"><Clock3 aria-hidden="true" size={18} strokeWidth={1.75} /><Text as="h2" variant="itemTitle">최근 악보</Text></div>
                 {missingRecentFilePath ? <Button kind="quiet" onClick={removeMissingRecentMusicXml}>목록에서 지우기</Button> : null}
               </header>
+              {recentIndexRepair ? <Button kind="secondary" busy={recentIndexRepair === 'busy'} focusableWhileBusy onClick={repairRecentMusicXml}>
+                손상된 목록 보관 후 다시 시작
+              </Button> : null}
               {currentRecentMusicXmlRead && !recentMusicXmlFiles.some(file => file.filePath === currentRecentMusicXmlRead.filePath)
                 ? <Text as="p" variant="description" role="status" aria-label={`${recentFileTitle(currentRecentMusicXmlRead)} 읽기 상태`}>
                   {recentFileTitle(currentRecentMusicXmlRead)} · 불러오는 중
@@ -8231,7 +8493,7 @@ export const App = () => {
                     ? <Text variant="description" role="status" aria-label={`${recentFileTitle(file)} 읽기 상태`}>불러오는 중</Text>
                     : file.filePath === missingRecentFilePath ? <Text variant="description">파일을 찾을 수 없음</Text> : undefined}
                   onOpen={() => { void openRecentMusicXml(file) }} />)}
-              </div> : <Text as="p" variant="description">아직 최근 파일이 없습니다.</Text>}
+              </div> : recentIndexRepair ? null : <Text as="p" variant="description">아직 최근 파일이 없습니다.</Text>}
             </section>
             <Button kind="quiet" onClick={() => setManualOpen(true)}>사용설명서</Button>
             {fileStatus ? <div ref={startupFeedbackBanner} className="studio-start__feedback"><Banner kind={fileStatus.tone === 'error' ? 'error' : 'info'}><Text>{fileStatus.message}</Text></Banner></div> : null}
@@ -8497,6 +8759,8 @@ export const App = () => {
         {tempoTargetMeasureId ? <StudioTempoEventInput
           key={`${documentGeneration.current}:${tempoTargetMeasureId}:${tempoTargetTick}:${activeTempoEvent?.id??''}:${activeTempoEvent?.bpm??''}`}
           value={activeTempoEvent?.bpm} count={activeTempoCandidates.length} scope={tempoTargetScope}
+          onSaveBlocked={session => showBlockedDraftSave({ kind: 'tempo', session }, '빠르기 입력을 확인해 주세요.')}
+          onResolveDraft={resolveTempoSaveGuidance}
           points={tempoPointOptions} pointValue={tempoPointValue} onPointChange={value=>{
             const target=tempoPointMap.get(value)
             setTempoPointRequest(target ? {generation:documentGeneration.current,owner:tempoPointOwner,measureId:target.measureId,tick:target.tick} : undefined)
@@ -9039,9 +9303,15 @@ export const App = () => {
                     value: selectedLyric?.text ?? '',
                     syllabic: selectedLyric?.syllabic ?? 'single',
                     extend: selectedLyric?.extend,
-                    onCommit: updateLyric,
+                    onCommit: (text, options) => {
+                      resolveLyricSaveGuidance(selectedNote.id, activeLyricVerse, '가사 입력을 확인했습니다.')
+                      updateLyric(text, options)
+                    },
+                    onCancel: () => resolveLyricSaveGuidance(selectedNote.id, activeLyricVerse, '가사 입력을 취소했습니다.'),
                     onMoveVerse: moveActiveLyricVerse,
-                    onSaveBlocked: () => setFileStatus({ tone: 'neutral', message: `가사 입력을 확인해 주세요. ${draftSaveGuidance}` })
+                    onSaveBlocked: () => showBlockedDraftSave(
+                      { kind: 'lyric', eventId: selectedNote.id, verse: activeLyricVerse }, '가사 입력을 확인해 주세요.'
+                    )
                   }
                 : undefined
             }
@@ -9088,8 +9358,19 @@ export const App = () => {
           position={describeInputPosition(score, noteInputState)}
           edits={undoStack.length} playback={playbackStatusLabels[playback.status]}
           beat={`${playback.positionBeat.toFixed(1)} / ${playback.totalBeats.toFixed(1)}박`}
-          result={visibleFileStatus}
-          technicalDetails={visibleFileStatus?.details ? renderOperationDetails(visibleFileStatus.details) : undefined}>
+          result={visibleFileStatus && { ...visibleFileStatus, notice: fileStatusNotice }}
+          resultAction={visibleFileStatus?.recentRegistration
+            ? <Button kind="secondary" focusableWhileBusy onClick={registerSavedFileAfterRecentRepair} onKeyDown={event => {
+              if (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key === 'Enter' || event.key === ' ')) {
+                event.stopPropagation()
+              }
+            }}>최근 목록 복구 및 저장 파일 등록</Button>
+            : undefined}
+          technicalDetails={visibleFileStatus?.details || registrationAutosaveFailure || registrationDocumentAction?.details ? <>
+            {visibleFileStatus?.details ? renderOperationDetails(visibleFileStatus.details) : null}
+            {registrationAutosaveFailure ? <StudioOperationDetails details={registrationAutosaveFailure} showOperation /> : null}
+            {registrationDocumentAction?.details ? renderOperationDetails(registrationDocumentAction.details, true) : null}
+          </> : undefined}>
         <div className="studio-status__context" aria-label="작업과 선택 상태">
         <div className="studio-workspace-tools__readout">
           <Text variant="caption" className="studio-workspace-tools__label">작업</Text>
@@ -11086,6 +11367,15 @@ function assertMusicXmlSaveSafe(score: Score, contents: string, report: MusicXml
     if (differences.length === 1 && differences[0] === 'hairpins' &&
         preservesReorderedHairpins(score, roundTripScore)) return
     const diagnostic = `MusicXML 저장 검증에 실패했습니다. 저장하면 악보 내용이 달라질 수 있어 파일을 쓰지 않았습니다. (${differences.map(key=>key==='tempoEvents'?'위치별 빠르기(tempoEvents)':key==='navigation'?'재생 이동 지시(navigation)':key).join(', ')})`
+    if (differences.includes('navigation')) {
+      const issue = scoreNavigationPlaybackIssue(score, createScoreRepeatPlaybackPlan(score))
+      if (issue) {
+        throw new MusicXmlRepeatConflictError(
+          'MusicXML 저장 검증에 실패했습니다. ' + issue + ' 프로젝트로 원본을 보관하고 재생 이동과 반복 설정을 확인해 주세요.',
+          diagnostic + '\n' + issue
+        )
+      }
+    }
     if (differences.includes('parts')) {
       const conflict = createMusicXmlRepeatConflictError(score, diagnostic)
       if (conflict) throw conflict
@@ -11715,9 +12005,9 @@ function createMusicXmlReportPanelState(
   kind: MusicXmlReportPanelState['kind'],
   fileName: string,
   report: MusicXmlImportReport | MusicXmlExportReport,
-  projectionWarnings: readonly (StudioPartRepeatProjectionWarning | StudioPartSwingProjectionWarning)[] = []
+  studioWarnings: readonly MusicXmlReportWarning[] = []
 ): MusicXmlReportPanelState | undefined {
-  if (report.warnings.length + projectionWarnings.length === 0) {
+  if (report.warnings.length + studioWarnings.length === 0) {
     return undefined
   }
 
@@ -11725,7 +12015,7 @@ function createMusicXmlReportPanelState(
     snapshotId: ++musicXmlReportSequence,
     fileName,
     kind,
-    warnings: [...report.warnings, ...projectionWarnings]
+    warnings: [...report.warnings, ...studioWarnings]
   }
 }
 
@@ -11930,6 +12220,9 @@ function describeMidiWarningPosition(warning: MidiExportWarning): string {
 }
 
 function describeMidiWarning(warning: MidiExportWarning): string {
+  if (warning.code === 'unsupported-midi-navigation') {
+    return `${warning.message} MIDI에는 악보 순서와 일반 도돌이표를 적용한 연주가 기록됐습니다.`
+  }
   if (warning.code === 'unsupported-midi-swing') {
     if (warning.message.startsWith(partSwingProjectionMessagePrefix)) return partSwingProjectionSummary
     return '저장된 전역 스윙 설정을 현재 악보에 적용할 수 없어 MIDI는 직선 리듬으로 내보냈습니다. 보표별 박자와 마디 길이를 확인해 주세요. 설정은 프로젝트 또는 MusicXML에 보관됩니다.'
@@ -11983,7 +12276,7 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
   if (warning.code === 'trailing-grace-placement') {
     return '마디 끝의 뒤꾸밈음은 MusicXML을 여는 앱에 따라 위치가 달라지거나 빠질 수 있습니다. 현재 위치를 보존하려면 프로젝트 파일도 저장하세요.'
   }
-  if (warning.code === 'studio-part-repeat-projection' || warning.code === 'studio-part-swing-projection') return warning.summary
+  if (warning.code === 'studio-part-repeat-projection' || warning.code === 'studio-part-swing-projection' || warning.code === 'studio-repeat-playback') return warning.summary
   const textPositionScope = /^Unrepresented (staff|system) text position /.exec(warning.message)?.[1]
   const textPositionMessage = textPositionScope
     ? `${textPositionScope === 'system' ? '시스템' : '보표'} 글자의 마디 안 위치는 보존하지 못했습니다. 글자 내용은 가져오지만 현재 표기와 사본에서는 마디 단위 위치로 배치합니다. 원본 MusicXML을 보관하고 글자가 붙는 음표와 다시 내보낸 파일을 비교해 주세요.`
@@ -12038,8 +12331,10 @@ function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
   const navigationNames: Record<string, string> = { dacapo: 'D.C. 재생 이동', dalsegno: 'D.S. 재생 이동',
     segno: '세뇨 재생 위치', coda: '코다 재생 위치', tocoda: '코다로 재생 이동', fine: 'Fine 종료',
     'forward-repeat': '표시 없는 반복 시작' }
+  const navigationIssue = 'navigationPlaybackIssue' in warning ? warning.navigationPlaybackIssue : undefined
+  const navigationReason = navigationIssue ? ` ${navigationIssue}` : ''
   const navigationMessage = navigationAttribute
-    ? `MusicXML의 ${navigationNames[navigationAttribute] ?? '재생 이동'} 지시를 가져오지 못했습니다. 원래 지시와 위치는 기술 정보에서 확인하세요.` : undefined
+    ? `MusicXML의 ${navigationNames[navigationAttribute] ?? '재생 이동'} 지시를 가져오지 못했습니다.${navigationReason} 원래 지시와 위치는 기술 정보에서 확인하세요.` : undefined
   const creditContentPage = /^Unrepresented credit content \(page="([1-9]\d*)"/.exec(warning.message)?.[1]
   const creditContentMessage = warning.message.startsWith('Unrepresented credit content ')
     ? `원본 ${creditContentPage ? `${creditContentPage}쪽의` : '페이지의'} 추가 글자·음악 기호는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 페이지별 내용과 다시 내보낸 파일을 비교해 주세요.` : undefined
@@ -12864,9 +13159,28 @@ if (rootElement) {
   createRoot(rootElement).render(<App />)
 }
 
+function isProtectedMusicXmlPathError(diagnostic: string): boolean {
+  return diagnostic.endsWith('열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.')
+}
+
+async function recentFilesAfterSave(result: SavedScoreFile, format?: 'native'): Promise<RecentMusicXmlFile[]> {
+  if (!result.recent) {
+    const { filePath, fileName } = result
+    return window.inC.recentMusicXml.add({ filePath, fileName, ...(format ? { format } : {}) })
+  }
+  if ('error' in result.recent) throw new Error(result.recent.error)
+  return result.recent.files
+}
+
+function recentRegistrationForSave(result: SavedScoreFile, format?: 'native'): StudioFileStatus['recentRegistration'] {
+  if (!result.recent || !('error' in result.recent) || !result.recent.error.includes(invalidRecentIndexMessage)) return undefined
+  const { filePath, fileName, revision: expectedRevision } = result
+  return { file: { filePath, fileName, ...(format ? { format } : {}) }, expectedRevision }
+}
+
 function describeMusicXmlSaveFailure(error: unknown, writeCompleted: boolean): string {
   const diagnostic = getErrorMessage(error)
-  if (!writeCompleted && diagnostic.endsWith('열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.')) {
+  if (!writeCompleted && isProtectedMusicXmlPathError(diagnostic)) {
     return '원본 악보를 보존했습니다. 저장을 다시 실행하고 별도 경로를 선택해 주세요.'
   }
   const diskConflict = 'MusicXML file changed on disk. Reopen it or save to another file.'

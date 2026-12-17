@@ -7,6 +7,9 @@ import {createNativeProject,encodeNativeProject,decodeNativeProject} from '../..
 import * as nativeSchema from '../../project/schema'
 import {openStudioWorkspace,playbackMockState,registerAppTestHooks} from './App.test-harness'
 registerAppTestHooks()
+const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
+const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
+const scorePreview = () => within(screen.getByTestId('notation-preview'))
 const conflict='Native project changed on disk. Reopen it or save to another file.'
 const recovery='파일 → 프로젝트 다른 이름으로 저장'
 const openedRevision='opened-native-revision'
@@ -14,17 +17,17 @@ async function setup(){
  window.history.replaceState({},'','/?fixture=release-test')
  const project=createNativeProject(createPracticeLoopFixture()),filePath='/fixture/current.chromatics'
  vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'current.chromatics',filePath,contents:encodeNativeProject(project),revision:openedRevision})
- const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
+ const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 열기'}))
  await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score))
  const first=project.score.parts[0].staves[0].measures[0].voices[0].events[0]
- fireEvent.click(screen.getByRole('button',{name:first.id+' 선택'}));fireEvent.keyDown(window,{key:'ArrowUp',code:'ArrowUp'})
+ fireEvent.click(scorePreview().getByRole('button',{name:first.id+' 선택'}));fireEvent.keyDown(window,{key:'ArrowUp',code:'ArrowUp'})
  const dirty=structuredClone(playbackMockState.lastScore!);expect(dirty).not.toEqual(project.score)
  const selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
  openStudioWorkspace('파일')
  return{project,filePath,dirty,selected}
 }
 async function failed(diagnostic:string, summary='프로젝트 저장을 마무리하지 못했습니다.'){
- fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}))
+ fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 저장'}))
  const status=screen.getByRole('status',{name:'편집 및 파일 상태'})
  await waitFor(()=>expect(status).toHaveTextContent(summary))
  expect(status).not.toHaveTextContent(diagnostic)
@@ -49,7 +52,7 @@ it.each([
  fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(s.project.score)
  fireEvent.keyDown(window,{key:'z',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(s.dirty)
  vi.mocked(window.inC.project.save).mockResolvedValueOnce({filePath:'/fixture/recovered.chromatics',fileName:'recovered.chromatics'})
- fireEvent.click(screen.getByRole('button',{name:'프로젝트 다른 이름으로 저장'}))
+ fireEvent.click(fileTools().getByRole('button',{name:'프로젝트 다른 이름으로 저장'}))
  await waitFor(()=>expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음'))
  const second=vi.mocked(window.inC.project.save).mock.calls[1][0];expect(second.filePath).toBeUndefined();expect(decodeNativeProject(second.contents).score).toEqual(s.dirty)
  expect(second.expectedRevision).toBe(openedRevision)
@@ -58,16 +61,18 @@ it.each([
 })
 it.each(['recent','cleanup']as const)('uses the written revision even when the %s step fails after the file write',async stage=>{
  const s=await setup(), writtenRevision='written-native-revision'
- vi.mocked(window.inC.project.save).mockResolvedValueOnce({filePath:s.filePath,fileName:'current.chromatics',revision:writtenRevision})
- if(stage==='recent')vi.mocked(window.inC.recentMusicXml.add).mockRejectedValueOnce(new Error(conflict))
- else vi.mocked(window.inC.autosave.clear).mockRejectedValueOnce(new Error(conflict))
+ vi.mocked(window.inC.project.save).mockResolvedValueOnce({
+  filePath:s.filePath,fileName:'current.chromatics',revision:writtenRevision,
+  recent:stage==='recent'?{error:conflict}:{files:[]}
+ })
+ if(stage!=='recent')vi.mocked(window.inC.autosave.clear).mockRejectedValueOnce(new Error(conflict))
  const summary=stage==='recent'?'최근 악보 목록을 갱신하지 못했습니다.':'자동저장 복구 정보를 갱신하지 못했습니다.'
  const status=await failed(conflict,`프로젝트 파일은 저장했습니다. ${summary}`)
  expect(status).not.toHaveTextContent('덮어쓰지 않았습니다');expect(status).not.toHaveTextContent(recovery)
  expect(status).toHaveTextContent('기술 정보를 확인한 뒤 다시 시도해 주세요.')
  expect(playbackMockState.lastScore).toEqual(s.dirty);expect(document.querySelector('.studio-document__state')).toHaveTextContent('저장하지 않은 변경')
  vi.mocked(window.inC.project.save).mockResolvedValueOnce(null)
- const save=screen.getByRole('button',{name:'프로젝트 저장'})
+ const save=fileTools().getByRole('button',{name:'프로젝트 저장'})
  await waitFor(()=>expect(save).toBeEnabled())
  fireEvent.click(save)
  await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(2))
@@ -110,7 +115,7 @@ it.each(['success', 'failure'] as const)('keeps the later Native size warning af
     rejectCopy = reject
   }))
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', {name: 'MusicXML 내보내기'}))
+  fireEvent.click(exportTools().getByRole('button', {name: 'MusicXML 내보내기'}))
   await waitFor(() => expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
 
   fireEvent.keyDown(window, {key: 'ArrowDown', code: 'ArrowDown'})
@@ -122,7 +127,7 @@ it.each(['success', 'failure'] as const)('keeps the later Native size warning af
     throw new Error(nativeSchema.NATIVE_PROJECT_SIZE_LIMIT_ERROR)
   })
   try {
-    fireEvent.click(screen.getByRole('button', {name: '프로젝트 다른 이름으로 저장'}))
+    fireEvent.click(fileTools().getByRole('button', {name: '프로젝트 다른 이름으로 저장'}))
     const status = screen.getByRole('status', {name: '편집 및 파일 상태'})
     const limit = '프로젝트 파일은 최대 16 MiB까지 저장할 수 있습니다.'
     await waitFor(() => expect(status).toHaveTextContent(limit))
@@ -148,12 +153,12 @@ it('keeps newer copy feedback while committing an earlier Native save revision',
   let finishSave!: (result: {filePath: string; fileName: string; revision: string}) => void
   const save = vi.mocked(window.inC.project.save)
   save.mockImplementationOnce(() => new Promise(resolve => { finishSave = resolve }))
-  fireEvent.click(screen.getByRole('button', {name: '프로젝트 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name: '프로젝트 저장'}))
   await waitFor(() => expect(save).toHaveBeenCalledOnce())
 
   vi.mocked(window.inC.musicXml.exportCopy).mockResolvedValueOnce({filePath: '/fixture/newer.mxl', fileName: 'newer.mxl'})
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', {name: 'MusicXML 내보내기'}))
+  fireEvent.click(exportTools().getByRole('button', {name: 'MusicXML 내보내기'}))
   const status = screen.getByRole('status', {name: '편집 및 파일 상태'})
   await waitFor(() => expect(status).toHaveTextContent('newer.mxl로 MusicXML을 내보냈습니다.'))
 
@@ -165,7 +170,7 @@ it('keeps newer copy feedback while committing an earlier Native save revision',
 
   save.mockResolvedValueOnce(null)
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', {name: '프로젝트 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name: '프로젝트 저장'}))
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2))
   expect(save.mock.calls[1][0]).toMatchObject({filePath: state.filePath, expectedRevision: 'committed-revision'})
 })
@@ -175,12 +180,12 @@ it('keeps the newer copy result after a delayed MusicXML save fails', async () =
   let rejectSave!: (error: Error) => void
   const save = vi.mocked(window.inC.musicXml.save)
   save.mockImplementationOnce(() => new Promise((_, reject) => { rejectSave = reject }))
-  fireEvent.click(screen.getByRole('button', {name: 'MusicXML로 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name: 'MusicXML로 저장'}))
   await waitFor(() => expect(save).toHaveBeenCalledOnce())
 
   vi.mocked(window.inC.musicXml.exportCopy).mockResolvedValueOnce({filePath: '/fixture/newer.mxl', fileName: 'newer.mxl'})
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', {name: 'MusicXML 내보내기'}))
+  fireEvent.click(exportTools().getByRole('button', {name: 'MusicXML 내보내기'}))
   const status = screen.getByRole('status', {name: '편집 및 파일 상태'})
   await waitFor(() => expect(status).toHaveTextContent('newer.mxl로 MusicXML을 내보냈습니다.'))
 
@@ -195,13 +200,13 @@ it('shows a completed MusicXML copy when the later Native picker is cancelled', 
   let finishCopy!: (result: {filePath: string; fileName: string}) => void
   vi.mocked(window.inC.musicXml.exportCopy).mockImplementationOnce(() => new Promise(resolve => { finishCopy = resolve }))
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', {name: 'MusicXML 내보내기'}))
+  fireEvent.click(exportTools().getByRole('button', {name: 'MusicXML 내보내기'}))
   await waitFor(() => expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
 
   const save = vi.mocked(window.inC.project.save)
   save.mockResolvedValueOnce(null)
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', {name: '프로젝트 다른 이름으로 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name: '프로젝트 다른 이름으로 저장'}))
   await waitFor(() => expect(save).toHaveBeenCalledOnce())
 
   await act(async () => { finishCopy({filePath: '/fixture/saved-copy.mxl', fileName: 'saved-copy.mxl'}) })
@@ -224,13 +229,13 @@ it.each([
     reject = fail
   }))
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', {name: button}))
+  fireEvent.click(exportTools().getByRole('button', {name: button}))
   await waitFor(() => expect(output).toHaveBeenCalledOnce())
 
   const save = vi.mocked(window.inC.project.save)
   save.mockRejectedValueOnce(new Error(conflict))
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', {name: '프로젝트 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name: '프로젝트 저장'}))
   const notice = '파일이 앱 밖에서 변경되어 덮어쓰지 않았습니다.'
   const status = screen.getByRole('status', {name: '편집 및 파일 상태'})
   await waitFor(() => expect(status).toHaveTextContent(notice))

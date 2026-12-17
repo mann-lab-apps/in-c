@@ -116,10 +116,13 @@ export class MusicXmlFileSession {
     // A valid selected filename may already fill the filesystem component limit.
     const temporaryPath = join(dirname(targetPath), `.studio-musicxml-${randomUUID()}.tmp`)
     const before = await readSaveTarget(targetPath)
+    const targetId = protectedOrigin && before ? retainedFileId(before) : undefined
+    const pendingOriginId = protectedOrigin && (targetId !== undefined || revision !== undefined)
+      ? await this.recovery?.pendingMusicXmlReplacementId(protectedOrigin)
+      : undefined
     if (protectedOrigin) {
-      const targetId = before && retainedFileId(before)
       if (targetPath === protectedOrigin.path || (targetId !== undefined &&
-        (targetId === protectedOrigin.fileId || targetId === await this.recovery?.pendingMusicXmlReplacementId(protectedOrigin)))) {
+        (targetId === protectedOrigin.fileId || targetId === pendingOriginId))) {
         throw new Error(separateCopyRequired)
       }
     }
@@ -172,7 +175,15 @@ export class MusicXmlFileSession {
       if (prepared && previousOrigin) await this.recovery?.discardMusicXmlReplacement(previousOrigin).catch(() => {})
       throw error
     }
-    if (revision !== undefined) this.revisions.set(targetPath, revision)
+    if (revision !== undefined) {
+      this.revisions.set(targetPath, revision)
+      if (protectedOrigin) {
+        // A separate save replaces the renderer's active origin.
+        this.openedOrSavedPaths.add(protectedOrigin.path)
+        if (protectedOrigin.fileId) this.originalFileIds.add(protectedOrigin.fileId)
+        if (pendingOriginId) this.originalFileIds.add(pendingOriginId)
+      }
+    }
     if (savedFileId !== undefined) this.originalFileIds.add(savedFileId)
     if (previousOrigin && savedFileId) {
       // The score is already saved, so the renderer can retry a failed recovery refresh.

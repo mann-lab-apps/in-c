@@ -1,12 +1,62 @@
 import { chmod, copyFile, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MusicXmlFileSession } from './musicxml-files'
 import { AutosaveFileStore } from './autosave-files'
 import { encodeMusicXmlFile } from '../musicxml/container'
 
 describe('MusicXML save session', () => {
+  it('exports to an unused path without waiting for a recovery identity lookup', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'studio-xml-new-export-'))
+    const target = join(directory, 'copy.musicxml')
+    const xml = '<score-partwise version="4.0"/>'
+    const recovery = new AutosaveFileStore(() => join(directory, 'recovery.json'))
+    const pending = vi.spyOn(recovery, 'pendingMusicXmlReplacementId').mockRejectedValue(new Error('Queued recovery lookup'))
+    try {
+      const session = new MusicXmlFileSession(async () => {}, recovery)
+      await session.exportCopy(target, xml, { path: join(directory, 'original.musicxml'), fileId: '4:12:1732300624000000000' })
+      expect(await readFile(target, 'utf8')).toBe(xml)
+      expect(pending).not.toHaveBeenCalled()
+    } finally {
+      pending.mockRestore()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['musicxml', 'mxl'])('protects the recovered %s original after saving to a new path', async extension => {
+    const directory = await mkdtemp(join(tmpdir(), 'studio-xml-recovered-original-'))
+    const original = join(directory, `original.${extension}`)
+    const moved = join(directory, `moved.${extension}`)
+    const copy = join(directory, `copy.${extension}`)
+    const distinct = join(directory, `export.${extension}`)
+    const source = '<score-partwise><work><work-title>Original</work-title></work></score-partwise>'
+    const edited = source.replace('Original', 'Recovered')
+    try {
+      const originalBytes = Buffer.from(encodeMusicXmlFile(source, original))
+      await writeFile(original, originalBytes)
+      const firstSession = new MusicXmlFileSession(async () => {})
+      const { origin } = await firstSession.openSnapshot(original)
+      const protectedPath = origin.fileId ? moved : original
+      if (origin.fileId) await rename(original, moved)
+
+      const recovered = new MusicXmlFileSession(async () => {})
+      recovered.authorizeSave(copy)
+      const saved = await recovered.saveSnapshot(copy, edited, undefined, origin)
+
+      await expect(recovered.exportCopy(protectedPath, edited, saved.origin)).rejects.toThrow(/원본 악보/)
+      expect(await readFile(protectedPath)).toEqual(originalBytes)
+      await recovered.exportCopy(distinct, edited, saved.origin)
+      expect(await recovered.open(distinct)).toBe(edited)
+
+      const reopened = await recovered.openSnapshot(protectedPath)
+      await recovered.saveSnapshot(protectedPath, edited, reopened.revision)
+      expect(await recovered.open(protectedPath)).toBe(edited)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it.each(['before save', 'after save', 'another document'] as const)(
     'tracks the replaced MXL identity for recovery written %s before the save reply reaches the editor',
     async (ordering) => {

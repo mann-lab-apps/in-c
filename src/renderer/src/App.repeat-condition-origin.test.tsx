@@ -43,7 +43,8 @@ async function openImported(contents: string, route: 'direct' | 'recent', expect
     fireEvent.click(await recent.findByRole('button', { name: /original\.mxl/ }))
   }
   return waitFor(() => {
-    const title = screen.getByRole('button', { name: '악보 제목 수정' })
+    const titleArea = document.querySelector<HTMLElement>('.score-canvas .score-title')!
+    const title = within(titleArea).getByRole('button', { name: '악보 제목 수정' })
     expect(title).toHaveTextContent(expectedTitle)
     return title
   })

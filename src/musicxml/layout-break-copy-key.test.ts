@@ -30,3 +30,19 @@ it('musicxml.break-copy-key ignores unprinted stale anchors while retaining the 
   expect(result.report.warnings.map(w => w.measureId)).toEqual(['missing-system', 'missing-page'])
   expect(musicXmlPrintBreaksKey(score)).toBe(musicXmlPrintBreaksKey(other))
 })
+
+it('musicxml.break-copy-key omits the redundant first page without losing later page breaks or Native anchors', () => {
+  const score = fixture()
+  const [first, , third] = score.parts[0]!.staves[1]!.measures
+  score.layout = { pageBreakBeforeMeasureIds: [first!.id, third!.id] }
+  const before = structuredClone(score)
+  const control = structuredClone(score)
+  control.layout = { pageBreakBeforeMeasureIds: [third!.id] }
+
+  const result = serializeMusicXmlWithReport(score)
+  expect(result.contents).toBe(serializeMusicXmlWithReport(control).contents)
+  expect(musicXmlPrintBreaksKey(score)).toBe(musicXmlPrintBreaksKey(control))
+  expect(JSON.parse(musicXmlPrintBreaksKey(score))).toEqual([[], [2]])
+  expect(result.report.warnings).toEqual([])
+  expect(score).toEqual(before)
+})

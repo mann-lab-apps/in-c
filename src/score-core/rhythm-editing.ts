@@ -403,9 +403,7 @@ function buildTieNormalizedReplaceCommand(
       (candidate) => candidate.id === target.voiceId
     )
 
-    if (!voice) {
-      return undefined
-    }
+    if (!voice) continue
 
     if (
       !validateMeasureRhythm(measure).isExact ||

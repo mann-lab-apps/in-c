@@ -7,6 +7,9 @@ import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
+const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
+const workspaceTools = () => within(document.querySelector<HTMLElement>('section[aria-label="작업 영역 도구"]')!)
+const metadataActions = () => within(document.querySelector<HTMLElement>('.studio-metadata-actions__content')!)
 const scenarios = ['changed', 'unchanged', 'refocus-cancel'] as const
 
 it.each(metadataNoEditFields.flatMap(field => scenarios.map(scenario => ({ field, scenario }))))(
@@ -24,14 +27,14 @@ it.each(metadataNoEditFields.flatMap(field => scenarios.map(scenario => ({ field
     const { App } = await import('./App')
     render(<App />)
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
     await waitFor(() => expect(playbackMockState.lastScore).toEqual(data.project.score))
-    fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
-    fireEvent.click(screen.getByRole('button', {
+    fireEvent.click(workspaceTools().getByRole('button', { name: '악보 정보' }))
+    fireEvent.click(metadataActions().getByRole('button', {
       name: field === 'partTitle' ? '파트보 제목 편집' : `${data.label} 편집`
     }))
     const input = screen.getByRole('textbox', { name: data.label }) as HTMLInputElement
-    const destination = screen.getByRole('button', { name: '악보로 이동' })
+    const destination = workspaceTools().getByRole('button', { name: '악보로 이동' })
     act(() => input.focus())
     fireEvent.compositionStart(input)
     act(() => destination.focus())
@@ -68,7 +71,7 @@ it.each(metadataNoEditFields.flatMap(field => scenarios.map(scenario => ({ field
       await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(2))
       expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[1]![0].contents)).toEqual(data.project)
     }
-    const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
+    const menu = within(document.querySelector<HTMLElement>('nav[aria-label="앱 메뉴"]')!)
     fireEvent.click(menu.getByRole('button', { name: '편집' }))
     expect(menu.getByRole('menuitem', { name: '실행 취소' })).toBeDisabled()
   }

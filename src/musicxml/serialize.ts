@@ -69,10 +69,13 @@ type NoteBoundaries = {
 }
 
 function collectPrintBreaks(score: Score): PrintBreaks {
-  const indexOf=createLayoutMeasureIndexResolver(score)
+  const indexOf = createLayoutMeasureIndexResolver(score)
+  const page = new Set((score.layout?.pageBreakBeforeMeasureIds ?? []).map(indexOf))
+  // The score already starts on a fresh page. Emitting this break adds an empty lead page in some readers.
+  page.delete(0)
   return {
     system: new Set((score.layout?.systemBreakBeforeMeasureIds ?? []).map(indexOf)),
-    page: new Set((score.layout?.pageBreakBeforeMeasureIds ?? []).map(indexOf))
+    page
   }
 }
 

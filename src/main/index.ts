@@ -8,7 +8,7 @@ import { MusicXmlFileSession } from './musicxml-files'
 import { NativeProjectFileSession } from './project-files'
 import { decodeNativeProject } from '../project/schema'
 import { AutosaveFileStore, type AutosaveSnapshot, type MusicXmlOrigin } from './autosave-files'
-import { RecentFileStore } from './recent-files'
+import { RecentFileStore, type RecentFileInput, type RecentSaveReceipt } from './recent-files'
 import { NativeProjectBackupStore } from './project-backups'
 import { savePngExport } from './png-export'
 import { saveBinaryExport } from './binary-export-files'
@@ -28,6 +28,7 @@ const listRecentMusicXmlChannel = 'recent-musicxml:list'
 const addRecentMusicXmlChannel = 'recent-musicxml:add'
 const openRecentMusicXmlChannel = 'recent-musicxml:open'
 const removeRecentMusicXmlChannel = 'recent-musicxml:remove'
+const repairRecentMusicXmlChannel = 'recent-musicxml:repair'
 const getConcertPostersChannel = 'promotions:get-concert-posters'
 const productionConcertPostersApiUrl =
   'https://in-c.mannlab.app/api/concert-posters.json'
@@ -93,7 +94,7 @@ ipcMain.handle('project:save', async (_event, input: {
     nativeFiles.authorizeSave(filePath)
   }
   const revision = await nativeFiles.save(filePath, project, input.expectedRevision, input.revisionPath)
-  return { filePath, fileName: basename(filePath), revision }
+  return recordSavedFile({ filePath, fileName: basename(filePath), revision }, 'native')
 })
 
 const recentFiles = new RecentFileStore(recentMusicXmlPath)
@@ -230,11 +231,11 @@ ipcMain.handle(
         musicXmlFiles.authorizeSave(input.filePath)
       }
       const saved = await musicXmlFiles.saveSnapshot(input.filePath, input.contents, input.expectedRevision)
-      return {
+      return recordSavedFile({
         filePath: input.filePath,
         fileName: basename(input.filePath),
         ...saved
-      }
+      })
     }
 
     const result = await dialog.showSaveDialog({
@@ -258,11 +259,11 @@ ipcMain.handle(
 
     musicXmlFiles.authorizeSave(result.filePath)
     const saved = await musicXmlFiles.saveSnapshot(result.filePath, input.contents, undefined, input.protectedOrigin)
-    return {
+    return recordSavedFile({
       filePath: result.filePath,
       fileName: basename(result.filePath),
       ...saved
-    }
+    })
   }
 )
 
@@ -421,17 +422,11 @@ ipcMain.handle(clearAutosaveChannel, async () => {
 })
 
 ipcMain.handle(listRecentMusicXmlChannel, async () => readRecentMusicXmlFiles())
+ipcMain.handle(repairRecentMusicXmlChannel, () => recentFiles.repair())
 
 ipcMain.handle(
   addRecentMusicXmlChannel,
-  async (
-    _event,
-    input: {
-      filePath: string
-      fileName: string
-      format?: 'native'
-    }
-  ) => addRecentMusicXmlFile(input)
+  async (_event, input: RecentFileInput) => addRecentMusicXmlFile(input)
 )
 
 ipcMain.handle(
@@ -1220,11 +1215,20 @@ async function readRecentMusicXmlFiles(): Promise<RecentMusicXmlFile[]> {
   return recentFiles.list()
 }
 
-async function addRecentMusicXmlFile(input: {
-  filePath: string
-  fileName: string
-  format?: 'native'
-}): Promise<RecentMusicXmlFile[]> {
+async function recordSavedFile<T extends { filePath: string; fileName: string }>(
+  saved: T, format?: 'native'
+): Promise<T & { recent: RecentSaveReceipt }> {
+  // Keep the recent entry even if the renderer closes before it handles the save result.
+  const { filePath, fileName } = saved
+  try {
+    return { ...saved, recent: { files: await recentFiles.add({ filePath, fileName, format }) } }
+  } catch (error) {
+    // Return the committed file revision so the editor can report and retry indexing.
+    return { ...saved, recent: { error: error instanceof Error ? error.message : String(error) } }
+  }
+}
+
+async function addRecentMusicXmlFile(input: RecentFileInput): Promise<RecentMusicXmlFile[]> {
   return recentFiles.add(input)
 }
 

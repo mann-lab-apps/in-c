@@ -7,6 +7,11 @@ import { createNativeProject, decodeNativeProject, encodeNativeProject } from '.
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
+
+const fileTools = () => within(document.querySelector<HTMLElement>('[role="group"][aria-label="파일 작업"]')!)
+const scorePreview = () => within(document.querySelector<HTMLElement>('[data-testid="notation-preview"]')!)
+const noteToolbar = () => within(document.querySelector<HTMLElement>('.studio-note-toolbar')!)
+
 const cards = ['선택 음표의 화음', '선택 음표의 장식', '선택한 표기의 연주 기호']
 async function setup(kind: 'note' | 'rest' | 'single-note' | 'single-rest' = 'note') {
   const score = createScore({ title: 'Range note property scope', parts: [createPart({ staves: [createStaff({ measures: [createMeasure({
@@ -20,14 +25,14 @@ async function setup(kind: 'note' | 'rest' | 'single-note' | 'single-rest' = 'no
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/test/range-note-properties.chromatics', fileName: 'range-note-properties.chromatics', contents })
   window.history.replaceState({}, '', '/?fixture=release-test')
   const { App } = await import('./App'); render(<App />); openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(source))
   const id = kind.includes('rest') ? 'scope-rest' : 'scope-natural'
-  if (!kind.startsWith('single')) fireEvent.click(screen.getByRole('button', { name: 'scope-sharp 선택' }))
-  fireEvent.click(screen.getByRole('button', { name: `${id} 선택` }), { shiftKey: !kind.startsWith('single') })
-  if (!kind.startsWith('single')) expect(screen.getByLabelText('도구 적용 대상')).toHaveTextContent('선택한 범위')
+  if (!kind.startsWith('single')) fireEvent.click(scorePreview().getByRole('button', { name: 'scope-sharp 선택' }))
+  fireEvent.click(scorePreview().getByRole('button', { name: `${id} 선택` }), { shiftKey: !kind.startsWith('single') })
+  if (!kind.startsWith('single')) expect(noteToolbar().getByLabelText('도구 적용 대상')).toHaveTextContent('선택한 범위')
   const dock = document.getElementById('studio-properties')!
-  return { source, dock, accidental: within(screen.getByRole('group', { name: '임시표' })) }
+  return { source, dock, accidental: within(noteToolbar().getByRole('group', { name: '임시표' })) }
 }
 
 it.each(['note', 'rest'] as const)('does not present the %s range focus as an accidental edit target', async kind => {
@@ -55,8 +60,8 @@ it('cannot change only the focused rest through a range inspector', async () => 
 
 it('restores selected-event tools when a single note replaces the range', async () => {
   const { source, dock, accidental } = await setup()
-  fireEvent.click(screen.getByRole('button', { name: 'scope-natural 선택' }))
-  expect(screen.getByLabelText('도구 적용 대상')).toHaveTextContent('선택한 표기')
+  fireEvent.click(scorePreview().getByRole('button', { name: 'scope-natural 선택' }))
+  expect(noteToolbar().getByLabelText('도구 적용 대상')).toHaveTextContent('선택한 표기')
   expect(accidental.getByRole('button', { name: '제자리표' })).toBeEnabled()
   for (const name of cards) expect(dock.querySelector(`[aria-label="${name}"]`)).not.toBeNull()
   expect(playbackMockState.lastScore).toEqual(source)
@@ -79,12 +84,12 @@ it('keeps explicit natural distinct from auto when starting next input at a rang
   const { source, accidental } = await setup()
   fireEvent.keyDown(window, { key: 'n', code: 'KeyN' })
   expect(document.querySelector('.studio-input-context')).toHaveAttribute('data-input-active', 'true')
-  expect(screen.getByLabelText('도구 적용 대상')).toHaveTextContent('다음 입력')
-  expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent('임시표 자동')
+  expect(noteToolbar().getByLabelText('도구 적용 대상')).toHaveTextContent('다음 입력')
+  expect(noteToolbar().getByLabelText('다음 입력 설정')).toHaveTextContent('임시표 자동')
   const natural = accidental.getByRole('button', { name: '제자리표' })
   expect(natural).toBeEnabled(); fireEvent.click(natural)
   expect(natural).toHaveAttribute('aria-pressed', 'true')
-  expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent('제자리표')
+  expect(noteToolbar().getByLabelText('다음 입력 설정')).toHaveTextContent('제자리표')
   expect(playbackMockState.lastScore).toEqual(source)
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
 })

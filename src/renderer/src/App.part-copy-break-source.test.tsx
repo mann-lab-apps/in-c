@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { createMidiWarningScore, midiWarningRestOracle } from '../../testing/midi-warning-fixture'
 import { parseMusicXml } from '../../musicxml'
@@ -16,9 +16,14 @@ const cases = [
 const excludedEdits = '내보내기 시작 이후의 수정 내용은 포함되지 않았습니다.'
 function toggleBreak(kind: 'system' | 'page', remove = false) {
   openStudioWorkspace('악보')
-  fireEvent.click(screen.getAllByRole('button', { name: '2마디 선택' })[0])
-  fireEvent.click(screen.getByRole('button', { name: `${kind === 'system' ? '시스템' : '페이지'} 나누기 ${remove ? '해제' : '추가'}` }))
+  fireEvent.click(measureSelection().getAllByRole('button', { name: '2마디 선택' })[0])
+  fireEvent.click(measureTools().getByRole('button', { name: `${kind === 'system' ? '시스템' : '페이지'} 나누기 ${remove ? '해제' : '추가'}` }))
 }
+
+const measureSelection = () => within(document.querySelector<HTMLElement>('[data-testid="notation-preview"]')!)
+const measureTools = () => within(document.querySelector<HTMLElement>('.studio-measure-tools')!)
+const fileActions = () => within(document.querySelector<HTMLElement>('[role="group"][aria-label="파일 작업"]')!)
+const exportTools = () => within(document.querySelector<HTMLElement>('.studio-export-tools')!)
 
 describe('Independent part breaks and exported snapshot',()=>{
   registerAppTestHooks()
@@ -36,10 +41,10 @@ describe('Independent part breaks and exported snapshot',()=>{
     if(channel==='midi')vi.mocked(window.inC.midi.save).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
     else vi.mocked(window.inC.musicXml.exportCopy).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
     const {App}=await import('./App');render(<App/>)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
+    openStudioWorkspace('파일');fireEvent.click(fileActions().getByRole('button',{name:'프로젝트 열기'}))
     await waitFor(()=>expect(playbackMockState.lastScore).toEqual(initial.score))
     const scoreReference=playbackMockState.lastScore,expectedMidi=serializeMidi(structuredClone(playbackMockState.lastPreviewScore!))
-    openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button',{name:channel==='midi'?'MIDI 내보내기':channel==='structure'?'MusicXML 내보내기':'반복 펼치기 MusicXML 내보내기'}))
+    openStudioWorkspace('내보내기');fireEvent.click(exportTools().getByRole('button',{name:channel==='midi'?'MIDI 내보내기':channel==='structure'?'MusicXML 내보내기':'반복 펼치기 MusicXML 내보내기'}))
     await waitFor(()=>expect(channel==='midi'?window.inC.midi.save:window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
     const xml=channel==='midi'?undefined:vi.mocked(window.inC.musicXml.exportCopy).mock.calls[0][0].contents
     const midi=channel==='midi'?[...vi.mocked(window.inC.midi.save).mock.calls[0][0].contents]:undefined
@@ -72,7 +77,7 @@ describe('Independent part breaks and exported snapshot',()=>{
     const save = async () => {
       const count = vi.mocked(window.inC.project.save).mock.calls.length
       openStudioWorkspace('파일')
-      fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+      fireEvent.click(fileActions().getByRole('button', { name: '프로젝트 저장' }))
       await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(count + 1))
       await waitFor(() => expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음'))
       return decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[count]![0].contents)

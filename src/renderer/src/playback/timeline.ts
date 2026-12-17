@@ -2,6 +2,7 @@ import {
   TICKS_PER_QUARTER,
   createRepeatPlaybackPlan,
   createScoreRepeatPlaybackPlan,
+  scoreNavigationPlaybackIssue,
   createPerformedPedalPlan,
   type RepeatPlaybackPlan,
   durationToTicks,
@@ -112,13 +113,14 @@ export interface PlaybackTimeline {
   tempoEvents: PlaybackTempoEvent[]
   pedalEvents?: { id: string; partId: string; startBeat: number; value: number }[]
   totalBeats: number
+  navigationIssue?: string
 }
 
 type StaffMeasures = NonNullable<
   Score['parts'][number]['staves'][number]['measures']
 >
 
-export function createPlaybackTimeline(score: Score): PlaybackTimeline {
+export function createPlaybackTimeline(score: Score, options: { includeNavigationIssue?: boolean } = {}): PlaybackTimeline {
   score = convertOctaveShiftPitches(score, 'performed')
   const events: NotatedPlaybackEvent[] = []
   let totalBeats = 0
@@ -225,11 +227,13 @@ export function createPlaybackTimeline(score: Score): PlaybackTimeline {
     }
     start.alternatingTremolo = event.alternatingTremolo = alternation
   }
+  const navigationIssue = options.includeNavigationIssue ? scoreNavigationPlaybackIssue(score, scoreRepeatPlaybackPlan) : undefined
   return {
     events: performedEvents,
     tempoEvents,
     ...(pedalEvents.length ? { pedalEvents } : {}),
-    totalBeats: performedBeat(totalBeats, 'end')
+    totalBeats: performedBeat(totalBeats, 'end'),
+    ...(navigationIssue ? { navigationIssue } : {})
   }
 }
 

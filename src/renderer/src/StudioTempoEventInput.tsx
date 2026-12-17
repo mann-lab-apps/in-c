@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Input, Select, Text } from '@ddirori/ui'
 import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
@@ -7,7 +7,7 @@ import './studio-tempo-event.css'
 
 // Draft ownership is local to one document/location. App owns validation,
 // inheritance, tempo-event identity and the score command.
-export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',onPointChange,onCommit}: {
+export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',onPointChange,onCommit,onSaveBlocked,onResolveDraft}: {
   value?: number
   scope: string
   count?: number
@@ -15,11 +15,15 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
   pointValue?: string
   onPointChange?: (value: string) => void
   onCommit: (text: string) => void
+  onSaveBlocked?: (session: symbol) => void
+  onResolveDraft?: (session: symbol, result: 'confirm' | 'cancel') => void
 }) {
   const [draft,setDraft]=useState(value===undefined?'':String(value))
   const [saveNotice,setSaveNotice]=useState<string>()
   const [error,setError]=useState<string>()
   const dirty=useRef(false),composing=useRef(false)
+  const session = useRef(Symbol('tempo draft')).current
+  useLayoutEffect(() => () => onResolveDraft?.(session, 'cancel'), [onResolveDraft, session])
   useEffect(()=>{dirty.current=false;setSaveNotice(undefined);setError(undefined);setDraft(value===undefined?'':String(value))},[value])
   const original=value===undefined?'':String(value)
   const invalidValue=(input:HTMLInputElement)=>input.validity.badInput || (input.value!=='' && parseAuthoredTempoBpm(input.value)===undefined)
@@ -28,7 +32,11 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
     const next=input.value===''?undefined:input.valueAsNumber
     return dirty.current&&(!input.validity.valid||next!==value)
   }
-  const trackInput=useDocumentDraftSaveGuard({workspace:'measure',hasPendingValue,isComposing:()=>composing.current,onBlocked:()=>setSaveNotice(draftSaveGuidance)})
+  const blockSave = () => {
+    setSaveNotice(draftSaveGuidance)
+    onSaveBlocked?.(session)
+  }
+  const trackInput=useDocumentDraftSaveGuard({workspace:'measure',hasPendingValue,isComposing:()=>composing.current,onBlocked:blockSave})
   const scopeHelp=count>1
     ? `40–240 BPM · 같은 위치의 지정 ${count}개 중 마지막 값입니다. 비우면 이 지정만 제거하고 앞선 값이 적용됩니다.`
     : '40–240 BPM · 비우면 이 위치의 빠르기 변경을 제거합니다.'
@@ -57,12 +65,13 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
         }
         dirty.current=false
         setError(undefined)
+        onResolveDraft?.(session, 'confirm')
         if(event.currentTarget.value!==original)onCommit(event.currentTarget.value)
       }}
       onKeyDown={event=>{
         if(composing.current||event.nativeEvent.isComposing||event.keyCode===229){event.stopPropagation();return}
         if(isDocumentSaveShortcut(event)&&hasPendingValue(event.currentTarget)){
-          event.preventDefault();event.stopPropagation();setSaveNotice(draftSaveGuidance);return
+          event.preventDefault();event.stopPropagation();blockSave();return
         }
         if(event.key==='Enter'){
           event.preventDefault();event.stopPropagation()
@@ -71,6 +80,7 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
         }
         else if(event.key==='Escape'){
           event.preventDefault();event.stopPropagation();dirty.current=false;setSaveNotice(undefined);setError(undefined)
+          onResolveDraft?.(session, 'cancel')
           event.currentTarget.value=original;setDraft(original);event.currentTarget.blur()
         }
       }}/>

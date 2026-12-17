@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
-import { parseMusicXml } from '../../musicxml/parse'
+import { parseMusicXml, parseMusicXmlWithReport } from '../../musicxml/parse'
 import { createScoreRepeatPlaybackPlan } from '../../score-core'
 import { makeNavigationSoundXml } from '../../testing/navigation-sound-fixture'
 import { chooseScoreView, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
@@ -34,6 +34,53 @@ it.each(['direction','direct'] as const)('explains the lost %s D.C. directive in
  fireEvent.keyDown(navigationTechnical,{key:' ',code:'Space'});expect(playbackMockState.play).not.toHaveBeenCalled()
  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(expected)
+})
+
+it.each([
+  { attribute: 'tocoda="C"', label: 'To Coda', path: 'tocoda' },
+  { attribute: 'fine="yes"', label: 'Fine', path: 'fine' }
+])('explains the imported $label visit mismatch at the marked measure', async ({ attribute, label, path }) => {
+  const attributes = '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'
+  const note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note>'
+  const xml = `<score-partwise version="4.0"><part-list>
+    <score-part id="P1"><part-name>First</part-name></score-part>
+    <score-part id="P2"><part-name>Second</part-name></score-part>
+    </part-list><part id="P1"><measure number="1">${attributes}<sound segno="S"/>${note}</measure>
+    <measure number="2">${note}</measure>
+    <measure number="3">${note}<sound dalsegno="S"/></measure>
+    <measure number="4"><sound coda="C"/>${note}</measure></part>
+    <part id="P2"><measure number="1">${attributes}${note}</measure>
+    <measure number="2">${note}<sound ${attribute} time-only="1"/></measure>
+    <measure number="3">${note}</measure>
+    <measure number="4">${note}</measure></part></score-partwise>`
+  const sourcePath = `part[2].measure[2].sound[1].${path}`
+  const reason = `되돌아간 뒤 ${label} 표지의 도착 회차는 2회차입니다. 지정된 적용 회차는 1회차입니다.`
+  const { score, report } = parseMusicXmlWithReport(xml)
+  expect(score.parts.flatMap(part => part.staves[0].measures).every(measure => !measure.navigation)).toBe(true)
+  expect(report.warnings.filter(warning => warning.navigationPlaybackIssue)).toEqual([
+    expect.objectContaining({ partNumber: 2, measureNumber: 2, path: sourcePath, navigationPlaybackIssue: reason })
+  ])
+
+  const reachable = parseMusicXmlWithReport(xml.replace('time-only="1"', 'time-only="2"'))
+  expect(reachable.report.warnings.some(warning => warning.navigationPlaybackLoss)).toBe(false)
+  expect(reachable.score.parts[1].staves[0].measures[1].navigation?.[0]).toMatchObject({ passes: [2] })
+
+  window.history.replaceState({}, '', '/?fixture=release-test')
+  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
+    filePath: '/fixture/visit.musicxml', fileName: 'visit.musicxml', contents: xml
+  })
+  const { App } = await import('./App')
+  render(<App/>)
+  openStudioWorkspace('파일')
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+  const warnings = within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  const item = warnings.getByText(text => text.startsWith('2번째 파트 · 2마디 · MusicXML의 ') && text.includes(reason)).closest('li')
+  expect(item).toBeVisible()
+  expect(warnings.getByText(sourcePath)).not.toBeVisible()
+  if (!item) throw new Error('Expected the visit condition warning')
+  fireEvent.click(within(item).getByRole('button', { name: '기술 정보' }))
+  expect(within(item).getByText(sourcePath)).toBeVisible()
+  expect(within(item).getByText(/time-only="1"/)).toBeVisible()
 })
 
 it.each([false, true])('exports the full D.S. route from a selected part with after-jump %s', async afterJump => {

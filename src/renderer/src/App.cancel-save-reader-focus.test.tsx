@@ -5,16 +5,20 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { createStaffVisibilityFixture } from '../../testing/staff-visibility-fixture'
 import { focusTestBody, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
+
+const fileTools = () => within(document.querySelector<HTMLElement>('[role="group"][aria-label="파일 작업"]')!)
+const statusBar = () => within(document.querySelector<HTMLElement>('.studio-status')!)
+
 afterEach(() => document.getSelection()?.removeAllRanges())
 async function setup(channel: 'project' | 'xml') {
  window.history.replaceState({}, '', '/?fixture=release-test')
  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ fileName:'reader.musicxml', filePath:'/fixture/reader.musicxml', contents:createStaffVisibilityFixture('hidden-second') })
  const { App } = await import('./App'); render(<App />); openStudioWorkspace('파일')
- fireEvent.click(screen.getByRole('button', {name:'MusicXML 가져오기'}))
+ fireEvent.click(fileTools().getByRole('button', {name:'MusicXML 가져오기'}))
  await screen.findByRole('region', {name:'MusicXML 경고 상세'})
  if (channel === 'project') {
   vi.mocked(window.inC.project.save).mockResolvedValueOnce({fileName:'reader.chromatics', filePath:'/fixture/reader.chromatics'})
-  fireEvent.click(screen.getByRole('button', {name:'프로젝트 저장'}))
+  fireEvent.click(fileTools().getByRole('button', {name:'프로젝트 저장'}))
   await waitFor(() => expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음'))
  }
  const original = structuredClone(playbackMockState.lastScore!)
@@ -22,7 +26,7 @@ async function setup(channel: 'project' | 'xml') {
  const score = structuredClone(playbackMockState.lastScore!)
  expect(score).not.toEqual(original)
  vi.mocked(window.inC.project.open).mockRejectedValueOnce(new Error('Owned original reader failure /fixture/read.chromatics'))
- fireEvent.click(screen.getByRole('button', {name:'프로젝트 열기'}))
+ fireEvent.click(fileTools().getByRole('button', {name:'프로젝트 열기'}))
  const group = await screen.findByRole('group', {name:'프로젝트 열기 기술 정보'}), trigger = within(group).getByRole('button', {name:'기술 정보'})
  fireEvent.click(trigger); act(() => trigger.focus())
  const range = document.createRange(); range.selectNodeContents(within(group).getByText('Owned original reader failure /fixture/read.chromatics'))
@@ -50,14 +54,14 @@ it.each(cases)('keeps $channel cancelled reader focus ownership for $scenario', 
  if (scenario === 'wheel') fireEvent.wheel(document.documentElement, {deltaY:120})
  if (scenario === 'new-open') {
   vi.mocked(window.inC.project.open).mockImplementationOnce(() => new Promise(resolve => {endOpen=resolve}))
-  openStudioWorkspace('파일'); const opener = screen.getByRole('button', {name:'프로젝트 열기'}); act(() => opener.focus()); fireEvent.click(opener)
+  openStudioWorkspace('파일'); const opener = fileTools().getByRole('button', {name:'프로젝트 열기'}); act(() => opener.focus()); fireEvent.click(opener)
   await waitFor(() => expect(opener).toBeDisabled()); focusTestBody()
  }
  await act(async () => { if (scenario === 'failure') fail(new Error('Owned new save failure')); else finish(scenario === 'success' ? {filePath:'/fixture/saved.'+(channel==='project'?'chromatics':'musicxml'),fileName:'saved.'+(channel==='project'?'chromatics':'musicxml')} : null) })
  await waitFor(() => expect(document.querySelector('.studio-document__state')).not.toHaveTextContent('저장 중'))
  if (scenario === 'cancel' || scenario === 'new-field' || scenario === 'wheel' || scenario === 'new-open') {
   expect(document.querySelector('.studio-status__result')!.textContent).toBe(s.result)
-  const current = within(screen.getByRole('group', {name:'프로젝트 열기 기술 정보'})).getByRole('button', {name:'기술 정보'})
+  const current = within(statusBar().getByRole('group', {name:'프로젝트 열기 기술 정보'})).getByRole('button', {name:'기술 정보'})
   expect(current).toHaveAttribute('aria-expanded','false')
   if (scenario === 'cancel') {
    await waitFor(() => expect(current).toHaveFocus())

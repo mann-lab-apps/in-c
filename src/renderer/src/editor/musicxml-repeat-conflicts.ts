@@ -1,4 +1,4 @@
-import { inspectAlternativeEndingRepeats, scoreRepeatSource, type Measure, type Score } from '../../../score-core'
+import { createScoreRepeatPlaybackPlan, inspectAlternativeEndingRepeats, scoreRepeatSource, type Measure, type Score } from '../../../score-core'
 import { musicXmlBarlineStaff } from '../../../musicxml/barline-scope'
 import { createPartOptionLabels } from './part-option-labels'
 
@@ -56,6 +56,64 @@ export interface StudioPartRepeatProjectionWarning {
   path: string
   measureId: string
   measureNumber: number
+}
+
+export interface StudioRepeatPlaybackWarning {
+  code: 'studio-repeat-playback'
+  summary: string
+  message: string
+  path: string
+  measureId: string
+  measureNumber: number
+}
+
+export function collectMusicXmlRepeatPlaybackWarnings(score: Score): StudioRepeatPlaybackWarning[] {
+  const source = scoreRepeatSource(score)
+  if (!source) return []
+  const warnings: StudioRepeatPlaybackWarning[] = []
+  const hasReturn = score.parts.some(part => part.staves.some(staff => staff.measures.some(measure =>
+    measure.navigation?.some(mark => mark.type === 'dacapo' || mark.type === 'dalsegno')
+  )))
+  if (hasReturn) {
+    const plan = createScoreRepeatPlaybackPlan(score)
+    const jump = plan?.entries.findIndex(entry => entry.navigationJump) ?? -1
+    const departure = jump > 0 ? plan?.entries[jump - 1] : undefined
+    if (departure) {
+      const measure = source.measures[departure.measureIndex]
+      warnings.push({
+        code: 'studio-repeat-playback',
+        summary: `${measure.number}마디 · 재생 이동 표지는 다른 악보 앱에서 다르게 재생될 수 있습니다. 같은 연주 순서가 필요하면 반복 펼치기 MusicXML 사본을 사용해 주세요.`,
+        message: 'The structure contains a performed return jump. Other MusicXML readers may play a different route.',
+        path: `measure ${measure.number} (${source.id}/${measure.id})`,
+        measureId: measure.id,
+        measureNumber: measure.number
+      })
+    }
+  }
+  const lastPart = score.parts.at(-1)
+  if (score.parts.length < 2 || !lastPart?.staves.length) return warnings
+  // Some MusicXML readers derive playback from the last part's barlines.
+  const lastStaff = musicXmlBarlineStaff(score, lastPart)
+  const index = source.measures.findIndex((measure, index) => {
+    const repeat = measure.repeat
+    const lastRepeat = lastStaff.measures[index]?.repeat
+    // An omitted forward repeat at the start still repeats from measure one.
+    const differentStart = index > 0 && Boolean(repeat?.start) !== Boolean(lastRepeat?.start)
+    const differentEnd = Boolean(repeat?.end) !== Boolean(lastRepeat?.end)
+    const differentCount = repeat?.end && lastRepeat?.end && (repeat.times ?? 2) !== (lastRepeat.times ?? 2)
+    return differentStart || differentEnd || differentCount
+  })
+  if (index < 0) return warnings
+  const measure = source.measures[index]
+  warnings.push({
+    code: 'studio-repeat-playback',
+    summary: `${measure.number}마디 · 파트마다 도돌이표 위치나 반복 횟수가 달라 다른 악보 앱에서 반복 재생이 달라질 수 있습니다. 같은 연주 순서가 필요하면 반복 펼치기 MusicXML 사본을 사용해 주세요.`,
+    message: 'The last part has repeat positions or counts that differ from the Studio playback source.',
+    path: `measure ${measure.number} (${source.id}/${measure.id}); last part ${lastPart.id} (${lastStaff.id})`,
+    measureId: measure.id,
+    measureNumber: measure.number
+  })
+  return warnings
 }
 
 export function collectPartRepeatProjectionWarnings(original: Score, projected: Score, partId: string): StudioPartRepeatProjectionWarning[] {

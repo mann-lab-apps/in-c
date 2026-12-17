@@ -76,9 +76,11 @@ it.each([
 it.each(['recent', 'cleanup'] as const)('distinguishes post-write XML %s failure from an unwritten conflict', async stage => {
   const s = await setup()
   const writtenRevision = 'written-xml-revision'
-  vi.mocked(window.inC.musicXml.save).mockResolvedValueOnce({ filePath: s.filePath, fileName: 'current.musicxml', revision: writtenRevision })
-  if (stage === 'recent') vi.mocked(window.inC.recentMusicXml.add).mockRejectedValueOnce(new Error(conflict))
-  else vi.mocked(window.inC.autosave.clear).mockRejectedValueOnce(new Error(conflict))
+  vi.mocked(window.inC.musicXml.save).mockResolvedValueOnce({
+    filePath: s.filePath, fileName: 'current.musicxml', revision: writtenRevision,
+    recent: stage === 'recent' ? { error: conflict } : { files: [] }
+  })
+  if (stage === 'cleanup') vi.mocked(window.inC.autosave.clear).mockRejectedValueOnce(new Error(conflict))
   fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
   const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
   await waitFor(() => expect(status).toHaveTextContent(stage === 'recent' ? '최근 악보 목록을 갱신하지 못했습니다.' : '자동저장 복구본을 정리하지 못했습니다.'))

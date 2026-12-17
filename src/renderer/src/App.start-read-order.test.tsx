@@ -4,9 +4,38 @@ import { expect, it, vi } from 'vitest'
 import { serializeMusicXml } from '../../musicxml'
 import { encodeNativeProject } from '../../project/schema'
 import { createPartSpanResetFixture } from '../../testing/part-span-reset-fixture'
+import { invalidRecentIndexMessage } from '../../desktop-recent-index'
 import { registerAppTestHooks, playbackMockState, openStudioWorkspace } from './App.test-harness'
 
 registerAppTestHooks()
+
+it('keeps a later document active when recent-index repair returns', async () => {
+  window.history.replaceState({}, '', '/')
+  vi.mocked(window.inC.recentMusicXml.list).mockRejectedValueOnce(new Error(invalidRecentIndexMessage))
+  let finishRepair!: (result: { files: []; archivedPath: string }) => void
+  vi.mocked(window.inC.recentMusicXml.repair).mockImplementationOnce(() => new Promise(resolve => { finishRepair = resolve }))
+  const project = createPartSpanResetFixture()
+  vi.mocked(window.inC.project.open).mockResolvedValueOnce({
+    fileName: 'next.chromatics', filePath: '/fixture/next.chromatics', contents: encodeNativeProject(project)
+  })
+  const { App } = await import('./App')
+  render(<App />)
+  const repair = await screen.findByRole('button', { name: '손상된 목록 보관 후 다시 시작' })
+  repair.focus()
+  fireEvent.click(repair)
+  expect(repair).toHaveFocus()
+  expect(repair).toHaveAttribute('aria-disabled', 'true')
+  fireEvent.click(repair)
+  expect(window.inC.recentMusicXml.repair).toHaveBeenCalledTimes(1)
+  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const openedStatus = status.textContent
+  await act(async () => finishRepair({ files: [], archivedPath: '/fixture/archive.json' }))
+  expect(status.textContent).toBe(openedStatus)
+  expect(playbackMockState.lastScore).toEqual(project.score)
+})
+
 const pairs = [
   ['recent-xml','recent-xml'], ['recent-native','recent-xml'],
   ['xml-picker','recent-native'], ['recent-xml','native-picker'],

@@ -15,6 +15,7 @@ interface Props {
   playback: string
   beat: string
   result?: { tone: string; message: string; notice?: string }
+  resultAction?: ReactNode
   technicalDetails?: ReactNode
 }
 
@@ -67,6 +68,7 @@ export function StudioStatusBar(props: Props) {
     </Text> : null}
     </div>
     {props.children}
+    {props.resultAction ? <div className="studio-status__result-action">{props.resultAction}</div> : null}
     {props.technicalDetails ? <div className="studio-status__technical">
       {props.technicalDetails}
     </div> : null}

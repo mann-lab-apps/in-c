@@ -721,14 +721,15 @@ describe('App component shell', () => {
       'measure-1'
     )
 
+    const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
     openStudioWorkspace('파일')
-    const objectFilter = screen.getByLabelText('표기 필터')
+    const objectFilter = fileTools().getByLabelText('표기 필터')
     chooseSelectionFilter('표기 필터', 'harmonies')
     expect(objectFilter).toHaveTextContent('코드')
-    fireEvent.click(screen.getByLabelText('선택 마디 코드 복사'))
+    fireEvent.click(fileTools().getByLabelText('선택 마디 코드 복사'))
     fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByLabelText('마디 코드 교체 · 복사한 표기 붙여넣기'))
+    fireEvent.click(fileTools().getByLabelText('마디 코드 교체 · 복사한 표기 붙여넣기'))
     expect(within(preview).queryByText('Fmaj7')).not.toBeInTheDocument()
     expect(
       within(preview)
@@ -739,11 +740,11 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button', { name: '1마디 선택' }))
     openStudioWorkspace('파일')
     chooseSelectionFilter('표기 필터', 'dynamics')
-    fireEvent.click(screen.getByLabelText('선택 마디 셈여림 복사'))
+    fireEvent.click(fileTools().getByLabelText('선택 마디 셈여림 복사'))
     fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
     openStudioWorkspace('파일')
     chooseSelectionFilter('표기 필터', 'harmonies')
-    const pasteDynamics = screen.getByRole('button', { name: '마디 셈여림 교체 · 복사한 표기 붙여넣기' })
+    const pasteDynamics = fileTools().getByRole('button', { name: '마디 셈여림 교체 · 복사한 표기 붙여넣기' })
     expect(pasteDynamics).toHaveTextContent('마디 셈여림 교체')
     fireEvent.click(pasteDynamics)
     expect(within(preview).queryByText('ff')).not.toBeInTheDocument()
@@ -754,7 +755,7 @@ describe('App component shell', () => {
     ).toBe(true)
 
     chooseSelectionFilter('표기 필터', 'harmonies')
-    fireEvent.click(screen.getByLabelText('선택 마디 코드 지우기'))
+    fireEvent.click(fileTools().getByLabelText('선택 마디 코드 지우기'))
     expect(
       within(preview)
         .getAllByText('C7/G')
@@ -762,7 +763,7 @@ describe('App component shell', () => {
     ).toBe(true)
 
     chooseSelectionFilter('표기 필터', 'dynamics')
-    fireEvent.click(screen.getByLabelText('선택 마디 셈여림 지우기'))
+    fireEvent.click(fileTools().getByLabelText('선택 마디 셈여림 지우기'))
     expect(
       within(preview)
         .getAllByText('mf')
@@ -1184,6 +1185,83 @@ describe('App component shell', () => {
     openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(before)
   })
 
+  it.each([
+    ['first-only', 'structure', true],
+    ['first-only', 'save', true],
+    ['first-only', 'expanded', false],
+    ['last-only', 'structure', false],
+    ['matching', 'structure', false],
+    ['different-count', 'structure', true],
+    ['implicit-first', 'structure', false],
+    ['interior-start', 'structure', true],
+    ['extra-interior-start', 'structure', true]
+  ] as const)('explains external repeat playback for %s %s', async (ownership, action, expectWarning) => {
+    window.history.replaceState({}, '', '/?fixture=release-test')
+    const { secondaryRepeatFixture } = await import('../../testing/secondary-repeat-fixture')
+    const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
+    const { score, staff } = secondaryRepeatFixture('primary', 'repeat')
+    const other = score.parts[1].staves[0]
+    if (ownership !== 'first-only') {
+      other.measures[0].repeat = { start: true }
+      other.measures[1].repeat = { end: true, times: ownership === 'different-count' ? 3 : 2 }
+    }
+    if (ownership === 'last-only') {
+      delete staff.measures[0].repeat
+      delete staff.measures[1].repeat
+    }
+    if (ownership === 'implicit-first' || ownership === 'interior-start') {
+      delete other.measures[0].repeat
+    }
+    if (ownership === 'extra-interior-start') delete staff.measures[0].repeat
+    if (ownership === 'interior-start' || ownership === 'extra-interior-start') {
+      for (const part of score.parts) {
+        for (const staff of part.staves) {
+          const lead = structuredClone(staff.measures[0])
+          lead.id = `lead-${staff.id}`
+          delete lead.repeat
+          for (const voice of lead.voices) {
+            for (const event of voice.events) event.id = `lead-${event.id}`
+          }
+          staff.measures.forEach((measure, index) => { measure.number = index + 2 })
+          staff.measures.unshift(lead)
+        }
+      }
+    }
+    const before = structuredClone(score)
+    const write = { filePath: '/scores/repeat-exchange.musicxml', fileName: 'repeat-exchange.musicxml' }
+    vi.mocked(window.inC.project.open).mockResolvedValue({
+      filePath: '/scores/repeat-exchange.chromatics',
+      fileName: 'repeat-exchange.chromatics',
+      contents: encodeNativeProject(createNativeProject(score))
+    })
+    vi.mocked(window.inC.musicXml.save).mockResolvedValue(write)
+    vi.mocked(window.inC.musicXml.exportCopy).mockResolvedValue(write)
+    const { App } = await import('./App')
+    render(<App />)
+    openStudioWorkspace('파일')
+    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    await screen.findByText(score.title)
+    if (action !== 'save') openStudioWorkspace('내보내기')
+    const command = {
+      save: 'MusicXML로 저장',
+      structure: 'MusicXML 내보내기',
+      expanded: '반복 펼치기 MusicXML 내보내기'
+    }[action]
+    fireEvent.click(screen.getByRole('button', { name: command }))
+    const ipc = vi.mocked(action === 'save' ? window.inC.musicXml.save : window.inC.musicXml.exportCopy)
+    await waitFor(() => expect(ipc).toHaveBeenCalledOnce())
+    await waitFor(() => expect(document.querySelector('.editor-status')).toHaveTextContent(write.fileName))
+    const warning = /다른 악보 앱에서 반복 재생이 달라질 수 있습니다/
+    if (expectWarning) {
+      const report = within(screen.getByRole('region', { name: 'MusicXML 경고 상세' }))
+      expect(report.getByText(warning)).toHaveTextContent('반복 펼치기 MusicXML 사본')
+      expect(report.getByText(warning)).toHaveTextContent('2마디')
+    } else {
+      expect(screen.queryByText(warning)).not.toBeInTheDocument()
+    }
+    expect(playbackMockState.lastScore).toEqual(before)
+  })
+
   it('studio.part-repeat-copy-warning does not publish a successful projection warning for a cancelled copy',async()=>{
     window.history.replaceState({},'', '/?fixture=release-test');const {partRepeatProjectionFixture}=await import('../../testing/secondary-repeat-fixture'),{createNativeProject,encodeNativeProject}=await import('../../project/schema'),{score}=partRepeatProjectionFixture('repeat')
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/part-repeat-cancel.chromatics',fileName:'part-repeat-cancel.chromatics',contents:encodeNativeProject(createNativeProject(score))});const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(score.title);openStudioWorkspace('악보');chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택',score.parts[0].id);openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button',{name:'MusicXML 내보내기'}));await act(async()=>{});expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce();expect(document.querySelector('.editor-status')).not.toHaveTextContent('MusicXML\uC744 \uB0B4\uBCF4\uB0C8\uC2B5\uB2C8\uB2E4');expect(screen.queryByRole('region',{name:'MusicXML 경고 상세'})).not.toBeInTheDocument();expect(playbackMockState.lastScore).toEqual(score);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
@@ -1234,8 +1312,16 @@ describe('App component shell', () => {
     expect(playbackMockState.lastScore).toEqual(edited);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id','metadata-note');expect(document.querySelector('.studio-document__state')).toHaveTextContent('저장하지 않은 변경');expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정');await waitFor(()=>expect(trigger).toHaveFocus());phase('rejected and preserved')
     openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce());expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(edited)
     phase('first Native saved');const normalized=structuredClone(edited);normalized.title=edited.title.trim();normalized.composer=edited.composer!.trim()
+    const metadataActions = () => within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
     for(const [action,field]of [['악보 제목 편집','악보 제목'],['작곡가 편집','작곡가']]as const){
-      fireEvent.click(screen.getByRole('button',{name:'악보 정보'}));fireEvent.click(screen.getByRole('button',{name:action}));const input=screen.getByRole('textbox',{name:field});expect(input).toHaveFocus();fireEvent.keyDown(input,{key:'Enter'});fireEvent.blur(input);await act(async()=>{});expect(screen.getByRole('button',{name:'악보 정보'})).toHaveFocus()
+      fireEvent.click(metadataActions().getByRole('button', { name: '악보 정보' }))
+      fireEvent.click(metadataActions().getByRole('button', { name: action }))
+      const input = screen.getByRole('textbox', { name: field })
+      expect(input).toHaveFocus()
+      fireEvent.keyDown(input, { key: 'Enter' })
+      fireEvent.blur(input)
+      await act(async () => {})
+      expect(metadataActions().getByRole('button', { name: '악보 정보' })).toHaveFocus()
     }
     expect(playbackMockState.lastScore).toEqual(normalized);expect(document.querySelector('.editor-status')).toHaveTextContent('3회 수정');expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id','metadata-note')
     phase('metadata edited');fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual({...normalized,composer:edited.composer})

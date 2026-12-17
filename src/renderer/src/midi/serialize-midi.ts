@@ -50,7 +50,7 @@ type MidiEventPlan = {
 type OccupiedNote = MidiNoteSpan & { owner: MidiEventPlan; isOrnament: boolean }
 
 export interface MidiExportWarning {
-  code: 'unsupported-midi-clef' | 'unsupported-chord-tie' | 'shared-midi-channel' | 'unsupported-midi-grace' | 'unsupported-midi-expression' | 'unsupported-midi-swing'
+  code: 'unsupported-midi-clef' | 'unsupported-chord-tie' | 'shared-midi-channel' | 'unsupported-midi-grace' | 'unsupported-midi-expression' | 'unsupported-midi-swing' | 'unsupported-midi-navigation'
   ornament?: MidiExpression
   ornamentOmission?: OrnamentOmission
   measureId?: string
@@ -86,9 +86,9 @@ export function serializeMidi(score: Score): Uint8Array {
   return serializeMidiWithReport(score).bytes
 }
 
-export function serializeMidiWithReport(score: Score): MidiExportReport {
+export function serializeMidiWithReport(score: Score, sourceNavigationIssue?: string): MidiExportReport {
   const unsupportedMeasureKeys = collectUnsupportedMidiMeasureKeys(score)
-  const timeline = createPlaybackTimeline(score)
+  const timeline = createPlaybackTimeline(score, { includeNavigationIssue: true })
   const tempoTrack = createTempoTrack(score, timeline)
   const partPlans = score.parts.map((part, partIndex) => timeline.events.flatMap(event =>
     event.partId === part.id && event.frequencies?.length &&
@@ -109,6 +109,7 @@ export function serializeMidiWithReport(score: Score): MidiExportReport {
     }
   }
 
+  const navigationIssue = timeline.navigationIssue ?? sourceNavigationIssue
   return {
     bytes: concatBytes([
       ascii('MThd'),
@@ -119,7 +120,18 @@ export function serializeMidiWithReport(score: Score): MidiExportReport {
       createTrackChunk(tempoTrack),
       ...partTracks.map((track) => createTrackChunk(track))
     ]),
-    warnings: [...collectUnsupportedMidiWarnings(score), ...collectUnsupportedChordTieWarnings(score), ...collectSharedMidiChannels(score), ...collectUnperformedMidiWarnings(score, timeline, ornamentExports), ...collectUnavailableSwingWarnings(score)]
+    warnings: [
+      ...collectUnsupportedMidiWarnings(score),
+      ...collectUnsupportedChordTieWarnings(score),
+      ...collectSharedMidiChannels(score),
+      ...collectUnperformedMidiWarnings(score, timeline, ornamentExports),
+      ...collectUnavailableSwingWarnings(score),
+      ...(navigationIssue ? [{
+        code: 'unsupported-midi-navigation' as const,
+        path: 'score.navigation',
+        message: navigationIssue
+      }] : [])
+    ]
   }
 }
 

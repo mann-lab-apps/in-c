@@ -1,6 +1,7 @@
 import {
   collectTiePairs,collectUnsupportedChordTieWarnings,createGlobalMeasureResolver,
   createScoreRepeatPlaybackPlan,createPerformedPedalPlan,durationToTicks,measureDurationTicks,sortVoiceEvents,
+  scoreNavigationPlaybackIssue,
   TICKS_PER_QUARTER,validateTieRelations,voiceEventDurationTicks,
   type Score,type TempoEvent,type TempoMarking,type VoiceEvent
 } from '../score-core'
@@ -17,7 +18,11 @@ export function expandScoreRepeatsForMusicXml(score:Score):Score {
   const marked=score.parts.some(p=>p.staves.some(s=>s.measures.some(m=>m.repeat?.start||m.repeat?.end||m.volta||m.navigation?.length)))
   if(!marked)return structuredClone(score)
   const plan=createScoreRepeatPlaybackPlan(score)
-  if(!plan)throw new Error('보표의 마디 수와 길이가 달라 반복을 펼칠 수 없습니다. 일반 MusicXML 내보내기를 사용해 주세요.')
+  if(!plan){
+    const issue=scoreNavigationPlaybackIssue(score,plan)
+    if(issue)throw new Error('반복을 펼칠 수 없습니다. '+issue+' 프로젝트로 원본을 보관해 주세요.')
+    throw new Error('보표의 마디 수와 길이가 달라 반복을 펼칠 수 없습니다. 일반 MusicXML 내보내기를 사용해 주세요.')
+  }
   if(plan.navigationIssue)throw new Error(plan.navigationIssue)
   if(collectUnsupportedChordTieWarnings(score).length||validateTieRelations(score).length)throw unsupported()
 

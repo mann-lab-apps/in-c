@@ -745,6 +745,7 @@ const installPreloadStub = () => {
     recentMusicXml: {
       add: vi.fn().mockResolvedValue([]),
       list: vi.fn().mockResolvedValue([]),
+      repair: vi.fn().mockResolvedValue({ files: [] }),
       open: vi.fn().mockResolvedValue(undefined),
       remove: vi.fn().mockResolvedValue([])
     },
@@ -865,10 +866,11 @@ const choosePartSetup = (name:'현재 보표 음자리표'|'추가할 악기'|'�
   fireEvent.click(within(screen.getByRole('listbox',{name})).getByRole('option',{name:label}))
 }
 
-const chooseScoreView = (name:'악보 보기'|'파트보 선택', value:string) => {
-  openStudioWorkspace('악보')
-  fireEvent.click(screen.getByRole('combobox',{name}))
-  const list=within(screen.getByRole('listbox',{name}))
+const chooseScoreView = (name: '악보 보기' | '파트보 선택', value: string, openPanel?: HTMLElement) => {
+  if (!openPanel) openStudioWorkspace('악보')
+  const controls = openPanel ? within(openPanel) : screen
+  fireEvent.click(controls.getByRole('combobox', { name }))
+  const list = within(controls.getByRole('listbox', { name }))
   if(name==='악보 보기')fireEvent.click(list.getByRole('option',{name:value==='score'?'총보':'파트보'}))
   else{
     const parts=playbackMockState.lastScore!.parts,index=parts.findIndex(part=>part.id===value)

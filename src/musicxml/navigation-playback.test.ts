@@ -178,6 +178,17 @@ it('finishes the second ending before jumping to a Coda after the D.S. source', 
   expect(serializeMidi(expandScoreRepeatsForMusicXml(score))).toEqual(serializeMidi(score))
 })
 
+it('reports the arrival and allowed visits when a To Coda condition cannot be met', () => {
+  const score = parseMusicXml(simpleVoltaJump('coda'))
+  const marks = score.parts[0].staves[0].measures[3].navigation
+  const toCoda = marks?.find(mark => mark.type === 'tocoda')
+  if (toCoda?.type !== 'tocoda') throw new Error('Expected a To Coda mark at the second ending')
+  toCoda.passes = [1]
+  const plan = createScoreRepeatPlaybackPlan(score)
+  expect(plan?.navigationIssue).toBe('되돌아간 뒤 To Coda 표지의 도착 회차는 2회차입니다. 지정된 적용 회차는 1회차입니다.')
+  expect(plan?.entries.map(entry => entry.measureIndex + 1)).toEqual([1, 2, 3, 2, 4, 5, 6])
+})
+
 it.each([
   { stop: 'fine', barsInOrder: [1, 2, 3, 2, 3, 2, 4, 5, 6, 2, 4], jumpBeats: [36] },
   { stop: 'coda', barsInOrder: [1, 2, 3, 2, 3, 2, 4, 5, 2, 4, 6], jumpBeats: [32, 40] }

@@ -43,11 +43,13 @@ export type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'onClick
     onClick?: () => void | Promise<void>;
     kind?: 'primary' | 'secondary' | 'danger' | 'quiet';
     busy?: boolean;
+    focusableWhileBusy?: boolean;
     selected?: boolean;
     onError?: (e: unknown) => void;
 };
-export function Button({ children, onClick, kind = 'primary', busy = false, selected, onError, disabled, ...props }: ButtonProps) {
+export function Button({ children, onClick, kind = 'primary', busy = false, focusableWhileBusy = false, selected, onError, disabled, ...props }: ButtonProps) {
     const [pending, setPending] = useState(false);
+    const processing = busy || pending;
     const lock = useRef(false), alive = useRef(true);
     useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
     const run = async () => { if (lock.current || disabled || busy || !onClick)
@@ -69,7 +71,14 @@ export function Button({ children, onClick, kind = 'primary', busy = false, sele
         if (alive.current)
             setPending(false);
     } };
-    return <button type="button" {...props} className={`dd-button dd-button--${kind} ${props.className ?? ''}`} aria-pressed={selected} aria-busy={busy || pending} disabled={disabled || busy || pending || !onClick} onClick={() => void run()}>{pending || busy ? <span aria-hidden="true">◌ </span> : null}{children}{pending || busy ? ' · 처리 중' : ''}</button>;
+    return <button type="button" {...props}
+      className={`dd-button dd-button--${kind} ${props.className ?? ''}`}
+      aria-pressed={selected} aria-busy={processing}
+      aria-disabled={focusableWhileBusy && processing ? true : props['aria-disabled']}
+      disabled={disabled || !onClick || (processing && !focusableWhileBusy)}
+      onClick={() => void run()}>
+      {processing ? <span aria-hidden="true">◌ </span> : null}{children}{processing ? ' · 처리 중' : ''}
+    </button>;
 }
 export function IconButton({ label, children, className = '', ...props }: ButtonProps & {
     label: string;

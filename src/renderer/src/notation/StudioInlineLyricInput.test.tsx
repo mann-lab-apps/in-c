@@ -14,7 +14,7 @@ function setup(restore: LyricEditorRestore = { defer: false, focus: true }) {
   canvas.className = 'score-canvas'; canvas.tabIndex = -1
   document.body.append(canvas); canvas.append(svg); svg.append(foreignObject); foreignObject.append(host)
   const editor: InlineLyricEditor = { eventId: 'note-1', number: 2, documentKey: 4, value: '기존',
-    syllabic: 'single', onCommit: vi.fn(), onMoveVerse: vi.fn() }
+    syllabic: 'single', onCommit: vi.fn(), onMoveVerse: vi.fn(), onCancel: vi.fn() }
   const props = { editor, restore, foreignObject, x: 100, y: 200, theme: 'dark' as const }
   const drafts = createDocumentDraftRegistry()
   const view = render(<DocumentDraftContext.Provider value={drafts}>
@@ -72,6 +72,7 @@ it('Escape restores the source without committing and a later edit can still com
   fireEvent.keyDown(input, { key: 'Escape' })
   expect(input.value).toBe('기존')
   expect(editor.onCommit).not.toHaveBeenCalled()
+  expect(editor.onCancel).toHaveBeenCalledOnce()
   expect(document.activeElement).toBe(canvas)
   input.focus(); fireEvent.input(input, { target: { value: '다시 편집' } }); input.blur()
   expect(editor.onCommit).toHaveBeenCalledTimes(1)
@@ -91,10 +92,12 @@ it('retains composition focus and restores the canvas only after composition has
   expect(document.activeElement).toBe(input)
   expect(input.value).toBe('조합 중')
   expect(editor.onCommit).not.toHaveBeenCalled()
+  expect(editor.onCancel).not.toHaveBeenCalled()
   fireEvent.compositionEnd(input); fireEvent.keyDown(input, { key: 'Escape' })
   expect(input.value).toBe('기존')
   expect(document.activeElement).toBe(canvas)
   expect(editor.onCommit).not.toHaveBeenCalled()
+  expect(editor.onCancel).toHaveBeenCalledOnce()
 })
 it.each(['Escape', 'Enter'] as const)('handles a single macOS %s press in the IME before the next press reaches the editor', key => {
   const { editor, input, canvas } = setup()

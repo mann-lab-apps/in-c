@@ -49,6 +49,30 @@ it('keeps ordinary rest compaction when deleting a note', () => {
   expect(voice(result.score).events[0]).toMatchObject({ id: 'before', type: 'rest', fullMeasure: true })
 })
 
+it('deletes a note in a voice that exists only in the current measure', () => {
+  const score = make([note('lead', 0), rest('lead-tail', T), rest('lead-end', 2 * T, true)])
+  const staff = score.parts[0].staves[0]
+  staff.measures[0].voices.push(createVoice({
+    id: 'voice-2',
+    events: [rest('before', 0), note('selected', T), rest('tail', 2 * T, true)]
+  }))
+  const nextMeasure = createMeasure({ number: 2, voices: [createVoice({
+    id: voice(score).id,
+    events: [note('next', 0), rest('next-tail', T), rest('next-end', 2 * T, true)]
+  })] })
+  staff.measures.push(nextMeasure)
+  const command = buildRhythmDeleteCommand(score, { ...target(score), voiceId: 'voice-2' }, 'selected')
+  expect(command).toBeDefined()
+  const result = applyScoreCommand(score, command!)
+  const measures = result.score.parts[0].staves[0].measures
+  expect(measures[0].voices[1].events).toEqual([
+    expect.objectContaining({ type: 'rest', fullMeasure: true })
+  ])
+  expect(measures[0].voices[0]).toEqual(voice(score))
+  expect(measures[1]).toEqual(nextMeasure)
+  expect(applyScoreCommand(result.score, result.undo).score).toEqual(score)
+})
+
 it('keeps growth and split of an ordinary following rest', () => {
   const score = make([note('selected', 0), rest('plain', T, true), note('other', 3 * T)]),
     command = buildRhythmEditCommand(score, { target: target(score), eventId: 'selected', event: { ...note('selected', 0), duration: createDuration('half') }, createId: () => 'remainder' }),

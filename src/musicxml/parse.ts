@@ -98,6 +98,7 @@ export interface MusicXmlImportWarning {
     'sound-dynamics' | 'sound-pizzicato' | 'sound-midi' | 'sound-play-technique' | 'sound-swing'
   swingPlaybackLoss?: true
   navigationPlaybackLoss?: true
+  navigationPlaybackIssue?: string
   lyricExtensionLoss?: true
   path: string
 }
@@ -126,6 +127,7 @@ const unrepresentedHairpinStops = new WeakMap<XmlNode, {
   staff: number; voice: string; sourceTick: number; retainedTick: number
 }>()
 const importedNavigationSounds = new WeakSet<XmlNode>()
+const unrepresentedNavigationIssues = new WeakMap<XmlNode, { attribute: 'fine' | 'tocoda'; reason: string }>()
 const importedClosingTranspositions = new WeakSet<XmlNode>()
 const relocatedLeadingRestTranspositions = new WeakSet<XmlNode>()
 const importedClosingKeys = new WeakSet<XmlNode>()
@@ -569,7 +571,7 @@ function parseMusicXmlDocument(document: XmlNode): Score {
 }
 
 function importPlaybackNavigation(parts: XmlNode[], parsedParts: Score['parts']): void {
-  const pending: { measure: Measure; sound: XmlNode; mark: NavigationMark; appearance?: NavigationAppearance }[] = []
+  const pending: { measure: Measure; measureIndex: number; sound: XmlNode; mark: NavigationMark; appearance?: NavigationAppearance }[] = []
   const counts = new Map<Measure, number>()
   for (const [partIndex, part] of parts.entries()) {
     const measures = parsedParts[partIndex].staves[0].measures
@@ -607,7 +609,7 @@ function importPlaybackNavigation(parts: XmlNode[], parsedParts: Score['parts'])
           const count = (counts.get(measure) ?? 0) + 1
           if (count > 100) return
           counts.set(measure, count)
-          pending.push({ measure, sound, mark, appearance: graphic ?? words })
+          pending.push({ measure, measureIndex: index, sound, mark, appearance: graphic ?? words })
         }
       }
     }
@@ -616,7 +618,13 @@ function importPlaybackNavigation(parts: XmlNode[], parsedParts: Score['parts'])
   for (const { measure, mark } of pending) (measure.navigation ??= []).push(mark)
   const plan = createScoreRepeatPlaybackPlan({ parts: parsedParts })
   if (!plan || plan.navigationIssue) {
-    for (const { measure } of pending) delete measure.navigation
+    const source = plan?.navigationIssueSource
+    for (const { measure, measureIndex, mark, sound } of pending) {
+      delete measure.navigation
+      if (plan?.navigationIssue && source?.measureIndex === measureIndex && source.type === mark.type) {
+        unrepresentedNavigationIssues.set(sound, { attribute: source.type, reason: plan.navigationIssue })
+      }
+    }
     return
   }
   for (const { sound, appearance } of pending) {
@@ -5030,6 +5038,7 @@ function collectConditionalSoundWarnings(sound: XmlNode | undefined, path: strin
 function collectPlaybackNavigationSoundWarnings(sound: XmlNode | undefined, path: string,
   partNumber: number, measureNumber: number): MusicXmlImportWarning[] {
   if (!sound || importedNavigationSounds.has(sound)) return []
+  const issue = unrepresentedNavigationIssues.get(sound)
   const condition = readOptionalString(sound, '@_time-only')
   const offset = readOptionalString(sound, 'offset')
   const sourceDetails = [
@@ -5044,6 +5053,7 @@ function collectPlaybackNavigationSoundWarnings(sound: XmlNode | undefined, path
       ((attribute === 'dacapo' || attribute === 'forward-repeat') && value === 'no')) continue
     warnings.push({ code: 'unsupported-direction', navigationPlaybackLoss: true, partNumber, measureNumber,
       path: `${path}.${attribute}`,
+      ...(issue?.attribute === attribute ? { navigationPlaybackIssue: issue.reason } : {}),
       message: `Playback navigation sound "${attribute}" value "${value}" is not represented by the current repeat/jump model.${detail} Keep the original MusicXML and compare navigation and playback.` })
   }
   return warnings

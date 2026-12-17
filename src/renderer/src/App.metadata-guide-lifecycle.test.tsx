@@ -7,6 +7,10 @@ import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
+const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
+const metadataActions = () => within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
+const scoreHeading = () => within(document.querySelector<HTMLElement>('.score-title')!)
+const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
 const guidance = 'Enter로 값을 확정하거나 Escape로 취소한 뒤 저장하세요.'
 const fields = [['title', '악보 제목'], ['composer', '작곡가'], ['partTitle', '파트보 제목 입력']] as const
 const status = () => document.querySelector('.studio-status__result')!
@@ -20,14 +24,14 @@ async function setup() {
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/source.chromatics', fileName: 'source.chromatics', contents: encodeNativeProject(source) })
   vi.mocked(window.inC.project.save).mockResolvedValue({ filePath: '/fixture/saved.chromatics', fileName: 'saved.chromatics' })
   const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(source.score))
   return source
 }
 function edit(label: string) {
-  fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
-  fireEvent.click(screen.getByRole('button', { name: label === '파트보 제목 입력' ? '파트보 제목 편집' : `${label} 편집` }))
-  const input = screen.getByRole('textbox', { name: label }) as HTMLInputElement
+  fireEvent.click(metadataActions().getByRole('button', { name: '악보 정보' }))
+  fireEvent.click(metadataActions().getByRole('button', { name: label === '파트보 제목 입력' ? '파트보 제목 편집' : `${label} 편집` }))
+  const input = scoreHeading().getByRole('textbox', { name: label }) as HTMLInputElement
   act(() => input.focus()); return input
 }
 async function blocked(input: HTMLInputElement) {
@@ -118,7 +122,7 @@ it.each([
     failCopy = reject
   }))
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  fireEvent.click(exportTools().getByRole('button', { name: 'MusicXML 내보내기' }))
   await waitFor(() => expect(copy).toHaveBeenCalledOnce())
 
   const input = edit('악보 제목')
@@ -160,7 +164,7 @@ it.each(['pending', 'cancel', 'confirm'] as const)(
     const copy = vi.mocked(window.inC.musicXml.exportCopy)
     copy.mockReturnValueOnce(new Promise(resolve => { complete = resolve }))
     openStudioWorkspace('내보내기')
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+    fireEvent.click(exportTools().getByRole('button', { name: 'MusicXML 내보내기' }))
     await waitFor(() => expect(copy).toHaveBeenCalledOnce())
     expect(copy.mock.calls[0][0].contents).toContain('Original part title')
     const input = edit('파트보 제목 입력')

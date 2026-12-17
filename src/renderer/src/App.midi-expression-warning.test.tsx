@@ -9,6 +9,8 @@ import { serializeMidi } from './midi/serialize-midi'
 import { chooseScoreView, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
+const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
+const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
 it.each(['trill', 'mixed', 'turn', 'mordent', 'inverted-mordent', 'tremolo'] as const)('explains %s MIDI expression loss with its source snapshot and a concise footer', async kind => {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const ornament = kind === 'mixed' ? undefined : kind
@@ -34,10 +36,10 @@ it.each(['trill', 'mixed', 'turn', 'mordent', 'inverted-mordent', 'tremolo'] as 
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ fileName: 'expression.chromatics', filePath: '/fixture/expression.chromatics', contents: encoded })
   vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'expression.mid' }).mockResolvedValueOnce({ fileName: 'lower.mid' })
   const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(original))
   const selected = screen.getByTestId('notation-preview').getAttribute('data-selected-event-address'), dirty = document.querySelector('.studio-document__state')!.textContent
-  openStudioWorkspace('내보내기'); fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+  openStudioWorkspace('내보내기'); fireEvent.click(exportTools().getByRole('button', { name: 'MIDI 내보내기' }))
   const report = within(await screen.findByRole('region', { name: 'MIDI 경고 상세' }))
   const labels = { trill: '트릴', turn: '턴', mordent: '모르덴트', 'inverted-mordent': '프랄트릴러' }
   const warningLabel = ornament === 'tremolo' ? '트레몰로의 반복 음열'
@@ -58,10 +60,10 @@ it.each(['trill', 'mixed', 'turn', 'mordent', 'inverted-mordent', 'tremolo'] as 
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   chooseScoreView('악보 보기', 'part'); chooseScoreView('파트보 선택', 'lower')
   expect(report.getByText('expression.mid')).toBeVisible()
-  openStudioWorkspace('내보내기'); fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+  openStudioWorkspace('내보내기'); fireEvent.click(exportTools().getByRole('button', { name: 'MIDI 내보내기' }))
   await waitFor(() => expect(screen.queryByRole('region', { name: 'MIDI 경고 상세' })).not.toBeInTheDocument())
   expect(vi.mocked(window.inC.midi.save).mock.calls[1][0].contents).toEqual(Array.from(serializeMidi({ ...original, parts: [original.parts[1]] })))
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
   expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(original)
 })
@@ -78,9 +80,9 @@ it.each(['mordent', 'trill', 'tremolo'] as const)('exports a nonconflicting %s f
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ fileName: 'mordent.chromatics', filePath: '/fixture/mordent.chromatics', contents: encoded })
   vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'mordent.mid' })
   const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(decodeNativeProject(encoded).score))
-  openStudioWorkspace('내보내기'); fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+  openStudioWorkspace('내보내기'); fireEvent.click(exportTools().getByRole('button', { name: 'MIDI 내보내기' }))
   await waitFor(() => expect(document.querySelector('.studio-status__result')).toHaveTextContent('mordent.mid'))
   expect(screen.queryByRole('region', { name: 'MIDI 경고 상세' })).not.toBeInTheDocument()
   expect(vi.mocked(window.inC.midi.save).mock.calls[0][0].contents).toEqual(Array.from(serializeMidi(score)))

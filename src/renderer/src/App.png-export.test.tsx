@@ -10,10 +10,14 @@ const state=vi.hoisted(()=>({raster:vi.fn()}))
 vi.mock('./image-export/raster',()=>({rasterizePngPages:state.raster}))
 const bytes=()=>new Uint8Array([137,80,78,71]) // Renderer adapter is mocked;real bytes are checked separately.
 const output=()=>({pages:[{pageNumber:1,bytes:bytes()}],totalPages:1})
-function menu(label:string){fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:label}))}
-async function openTools(){menu('PNG 출력 설정');await waitFor(()=>expect(screen.getByRole('button',{name:'PNG 내보내기'})).toBeEnabled())}
-async function start(){const button=screen.getByRole('button',{name:'PNG 내보내기'});act(()=>button.focus());fireEvent.click(button);await waitFor(()=>expect(state.raster).toHaveBeenCalled());return button}
-function changeTitle(value:string){fireEvent.click(screen.getByRole('button',{name:'악보 정보'}));fireEvent.click(screen.getByRole('button',{name:'악보 제목 편집'}));const n=screen.getByRole('textbox',{name:'악보 제목'});fireEvent.change(n,{target:{value}});fireEvent.keyDown(n,{key:'Enter'});fireEvent.blur(n)}
+
+const fileMenu = () => within(document.querySelector<HTMLElement>('nav[aria-label="앱 메뉴"]')!)
+const metadataActions = () => within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
+const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
+function menu(label:string){fireEvent.click(fileMenu().getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:label}))}
+async function openTools(){menu('PNG 출력 설정');await waitFor(()=>expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeEnabled())}
+async function start(){const button=exportTools().getByRole('button',{name:'PNG 내보내기'});act(()=>button.focus());fireEvent.click(button);await waitFor(()=>expect(state.raster).toHaveBeenCalled());return button}
+function changeTitle(value:string){fireEvent.click(metadataActions().getByRole('button',{name:'악보 정보'}));fireEvent.click(metadataActions().getByRole('button',{name:'악보 제목 편집'}));const n=screen.getByRole('textbox',{name:'악보 제목'});fireEvent.change(n,{target:{value}});fireEvent.keyDown(n,{key:'Enter'});fireEvent.blur(n)}
 
 describe('PNG file output ownership',()=>{
   registerAppTestHooks()
@@ -241,9 +245,9 @@ describe('PNG file output ownership',()=>{
     const replacement={...before,title:'New PNG document'}
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/tmp/new.chromatics',fileName:'new.chromatics',contents:encodeNativeProject(createNativeProject(replacement))})
     menu('프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
-    await openTools();fireEvent.click(screen.getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(2))
+    await openTools();fireEvent.click(exportTools().getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(2))
     await act(async()=>outcome==='resolve'?resolveOld({fileName:'old.png',filePath:'/tmp/old.png',pageCount:1,kind:'file'}):rejectOld(new Error('old failure')))
-    expect(screen.getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
+    expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
     expect(document.querySelector('.editor-status')).not.toHaveTextContent('old.png');expect(playbackMockState.lastScore).toEqual(replacement)
     await act(async()=>resolveNew({fileName:'new.png',filePath:'/tmp/new.png',pageCount:1,kind:'file'}))
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('new.png'))
@@ -253,7 +257,7 @@ describe('PNG file output ownership',()=>{
     const before=await app();changeTitle('Range retry');const edited=structuredClone(playbackMockState.lastScore!)
     const selection=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
     state.raster.mockRejectedValueOnce(new PngPageRangeError(3))
-    await openTools();fireEvent.click(screen.getByRole('combobox',{name:'PNG 페이지'}));fireEvent.click(screen.getByRole('option',{name:'페이지 선택'}))
+    await openTools();fireEvent.click(exportTools().getByRole('combobox',{name:'PNG 페이지'}));fireEvent.click(screen.getByRole('option',{name:'페이지 선택'}))
     const page=screen.getByRole('spinbutton',{name:'PNG 페이지 번호'});fireEvent.change(page,{target:{value:'4'}})
     const button=await start()
     await waitFor(()=>expect(document.querySelector('.studio-status__result')).toHaveTextContent('출력 시작 시점의 악보는 3쪽입니다.'))
@@ -280,9 +284,9 @@ describe('PNG file output ownership',()=>{
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/tmp/range-owner.chromatics',fileName:'range-owner.chromatics',contents:encodeNativeProject(createNativeProject(replacement))})
     menu('프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
     vi.mocked(window.inC.png.save).mockImplementationOnce(()=>new Promise(resolve=>{resolveNew=resolve}))
-    await openTools();fireEvent.click(screen.getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(1))
+    await openTools();fireEvent.click(exportTools().getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(1))
     await act(async()=>rejectOld(new PngPageRangeError(3)))
-    expect(screen.getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
+    expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
     expect(document.querySelector('.studio-image-snapshot')).not.toBeNull();expect(document.querySelector('.editor-status')).not.toHaveTextContent('출력 시작 시점의 악보는 3쪽')
     await act(async()=>resolveNew({fileName:'new-owner.png',filePath:'/tmp/new-owner.png',pageCount:1,kind:'file'}))
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('new-owner.png'));expect(playbackMockState.lastScore).toEqual(replacement)
@@ -333,8 +337,8 @@ describe('PNG result during a later project save', () => {
     const notice = useDraft ? '악보 정보 입력을 확인해 주세요.' : '파일이 앱 밖에서 변경되어 덮어쓰지 않았습니다.'
     let titleInput: HTMLInputElement | undefined
     if (useDraft) {
-      fireEvent.click(screen.getByRole('button', {name: '악보 정보'}))
-      fireEvent.click(screen.getByRole('button', {name: '악보 제목 편집'}))
+      fireEvent.click(metadataActions().getByRole('button', {name: '악보 정보'}))
+      fireEvent.click(metadataActions().getByRole('button', {name: '악보 제목 편집'}))
       titleInput = screen.getByRole<HTMLInputElement>('textbox', {name: '악보 제목'})
       titleInput.focus()
       fireEvent.change(titleInput, {target: {value: 'Unconfirmed title'}})

@@ -1,19 +1,60 @@
-import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
+import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import {
+  invalidRecentIndexMessage, invalidRecentRegistrationTargetMessage, recentRegistrationRevisionMismatchMessage
+} from '../desktop-recent-index'
+import { encodeNativeProject } from '../project/schema'
+import { assertSaveTargetUnchanged, fileRevision, readSaveTarget } from './file-revision'
+import { readMusicXmlFile } from './musicxml-files'
+import { readNativeProjectFile } from './project-files'
 
 const entry = z.object({ filePath: z.string().min(1).max(4096), fileName: z.string().min(1).max(1024), openedAt: z.string().max(64), format: z.literal('native').optional() })
 export type RecentScoreFile = z.infer<typeof entry>
+export type RecentFileInput = Omit<RecentScoreFile, 'openedAt'> & { requireExistingFile?: boolean; expectedRevision?: string }
+export type RecentSaveReceipt = { files: RecentScoreFile[] } | { error: string }
+export type RecentIndexRepair = { files: RecentScoreFile[]; archivedPath?: string }
+
+class InvalidRecentIndexError extends Error {
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    super(`${invalidRecentIndexMessage} ${detail}`, { cause })
+  }
+}
+
+async function assertRecentRegistrationTarget(file: RecentScoreFile, expectedRevision?: string): Promise<void> {
+  const { filePath, format } = file
+  try {
+    if (!(await stat(filePath)).isFile()) throw new Error(`${invalidRecentRegistrationTargetMessage} ${filePath}`)
+    if (expectedRevision === undefined) return
+    // Use the same content revision as saving, without opening a writable file session.
+    const contents = format === 'native'
+      ? encodeNativeProject(await readNativeProjectFile(filePath))
+      : await readMusicXmlFile(filePath)
+    if (fileRevision(contents) !== expectedRevision) {
+      throw new Error(`${recentRegistrationRevisionMismatchMessage} ${filePath}`)
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw new Error(`${invalidRecentRegistrationTargetMessage} ${filePath}`, { cause: error })
+    }
+    throw error
+  }
+}
 
 export class RecentFileStore {
   private pending: Promise<void> = Promise.resolve()
   constructor(private readonly path: () => string) {}
   list(): Promise<RecentScoreFile[]> { return this.enqueue(() => this.read()) }
-  add(input: Omit<RecentScoreFile, 'openedAt'>): Promise<RecentScoreFile[]> {
-    const next = entry.parse({ ...input, openedAt: new Date().toISOString() })
+  add({ requireExistingFile, expectedRevision, ...file }: RecentFileInput): Promise<RecentScoreFile[]> {
+    const next = entry.parse({ ...file, openedAt: new Date().toISOString() })
     return this.enqueue(async () => {
       const rows = [next, ...(await this.read()).filter(row => row.filePath !== next.filePath)].slice(0, 5)
+      if (requireExistingFile === true || expectedRevision !== undefined) {
+        await assertRecentRegistrationTarget(next, expectedRevision)
+      }
       await this.write(rows)
       return rows
     })
@@ -25,12 +66,29 @@ export class RecentFileStore {
       return rows
     })
   }
-  private async read(): Promise<RecentScoreFile[]> {
+  repair(): Promise<RecentIndexRepair> {
+    return this.enqueue(async () => {
+      const path = this.path()
+      const before = await readSaveTarget(path)
+      try {
+        return { files: await this.read(path) }
+      } catch (error) {
+        if (!(error instanceof InvalidRecentIndexError) || !before?.isFile()) throw error
+      }
+      // Moving the invalid index preserves its bytes and leaves a missing index for the next add.
+      const archivedPath = join(dirname(path), `recent-index-backup-${randomUUID()}.json`)
+      await assertSaveTargetUnchanged(path, path, before, '최근 악보 목록 파일이 변경되었습니다. 다시 시도해 주세요.')
+      await rename(path, archivedPath)
+      return { files: [], archivedPath }
+    })
+  }
+  private async read(path = this.path()): Promise<RecentScoreFile[]> {
     try {
-      const text = await readFile(this.path(), 'utf8')
-      if (Buffer.byteLength(text) > 128 * 1024) throw new Error('Recent file index exceeds size limit.')
-      const parsed: unknown = JSON.parse(text)
-      if (!Array.isArray(parsed)) return []
+      const text = await readFile(path, 'utf8')
+      if (Buffer.byteLength(text) > 128 * 1024) throw new InvalidRecentIndexError('Recent file index exceeds size limit.')
+      let parsed: unknown
+      try { parsed = JSON.parse(text) } catch (error) { throw new InvalidRecentIndexError(error) }
+      if (!Array.isArray(parsed)) throw new InvalidRecentIndexError('Recent file index must be an array.')
       return parsed.flatMap(value => { const result = entry.safeParse(value); return result.success ? [result.data] : [] }).slice(0, 5)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []

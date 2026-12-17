@@ -4,9 +4,10 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest'
 import { createMeasure, createNote, createPart, createScore, createStaff, createVoice, type Score } from '../../score-core'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
-import { openNotationSettings, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { chooseScoreView, openNotationSettings, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 import { App } from './App'
 import { createPlaybackTimeline } from './playback/timeline'
+import { serializeMidi } from './midi/serialize-midi'
 
 registerAppTestHooks()
 
@@ -42,6 +43,92 @@ async function openScore(score: Score) {
   fireEvent.click(fileTools.getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
 }
+
+function conflictingReturnRepeats() {
+  const score = fixture()
+  for (const [index, part] of score.parts.entries()) {
+    const measures = part.staves[0].measures
+    measures[1].repeat = { start: true }
+    measures[2].repeat = { end: true, times: 2, afterJump: index === 0 }
+  }
+  score.parts[0].staves[0].measures[3].navigation = [fineMark]
+  score.parts[0].staves[0].measures[5].navigation = [{ type: 'dacapo', display: { words: 'D.C. al Fine' } }]
+  return score
+}
+
+it('explains conflicting return repeats before writing a structured MusicXML copy', async () => {
+  const score = conflictingReturnRepeats()
+  await openScore(score)
+  openStudioWorkspace('내보내기')
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  const status = within(screen.getByRole('status', { name: '편집 및 파일 상태' }))
+  await status.findByText(/보표별 점프 뒤 도돌이표 지시가 서로 다릅니다/)
+  expect(window.inC.musicXml.exportCopy).not.toHaveBeenCalled()
+  expect(playbackMockState.lastScore).toEqual(score)
+})
+
+it('explains the unsupported return through alternate endings before writing structured MusicXML', async () => {
+  const score = conflictingReturnRepeats()
+  for (const part of score.parts) {
+    const measures = part.staves[0].measures
+    measures[2].repeat = { end: true, times: 2, afterJump: true }
+    measures[2].volta = { number: 1, start: true, end: true }
+    measures[3].volta = { number: 2, start: true, end: true }
+  }
+  await openScore(score)
+  openStudioWorkspace('내보내기')
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  const status = within(screen.getByRole('status', { name: '편집 및 파일 상태' }))
+  await status.findByText(/점프와 볼타가 결합된 경로를 확정할 수 없습니다/)
+  expect(window.inC.musicXml.exportCopy).not.toHaveBeenCalled()
+  expect(playbackMockState.lastScore).toEqual(score)
+})
+
+it.each(['score', 'part'] as const)('reports the unperformed return jump when exporting %s MIDI', async view => {
+  const score = conflictingReturnRepeats()
+  await openScore(score)
+  const expected = structuredClone(score)
+  for (const part of expected.parts) {
+    for (const measure of part.staves[0].measures) delete measure.navigation
+  }
+  if (view === 'part') {
+    openStudioWorkspace('악보')
+    chooseScoreView('악보 보기', 'part')
+    chooseScoreView('파트보 선택', 'secondary')
+    expected.parts = [expected.parts[1]]
+  }
+  vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'jump.mid' })
+  openStudioWorkspace('내보내기')
+  fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+  await waitFor(() => expect(window.inC.midi.save).toHaveBeenCalledOnce())
+  expect(vi.mocked(window.inC.midi.save).mock.calls[0][0].contents).toEqual(Array.from(serializeMidi(expected)))
+  const report = within(await screen.findByRole('region', { name: 'MIDI 경고 상세' }))
+  expect(report.getByText(/일반 도돌이표를 적용한 연주/)).toHaveTextContent('보표별 점프 뒤 도돌이표 지시가 서로 다릅니다')
+  expect(playbackMockState.lastScore).toEqual(score)
+})
+
+it('explains why an unaligned score cannot preserve its return jump across exports', async () => {
+  const score = conflictingReturnRepeats()
+  const first = score.parts[0].staves[0].measures[2]
+  const second = score.parts[1].staves[0].measures[2]
+  second.repeat = { ...first.repeat }
+  second.timeSignature = { beats: 3, beatType: 4 }
+  second.voices[0].events[0].duration = { value: 'half', dots: 1 }
+  await openScore(score)
+  openStudioWorkspace('내보내기')
+  const status = within(screen.getByRole('status', { name: '편집 및 파일 상태' }))
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  await status.findByText(/보표의 마디 수나 길이가 달라 재생 이동 지시를 적용할 수 없습니다/)
+  expect(window.inC.musicXml.exportCopy).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '반복 펼치기 MusicXML 내보내기' }))
+  await status.findByText(/반복을 펼칠 수 없습니다.*프로젝트로 원본을 보관/)
+  expect(window.inC.musicXml.exportCopy).not.toHaveBeenCalled()
+  vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'unaligned.mid' })
+  fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+  const report = within(await screen.findByRole('region', { name: 'MIDI 경고 상세' }))
+  expect(report.getByText(/일반 도돌이표를 적용한 연주/)).toHaveTextContent('보표의 마디 수나 길이가 달라 재생 이동 지시를 적용할 수 없습니다')
+  expect(playbackMockState.lastScore).toEqual(score)
+})
 
 function openEditor(bar: number) {
   const score = within(screen.getByTestId('notation-preview'))
@@ -175,12 +262,44 @@ it('authors both jumps of D.C. al Coda and emits distinct intact and expanded Mu
   expect(originalXml).toMatch(/<sound tocoda="coda"\/>/)
   expect(originalXml).toMatch(/<sound dacapo="yes"\/>/)
   expect(originalXml).toMatch(/<symbol>coda<\/symbol>/)
+  const warning = /재생 이동 표지는 다른 악보 앱에서 다르게 재생될 수 있습니다/
+  const report = within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  expect(report.getByText(warning)).toHaveTextContent('6마디')
+  expect(report.getByText(warning)).toHaveTextContent('반복 펼치기 MusicXML 사본')
   fireEvent.click(screen.getByRole('button', { name: '반복 펼치기 MusicXML 내보내기' }))
   await waitFor(() => expect(exportCopy).toHaveBeenCalledTimes(2))
   const { parseMusicXml } = await import('../../musicxml')
   const expanded = parseMusicXml(exportCopy.mock.calls[1][0].contents)
   expect(expanded.parts[0].staves[0].measures).toHaveLength(11)
   expect(expanded.parts[0].staves[0].measures.every(measure => !measure.navigation)).toBe(true)
+  await waitFor(() => expect(screen.queryByText(warning)).not.toBeInTheDocument())
+  expect(playbackMockState.lastScore).toEqual(score)
+})
+
+it.each(['save', 'part'] as const)('reports return-jump compatibility for structured MusicXML %s', async action => {
+  const score = fixture()
+  const [upper, lower] = score.parts.map(part => part.staves[0].measures)
+  upper[1].navigation = [segnoMark]
+  upper[2].navigation = [{ type: 'tocoda', label: 'coda' }]
+  lower[4].navigation = [{ type: 'dalsegno', label: 'segno' }]
+  lower[5].navigation = [{ type: 'coda', label: 'coda' }]
+  await openScore(score)
+  const written = { filePath: '/fixture/coda.musicxml', fileName: 'coda.musicxml' }
+  const write = vi.mocked(action === 'save' ? window.inC.musicXml.save : window.inC.musicXml.exportCopy)
+  write.mockResolvedValueOnce(written)
+  if (action === 'part') {
+    openStudioWorkspace('악보')
+    chooseScoreView('악보 보기', 'part')
+    chooseScoreView('파트보 선택', 'secondary')
+    openStudioWorkspace('내보내기')
+    fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  } else {
+    openStudioWorkspace('파일')
+    fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+  }
+  const report = within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  expect(report.getByText(/재생 이동 표지는 다른 악보 앱에서 다르게 재생될 수 있습니다/)).toHaveTextContent('5마디')
+  expect(write.mock.calls[0][0].contents).toContain('dalsegno="segno"')
   expect(playbackMockState.lastScore).toEqual(score)
 })
 

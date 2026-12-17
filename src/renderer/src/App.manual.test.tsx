@@ -5,12 +5,18 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { expect, it, vi } from 'vitest'
 import { registerAppTestHooks, openStudioWorkspace, playbackMockState } from './App.test-harness'
 registerAppTestHooks()
+
+const appMenu = () => within(document.querySelector<HTMLElement>('nav[aria-label="앱 메뉴"]')!)
+const fileTools = () => within(document.querySelector<HTMLElement>('[role="group"][aria-label="파일 작업"]')!)
+const manual = () => within(document.querySelector<HTMLElement>('.studio-manual')!)
+const shortcutHelp = () => within(document.querySelector<HTMLElement>('.studio-shortcut-help')!)
+
 it('opens an offline handbook from Help, searches a real procedure, and keeps the score and music shortcuts isolated', async () => {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const { App } = await import('./App')
   render(<App />)
   const score = playbackMockState.lastScore
-  fireEvent.click(screen.getByRole('button', { name: '도움말' }))
+  fireEvent.click(appMenu().getByRole('button', { name: '도움말' }))
   fireEvent.click(screen.getByRole('menuitem', { name: '사용설명서' }))
   const dialog = await screen.findByRole('dialog', { name: '띠로리 Studio 사용설명서' })
   const search = within(dialog).getByRole('searchbox', { name: '사용설명서 검색' })
@@ -24,10 +30,10 @@ it('opens an offline handbook from Help, searches a real procedure, and keeps th
   expect(window.inC.project.save).not.toHaveBeenCalled()
   fireEvent.keyDown(dialog, { key: 'Escape' })
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '띠로리 Studio 사용설명서' })).not.toBeInTheDocument())
-  expect(screen.getByRole('button', { name: '도움말' })).toHaveFocus()
+  expect(appMenu().getByRole('button', { name: '도움말' })).toHaveFocus()
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '단축키 도움말' }))
-  expect(screen.getByRole('dialog', { name: '단축키 도움말' })).toBeInTheDocument()
+  fireEvent.click(fileTools().getByRole('button', { name: '단축키 도움말' }))
+  expect(shortcutHelp().getByRole('dialog', { name: '단축키 도움말' })).toBeInTheDocument()
 })
 
 it('preserves a dirty score, selection and undo after opening and closing the handbook, including a failed save', async () => {
@@ -37,12 +43,12 @@ it('preserves a dirty score, selection and undo after opening and closing the ha
   fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' })
   const edited = playbackMockState.lastScore; expect(edited).not.toEqual(original)
   vi.mocked(window.inC.project.save).mockRejectedValueOnce(new Error('manual QA save denied'))
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(1))
   await waitFor(() => expect(screen.getAllByText(/manual QA save denied/).length).toBeGreaterThan(0))
   const selected = screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
-  fireEvent.click(screen.getByRole('button', { name: '도움말' })); fireEvent.click(screen.getByRole('menuitem', { name: '사용설명서' }))
-  const dialog = screen.getByRole('dialog', { name: '띠로리 Studio 사용설명서' })
+  fireEvent.click(appMenu().getByRole('button', { name: '도움말' })); fireEvent.click(screen.getByRole('menuitem', { name: '사용설명서' }))
+  const dialog = manual().getByRole('dialog', { name: '띠로리 Studio 사용설명서' })
   fireEvent.keyDown(dialog, { key: 'z', code: 'KeyZ', ctrlKey: true })
   expect(playbackMockState.lastScore).toEqual(edited)
   fireEvent.keyDown(dialog, { key: 'Escape' })
@@ -54,8 +60,8 @@ it('preserves a dirty score, selection and undo after opening and closing the ha
 
 it('help explains actual octave, mode, grace and save mappings without triggering playback',async()=>{
  window.history.replaceState({},'', '/?fixture=release-test');const {App}=await import('./App');render(<App />)
- fireEvent.click(screen.getByRole('button',{name:'도움말'}));fireEvent.click(screen.getByRole('menuitem',{name:'단축키 도움말'}))
- const dialog=screen.getByRole('dialog',{name:'단축키 도움말'})
+ fireEvent.click(appMenu().getByRole('button',{name:'도움말'}));fireEvent.click(screen.getByRole('menuitem',{name:'단축키 도움말'}))
+ const dialog=shortcutHelp().getByRole('dialog',{name:'단축키 도움말'})
  expect(within(dialog).getByText('한 옥타브 올리기/내리기')).toBeVisible()
  expect(within(dialog).getByText('Mac: ⌘+↑/↓ · Windows/Linux: Ctrl+↑/↓')).toBeVisible()
  expect(within(dialog).getByText('기존 음표를 꾸밈음으로 변환')).toBeInTheDocument()
@@ -69,7 +75,7 @@ it('shows every previously omitted support-boundary category in the actual offli
   const { App } = await import('./App'); render(<App />)
   const source = structuredClone(playbackMockState.lastScore)
   const selection = screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
-  fireEvent.click(screen.getByRole('button', { name: '도움말' }))
+  fireEvent.click(appMenu().getByRole('button', { name: '도움말' }))
   fireEvent.click(screen.getByRole('menuitem', { name: '사용설명서' }))
   const dialog = await screen.findByRole('dialog', { name: '띠로리 Studio 사용설명서' })
   fireEvent.click(within(dialog).getByRole('button', { name: 'MuseScore와의 차이' }))
@@ -85,5 +91,5 @@ it('shows every previously omitted support-boundary category in the actual offli
   expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id', selection)
   expect(window.inC.project.save).not.toHaveBeenCalled()
   fireEvent.keyDown(dialog, { key: 'Escape' })
-  expect(screen.getByRole('button', { name: '도움말' })).toHaveFocus()
+  expect(appMenu().getByRole('button', { name: '도움말' })).toHaveFocus()
 })

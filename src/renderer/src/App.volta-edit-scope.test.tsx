@@ -11,6 +11,13 @@ import { openNotationSettings, openStudioWorkspace, playbackMockState, registerA
 
 registerAppTestHooks()
 
+const fileTools = () => within(document.querySelector<HTMLElement>('[role="group"][aria-label="파일 작업"]')!)
+const scoreCanvas = () => within(document.querySelector<HTMLElement>('.score-canvas')!)
+const notationTools = () => within(document.querySelector<HTMLElement>('section[aria-label="표기 객체"]')!)
+const statusBar = () => within(document.querySelector<HTMLElement>('.studio-status')!)
+const repeatTools = () => within(document.querySelector<HTMLElement>('.studio-repeat-tools')!)
+
+
 function fixture() {
   const notes = ['C', 'D', 'E', 'F', 'G', 'A', 'B', 'C', 'D'] as const
   const measures = notes.map((step, index) => createMeasure({
@@ -44,19 +51,19 @@ async function openScore(score: Score) {
   const { App } = await import('./App')
   render(<App />)
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
 }
 
 function contextVolta(bar: number, number: 1 | 2) {
-  fireEvent.contextMenu(screen.getByRole('button', { name: `${bar}마디 선택` }), { clientX: 190, clientY: 165 })
+  fireEvent.contextMenu(scoreCanvas().getByRole('button', { name: `${bar}마디 선택` }), { clientX: 190, clientY: 165 })
   fireEvent.click(within(screen.getByRole('menu', { name: '마디 작업' })).getByRole('menuitem', { name: `${number}번 볼타` }))
 }
 
 function inspectVolta(bar: number) {
-  fireEvent.click(screen.getByRole('button', { name: `${bar}마디 선택` }))
+  fireEvent.click(scoreCanvas().getByRole('button', { name: `${bar}마디 선택` }))
   openNotationSettings('repeat')
-  return within(screen.getByRole('region', { name: '반복과 볼타' }))
+  return within(notationTools().getByRole('region', { name: '반복과 볼타' }))
 }
 
 function bars(score = playbackMockState.lastScore!) {
@@ -70,13 +77,13 @@ it('adds another first ending in a later repeat and undo restores only the new b
   const authored = structuredClone(playbackMockState.lastScore!)
   expect(bars(authored).slice(0, 7)).toEqual(bars(source).slice(0, 7))
   expect(bars(authored)[7].volta).toEqual({ number: 1, start: true, end: true })
-  expect(screen.getByText('1회 수정')).toBeVisible()
+  expect(statusBar().getByText('1회 수정')).toBeVisible()
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
   expect(playbackMockState.lastScore).toEqual(source)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
   expect(playbackMockState.lastScore).toEqual(authored)
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
   expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(authored)
 })
@@ -108,7 +115,7 @@ it('shows a saved pass list from an interior measure and protects it in both ent
   expect(toolbar.getByRole('button', { name: '1번 볼타' })).toBeDisabled()
   contextVolta(3, 1)
   expect(playbackMockState.lastScore).toEqual(score)
-  expect(screen.getByText('0회 수정')).toBeVisible()
+  expect(statusBar().getByText('0회 수정')).toBeVisible()
 })
 
 it('places a second ending before the next repeat independently of its first ending', async () => {
@@ -125,9 +132,9 @@ it('protects a different bracket already inside the proposed range', async () =>
   const score = fixture()
   await openScore(score)
   contextVolta(1, 2)
-  expect(screen.getByText(/다른 볼타 괄호와 범위가 겹칩니다/)).toBeVisible()
+  expect(statusBar().getByText(/다른 볼타 괄호와 범위가 겹칩니다/)).toBeVisible()
   expect(playbackMockState.lastScore).toEqual(score)
-  expect(screen.getByText('0회 수정')).toBeVisible()
+  expect(statusBar().getByText('0회 수정')).toBeVisible()
 })
 
 it('edits the same aligned repeat from a secondary part without moving its musical data', async () => {
@@ -143,9 +150,9 @@ it('edits the same aligned repeat from a secondary part without moving its music
   })] })
   score.parts.push(secondary)
   await openScore(score)
-  fireEvent.click(screen.getByRole('button', { name: 'secondary-volta-note-3 선택' }))
+  fireEvent.click(scoreCanvas().getByRole('button', { name: 'secondary-volta-note-3 선택' }))
   openNotationSettings('repeat')
-  const toolbar = within(screen.getByRole('region', { name: '반복과 볼타' }))
+  const toolbar = within(notationTools().getByRole('region', { name: '반복과 볼타' }))
   expect(toolbar.getByRole('button', { name: '1번 볼타' })).toHaveAttribute('aria-pressed', 'true')
   fireEvent.click(toolbar.getByRole('button', { name: '2번 볼타' }))
   expect(bars().filter(bar => bar.volta).map(bar => [bar.number, bar.volta?.number])).toEqual([[2, 2], [4, 2]])
@@ -172,7 +179,7 @@ it('edits multiple passes from the middle of a bracket and preserves both MusicX
   await openScore(original)
   const input = openPassEditor(3)
   expect(input).toHaveValue('1')
-  expect(screen.getByText(/2–4마디 · 도돌이표 끝 4마디 · 3회/)).toBeVisible()
+  expect(repeatTools().getByText(/2–4마디 · 도돌이표 끝 4마디 · 3회/)).toBeVisible()
   fireEvent.change(input, { target: { value: '2, 1' } })
   fireEvent.keyDown(input, { key: 'Enter' })
   const current = structuredClone(playbackMockState.lastScore!)
@@ -185,7 +192,7 @@ it('edits multiple passes from the middle of a bracket and preserves both MusicX
   for (const copy of [current, expandScoreRepeatsForMusicXml(current)]) {
     expect(serializeMidi(parseMusicXml(serializeMusicXml(copy)))).toEqual(serializeMidi(current))
   }
-  expect(screen.getByText('1회 수정')).toBeVisible()
+  expect(statusBar().getByText('1회 수정')).toBeVisible()
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
   expect(playbackMockState.lastScore).toEqual(original)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
@@ -205,8 +212,8 @@ it('saves edited volta passes and restores the bracket and repeat order when reo
     fileName: 'volta-scope.chromatics', filePath: '/fixture/volta-scope.chromatics'
   })
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
-  await within(screen.getByRole('status', { name: '편집 및 파일 상태' })).findByText(/volta-scope\.chromatics에 저장/)
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
+  await within(statusBar().getByRole('status', { name: '편집 및 파일 상태' })).findByText(/volta-scope\.chromatics에 저장/)
   const [{ contents }] = vi.mocked(window.inC.project.save).mock.calls[0]
   expect(decodeNativeProject(contents).score).toEqual(edited)
 
@@ -214,8 +221,8 @@ it('saves edited volta passes and restores the bracket and repeat order when reo
     contents, fileName: 'reopened-volta.chromatics', filePath: '/fixture/reopened-volta.chromatics'
   })
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await within(screen.getByRole('status', { name: '편집 및 파일 상태' })).findByText(/reopened-volta\.chromatics을 열었습니다/)
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
+  await within(statusBar().getByRole('status', { name: '편집 및 파일 상태' })).findByText(/reopened-volta\.chromatics을 열었습니다/)
   expect(inspectVolta(3).getByText('볼타 회차: 1, 2')).toBeVisible()
   const reopened = playbackMockState.lastScore!
   expect(reopened).toEqual(edited)
@@ -230,7 +237,7 @@ it('distinguishes an imported exact second ending from the legacy preset in the 
   const input = openPassEditor(3)
   expect(input).toHaveValue('2')
   expect(input).toHaveAccessibleDescription(expect.stringContaining('두 번째 회차에만 재생합니다'))
-  expect(screen.getByRole('button', { name: '회차 적용' })).toBeDisabled()
+  expect(repeatTools().getByRole('button', { name: '회차 적용' })).toBeDisabled()
   expect(playbackMockState.lastScore).toEqual(score)
 })
 
@@ -239,7 +246,7 @@ it('applies a single third pass to the bracket and keeps unrelated repeats', asy
   await openScore(original)
   const input = openPassEditor(2)
   fireEvent.change(input, { target: { value: '3' } })
-  fireEvent.click(screen.getByRole('button', { name: '회차 적용' }))
+  fireEvent.click(repeatTools().getByRole('button', { name: '회차 적용' }))
   const current = playbackMockState.lastScore!
   expect(bars(current)[1].volta?.passes).toEqual([3])
   expect(bars(current)[3].volta?.passes).toEqual([3])

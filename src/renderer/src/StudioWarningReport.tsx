@@ -49,15 +49,16 @@ interface TechnicalDisclosure {
   onOpenChange: (open: boolean) => void
 }
 
-export function StudioWarningTechnicalDetails({ warning, meta, disclosure }: {
+export function StudioWarningTechnicalDetails({ warning, meta, disclosure, title = '기술 정보' }: {
   warning: { path?: string; message: string }
   meta: string
   disclosure?: TechnicalDisclosure
+  title?: string
 }) {
   const [open, setOpen] = useState(false)
   return <div className="studio-warning-technical"
     onKeyDown={handleReportKeyDown}>
-    <Accordion title="기술 정보" open={disclosure?.open ?? open} onOpenChange={disclosure?.onOpenChange ?? setOpen}>
+    <Accordion title={title} open={disclosure?.open ?? open} onOpenChange={disclosure?.onOpenChange ?? setOpen}>
       <div className="studio-warning-technical__content">
         <Text as="span" variant="caption" className="studio-warning-technical__meta">{meta}</Text>
         {warning.path ? <code>{warning.path}</code> : null}
@@ -71,14 +72,18 @@ export function StudioWarningTechnicalDetails({ warning, meta, disclosure }: {
 export interface StudioOperationDiagnostic {
   operation: '프로젝트 저장' | '프로젝트 열기' | 'MusicXML 가져오기' | 'MusicXML 저장' | 'MusicXML 내보내기' | 'PDF 출력' | 'PNG 출력' | '자동저장 복구' | '최근 악보 목록' | '자동저장'
   message: string
+  disclosureKey?: string
 }
-export function StudioOperationDetails({ details, disclosure, ref }: {
+export function StudioOperationDetails({ details, disclosure, ref, showOperation }: {
   details: StudioOperationDiagnostic
   disclosure?: TechnicalDisclosure
   ref?: Ref<HTMLDivElement>
+  showOperation?: boolean
 }) {
-  return <div ref={ref} role="group" aria-label={`${details.operation} 기술 정보`}>
-    <StudioWarningTechnicalDetails key={`${details.operation}:${details.message}`}
-      warning={{ message: details.message }} meta={`${details.operation} 진단`} disclosure={disclosure} />
+  const label = `${details.operation} 기술 정보`
+  return <div ref={ref} role="group" aria-label={label}>
+    <StudioWarningTechnicalDetails key={details.disclosureKey ?? `${details.operation}:${details.message}`}
+      warning={{ message: details.message }} meta={`${details.operation} 진단`} disclosure={disclosure}
+      title={showOperation ? label : undefined} />
   </div>
 }

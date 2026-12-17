@@ -18,6 +18,7 @@ export interface InlineLyricEditor extends LyricEditorAnchor {
     }
   ) => void
   onMoveVerse: (direction: 1 | -1) => void
+  onCancel?: () => void
   onSaveBlocked?: () => void
 }
 
@@ -211,6 +212,7 @@ export function StudioInlineLyricInput({ editor, restore, foreignObject, x, y, t
         input.value = editor.value
         suppressNextBlur = restoreScoreFocus
         input.blur()
+        editor.onCancel?.()
         if (restoreScoreFocus) foreignObject.closest<HTMLElement>('.score-canvas')?.focus({ preventScroll: true })
       }
     })

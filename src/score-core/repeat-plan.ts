@@ -15,6 +15,7 @@ export interface RepeatPlaybackPlan {
   entries: RepeatPlaybackPlanEntry[]
   totalBeats: number
   navigationIssue?: string
+  navigationIssueSource?: { measureIndex: number; type: 'fine' | 'tocoda' }
 }
 
 export function createScoreRepeatPlaybackPlan(
@@ -26,6 +27,17 @@ export function createScoreRepeatPlaybackPlan(
   return applyNavigation(score, measures, createRepeatPlaybackPlan(measures))
 }
 
+export function scoreNavigationPlaybackIssue(
+  score: Pick<Score, 'parts'>,
+  plan: RepeatPlaybackPlan | undefined
+): string | undefined {
+  if (plan) return plan.navigationIssue
+  const hasNavigationAction = score.parts.some(part => part.staves.some(staff =>
+    staff.measures.some(measure => measure.navigation?.some(mark => mark.type !== 'segno' && mark.type !== 'coda'))
+  ))
+  if (hasNavigationAction) return '보표의 마디 수나 길이가 달라 재생 이동 지시를 적용할 수 없습니다.'
+}
+
 function applyNavigation(score: Pick<Score, 'parts'>, measures: StaffMeasures, plan: RepeatPlaybackPlan): RepeatPlaybackPlan {
   const staves = score.parts.flatMap(part => part.staves)
   const marks = measures.flatMap((_, measureIndex) =>
@@ -34,7 +46,10 @@ function applyNavigation(score: Pick<Score, 'parts'>, measures: StaffMeasures, p
   )
   if (!marks.length) return plan
   const jumps = marks.filter(mark => mark.type === 'dacapo' || mark.type === 'dalsegno')
-  const stops = marks.filter(mark => mark.type === 'fine' || mark.type === 'tocoda')
+  const stops = marks.filter(
+    (mark): mark is (typeof marks)[number] & { type: 'fine' | 'tocoda' } =>
+      mark.type === 'fine' || mark.type === 'tocoda'
+  )
   const unsupported = (navigationIssue: string): RepeatPlaybackPlan => ({ ...plan, navigationIssue })
   if (!jumps.length) {
     return stops.length ? unsupported('되돌아갈 점프 지시가 없어서 Fine 또는 To Coda를 적용하지 않았습니다.') : plan
@@ -95,11 +110,21 @@ function applyNavigation(score: Pick<Score, 'parts'>, measures: StaffMeasures, p
   const onReturn = replay.slice(returnAt)
 
   const stopPasses = stop && 'passes' in stop ? stop.passes : undefined
+  const stopVisits: number[] = []
   const stopAt = stop ? onReturn.findIndex(entry => {
     const count = visit(entry.measureIndex)
-    return entry.measureIndex === stop.measureIndex && (stopPasses ?? (stop.type === 'tocoda' ? [2] : [count])).includes(count)
+    if (entry.measureIndex !== stop.measureIndex) return false
+    stopVisits.push(count)
+    return (stopPasses ?? (stop.type === 'tocoda' ? [2] : [count])).includes(count)
   }) : -1
-  if (stop && stopAt < 0) return unsupported('되돌아간 뒤 Fine 또는 To Coda에 도달하지 않습니다.')
+  if (stop && stopAt < 0) {
+    if (stopPasses?.length && stopVisits.length) {
+      const label = stop.type === 'tocoda' ? 'To Coda' : 'Fine'
+      const reason = `되돌아간 뒤 ${label} 표지의 도착 회차는 ${stopVisits.join(', ')}회차입니다. 지정된 적용 회차는 ${stopPasses.join(', ')}회차입니다.`
+      return { ...unsupported(reason), navigationIssueSource: { measureIndex: stop.measureIndex, type: stop.type } }
+    }
+    return unsupported('되돌아간 뒤 Fine 또는 To Coda에 도달하지 않습니다.')
+  }
   const returned = stopAt < 0 ? onReturn : onReturn.slice(0, stopAt + 1)
   route = route.concat({ ...returned[0], navigationJump: true }, returned.slice(1))
   if (codaIndex !== undefined) {
