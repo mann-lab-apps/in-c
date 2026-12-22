@@ -45,6 +45,9 @@ async function openRecoveredAndSave(format: 'native' | 'xml', score = createPart
   const { App } = await import('./App')
   render(<App />)
   fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+  // Moving a note returns focus on the next frame. jsdom does not implement scrollIntoView.
+  const scoreCanvas = screen.getByLabelText('악보 캔버스')
+  scoreCanvas.scrollIntoView = vi.fn()
   openStudioWorkspace('파일')
   fireEvent.click(screen.getByRole('button', { name: format === 'native' ? '프로젝트 저장' : 'MusicXML로 저장' }))
   await screen.findByRole('button', { name: action })
@@ -680,6 +683,9 @@ it.each([
   expect(status).not.toHaveTextContent(guidance)
   expect(status).toHaveTextContent('빠르기 입력을 취소했습니다.')
   move()
+  const canvas = screen.getByLabelText('악보 캔버스')
+  await waitFor(() => expect(canvas.scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center' })))
+  expect(canvas).toHaveFocus()
   expect(status).toHaveTextContent('선택 음표를 2성부로 옮겼습니다.')
   if (!registeredFirst) {
     expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
@@ -1278,7 +1284,6 @@ it.each(['native', 'xml'] as const)('registers the saved %s file after retry wit
 it('keeps the repair button focused and blocks repeated activation until registration settles', async () => {
   const { registration, save } = await openRecoveredAndSave('native')
   const canvas = screen.getByLabelText('악보 캔버스')
-  canvas.scrollIntoView = vi.fn()
   fireEvent.click(screen.getByRole('button', { name: '악보로 이동' }))
   const preview = screen.getByTestId('notation-preview')
   const selectedEvent = preview.getAttribute('data-selected-event-id')

@@ -2222,8 +2222,8 @@ async function readStudioValue(window, label, scope) {
   }).toString() + ')(' + JSON.stringify({label, scope}) + ')')
 }
 
-async function fillStudioInput(window, label, value, scope) {
-  return window.webContents.executeJavaScript('(' + (async ({label, value, scope}) => {
+async function fillStudioInput(window, label, value, scope, nextSelectLabel) {
+  return window.webContents.executeJavaScript('(' + (async ({label, value, scope, nextSelectLabel}) => {
     const input = [...document.querySelector(scope).querySelectorAll('input')].find(node =>
       (node.getAttribute('aria-label') || node.labels?.[0]?.textContent.trim()) === label)
     if (!input || !input.checkVisibility() || input.disabled) throw Error('Visible enabled public Input required: ' + label)
@@ -2233,11 +2233,15 @@ async function fillStudioInput(window, label, value, scope) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     // Headless Electron does not consistently emit the browser focusout event.
     // This is a renderer adapter check, not native keyboard/blur approval.
-    input.dispatchEvent(new FocusEvent('focusout', {bubbles: true}))
+    // With no related control a hidden window can look like a window deactivation.
+    const relatedTarget = nextSelectLabel && [...document.querySelector(scope).querySelectorAll('button[role="combobox"]')]
+      .find(node => node.checkVisibility() && (node.getAttribute('aria-label') || node.labels?.[0]?.textContent.trim()) === nextSelectLabel)
+    if (nextSelectLabel && !relatedTarget) throw Error('Missing next Select: ' + nextSelectLabel)
+    input.dispatchEvent(new FocusEvent('focusout', {bubbles: true, relatedTarget: relatedTarget ?? null}))
     input.blur()
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     if (input.value !== value) throw Error('Public Input did not retain value: ' + label)
-  }).toString() + ')(' + JSON.stringify({label, value, scope}) + ')')
+  }).toString() + ')(' + JSON.stringify({label, value, scope, nextSelectLabel}) + ')')
 }
 
 async function verifyPartViewHeadlessExportState(window) {
@@ -2746,7 +2750,7 @@ async function verifyGrandStaffPreview(window) {
   }
 
   await openStudioCommand(window, '도구', '선택 속성 열기')
-  await fillStudioInput(window, '선택 요약 보표 글자', 'lower dolce', '.studio-selected-properties')
+  await fillStudioInput(window, '선택 요약 보표 글자', 'lower dolce', '.studio-selected-properties', '입력 마디 셈여림')
   await chooseStudioValue(window, '입력 마디 셈여림', 'mf', '.studio-selected-properties')
   await new Promise(resolve => setTimeout(resolve, 200))
 
