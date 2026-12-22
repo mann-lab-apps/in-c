@@ -1,4 +1,4 @@
-import { applyScoreCommand, buildRhythmEditCommand, createRest, durationToTicks, measureDurationTicks, preserveFollowingPitchSounds, sortVoiceEvents, validateTieRelations, type Duration, type Note, type Score, type ScoreCommand } from '../../../score-core'
+import { applyScoreCommand, buildRhythmEditCommand, createRest, durationToTicks, findTremoloPairForEvent, measureDurationTicks, preserveFollowingPitchSounds, sortVoiceEvents, validateTieRelations, type Duration, type Note, type Score, type ScoreCommand } from '../../../score-core'
 import { collectSpanEndpointIds } from '../../../score-core/span-references'
 import type { EventLocation } from './editor-state'
 
@@ -12,6 +12,9 @@ export function buildDurationOverwrite(score:Score, location:EventLocation|undef
  if(end>measureDurationTicks(measure))return{}
  const covered=voice.events.filter(e=>e.id!==event.id&&e.type==='note'&&e.position.tick>=event.position.tick&&e.position.tick<end) as Note[]
  if(!covered.length)return{}
+ if ([event, ...covered].some(note => findTremoloPairForEvent(voice, note.id))) {
+   return { reason: '덮어쓰는 범위에 교대 트레몰로가 연결되어 있습니다. 교대 트레몰로를 먼저 해제한 뒤 다시 시도해 주세요.' }
+ }
  const anchors=collectSpanEndpointIds(score)
  if(covered.some(n=>n.ties?.start||n.ties?.stop||anchors.has(n.id)))return{reason:'겹치는 뒤 음표에 타이 또는 구간 기호가 연결되어 있습니다. 연결을 먼저 확인해 주세요.'}
  const removed = new Set(covered.map(note => note.id))

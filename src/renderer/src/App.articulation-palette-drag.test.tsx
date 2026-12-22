@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {createPracticeLoopFixture} from '../../testing/practice-loop-fixture'
 import {createNativeProject,decodeNativeProject,encodeNativeProject} from '../../project/schema'
 import {serializeMidi} from './midi/serialize-midi'
-import {playbackMockState,registerAppTestHooks,chooseSpanReference,chooseScoreView} from './App.test-harness'
+import {playbackMockState,registerAppTestHooks,chooseSpanReference,chooseScoreView,openStudioWorkspace} from './App.test-harness'
 import {createRest,type Articulation} from '../../score-core'
 registerAppTestHooks()
 const names={staccato:'스타카토',accent:'악센트',tenuto:'테누토',marcato:'마르카토'} as const
@@ -92,4 +92,40 @@ it('rejects a hidden neighboring part target in part view and accepts the curren
  const expected=structuredClone(project.score),note=expected.parts[0].staves[0].measures[0].voices[0].events[0];if(note.type!=='note')throw Error('Note');note.articulations=['tenuto','staccato']
  expect(playbackMockState.lastScore).toEqual(expected);expect(expected.parts[1]).toEqual(project.score.parts[1])
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score)
+})
+
+it.each([false, true])('keeps the chosen source and requires a fresh drag after resolving a tempo draft (duplicate: %s)', async duplicate => {
+  const { project, first, target, node, tile } = await setup('staccato', duplicate)
+  const preview = screen.getByTestId('notation-preview')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  act(() => tempo.focus())
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const data = transfer()
+  fireEvent.dragStart(tile, { dataTransfer: data })
+  fireEvent.drop(node, { dataTransfer: data })
+
+  expect(playbackMockState.lastScore).toEqual(project.score)
+  expect(preview).toHaveAttribute('data-selected-event-id', first.id)
+  await waitFor(() => expect(tempo).toHaveFocus())
+  expect(tempo).toHaveValue(39)
+  fireEvent.keyDown(tempo, { key: 'Escape' })
+  fireEvent.drop(node, { dataTransfer: data })
+  expect(playbackMockState.lastScore).toEqual(project.score)
+  expect(preview).toHaveAttribute('data-selected-event-id', first.id)
+
+  const retry = transfer()
+  fireEvent.dragStart(tile, { dataTransfer: retry })
+  fireEvent.drop(node, { dataTransfer: retry })
+  expect(preview).toHaveAttribute('data-selected-event-id', target.id)
+  if (duplicate) {
+    expect(playbackMockState.lastScore).toEqual(project.score)
+    expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+  } else {
+    expect(playbackMockState.lastScore!.parts[1].staves[0].measures[1].voices[0].events[0]).toMatchObject({
+      articulations: ['accent', 'staccato']
+    })
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(project.score)
+  }
 })

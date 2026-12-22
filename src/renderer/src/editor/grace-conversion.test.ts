@@ -47,3 +47,47 @@ it('preserves existing grace notes at their shifted onsets when adding the conve
   expect(events.at(-1)).toMatchObject({ type: 'rest', position: { tick: 3 * quarter } })
   expect(applyScoreCommand(changed, undo).score).toEqual(original)
 })
+
+it('retimes a later alternating tremolo without losing its endpoints when converting an earlier note', () => {
+  const { score, measure, voice } = fixture()
+  const quarter = durationToTicks({ value: 'quarter', dots: 0 })
+  const first = createNote({
+    id: 'later-first', position: { tick: 2 * quarter }, pitch: { step: 'F', octave: 4 }
+  })
+  const second = createNote({
+    id: 'later-second', position: { tick: 3 * quarter }, pitch: { step: 'A', octave: 4 }
+  })
+  voice.events.splice(2, 1, first, second)
+  voice.tremoloPairs = [{ startEventId: first.id, endEventId: second.id, marks: 3 }]
+  const source = structuredClone(score)
+  const proposal = buildGraceConversion(score, locateEvent(score, 'source'), () => 'grace-end-rest')
+  expect(proposal.command).toBeDefined()
+  const changed = applyScoreCommand(score, proposal.command!)
+  const updated = changed.score.parts[0].staves[0].measures[0]
+  const nextVoice = updated.voices[0]
+  expect(nextVoice.tremoloPairs).toEqual(voice.tremoloPairs)
+  expect(nextVoice.events.slice(1, 3)).toMatchObject([
+    { id: first.id, position: { tick: quarter } },
+    { id: second.id, position: { tick: 2 * quarter } }
+  ])
+  expect(resolveNotePitch(updated, nextVoice, nextVoice.events[1] as typeof first)).toEqual(resolveNotePitch(measure, voice, first))
+  expect(applyScoreCommand(changed.score, changed.undo).score).toEqual(source)
+})
+
+it.each([
+  { accidental: undefined, soundingAlter: 1 },
+  { accidental: 0, soundingAlter: 0 }
+] as const)('keeps the written F sound from a G major key or a natural sign ($soundingAlter)', ({ accidental, soundingAlter }) => {
+  const { score, measure, voice } = fixture()
+  measure.keySignature = { fifths: 1 }
+  voice.events[0] = createNote({ id: 'source', pitch: { step: 'F', octave: 4, alter: accidental } })
+  const proposal = buildGraceConversion(score, locateEvent(score, 'source'), () => 'end-rest')
+  const applied = applyScoreCommand(score, proposal.command!)
+  const updated = applied.score.parts[0].staves[0].measures[0]
+  const nextVoice = updated.voices[0]
+  const host = nextVoice.events[0]
+  expect(host).toMatchObject({ id: 'host', graceNotes: [{ pitch: { step: 'F', octave: 4, alter: soundingAlter }, slash: true }] })
+  expect(resolveNotePitch(updated, nextVoice, host as ReturnType<typeof createNote>))
+    .toEqual(resolveNotePitch(measure, voice, voice.events[1] as ReturnType<typeof createNote>))
+  expect(applyScoreCommand(applied.score, applied.undo).score).toEqual(score)
+})

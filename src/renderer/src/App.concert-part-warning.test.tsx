@@ -67,7 +67,13 @@ it('uses the public concert-pitch view without sending projected data to playbac
   fireEvent.keyDown(window, { key: ' ', code: 'Space' })
   expect(playbackMockState.playFromEvent).toHaveBeenCalledWith(event.id, expect.objectContaining({ partId: 'P1' }))
 
+  // The preview stub has no SVG focus targets. Exercise the canvas fallback in jsdom.
+  const canvas = screen.getByLabelText('악보 캔버스')
+  const scrollIntoView = vi.fn()
+  Object.defineProperty(canvas, 'scrollIntoView', { value: scrollIntoView, configurable: true })
   fireEvent.click(screen.getByRole('button', { name: '기보음 보기로 돌아가기' }))
+  expect(canvas).toHaveFocus()
+  expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ block: 'center', inline: 'nearest' }))
   expect(screen.queryByText('실음 보기 · 읽기 전용')).toBeNull()
   expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id', event.id)
   expect(playbackMockState.lastPreviewScore!.parts).toEqual(written.parts)

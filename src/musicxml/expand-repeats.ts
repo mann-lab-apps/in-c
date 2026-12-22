@@ -194,7 +194,15 @@ export function expandScoreRepeatsForMusicXml(score:Score):Score {
         tempoEvents.push({id:id('tempo-return',occurrence,'state'),measureId:output.parts[0].staves[0].measures[occurrence].id,tick:0,bpm,beatUnit,dots,text,transparent});active=quarterBpm(restored)
       }
     }
-    for(const {event}of events){tempoEvents.push({...structuredClone(event),id:id('tempo',occurrence,event.id),measureId:targetMeasure(event.measureId,occurrence,true)});active=quarterBpm(event)}
+    // Tempo lookup already resolves concrete IDs before printed-number aliases.
+    // Keep that owner even if a different bar has the same ordinal spelling.
+    for (const { event } of events) {
+      tempoEvents.push({
+        ...structuredClone(event), id: id('tempo', occurrence, event.id),
+        measureId: targetMeasure(event.measureId, occurrence)
+      })
+      active = quarterBpm(event)
+    }
   })
   output.tempoEvents=score.tempoEvents||tempoEvents.length?tempoEvents:undefined
   if(validateTieRelations(output).length)throw unsupported()

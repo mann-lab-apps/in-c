@@ -21,6 +21,7 @@ vi.mock('./piano-transport', async importOriginal => {
     state.starts.push({ mixer: structuredClone(mixer), commands: loop ? actual.createLoopPianoCommands(timeline, beat, loop.endBeat, bpm, mixer) : actual.createPianoCommands(timeline, beat, bpm, mixer) })
     return state.contexts[0].currentTime
   }
+  capturePause() { return { voices: new Map(), mixer: state.starts.at(-1)?.mixer } }
   reschedule = this.start
   stop() {}
   finish() {}
@@ -127,6 +128,8 @@ it('keeps live mixer changes effective and stops on score replacement without an
   expect(pitches()).toEqual([60])
   const mutedMixer = { lower: setting({ solo: true }), upper: setting({ muted: true }) }
   await act(async () => rerender({ score, mixer: mutedMixer }))
+  expect(result.current.audioError).toBe('')
+  expect(result.current.status).toBe('playing')
   expect(pitches()).toEqual([])
   expect(state.starts).toHaveLength(2)
   await act(async () => rerender({ score: { ...score, parts: [...score.parts] }, mixer: mutedMixer }))

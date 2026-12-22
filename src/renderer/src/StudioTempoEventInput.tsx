@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Input, Select, Text } from '@ddirori/ui'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 import { parseAuthoredTempoBpm } from './editor/authored-tempo'
 import './studio-tempo-event.css'
 
 // Draft ownership is local to one document/location. App owns validation,
 // inheritance, tempo-event identity and the score command.
-export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',onPointChange,onCommit,onSaveBlocked,onResolveDraft}: {
+type TempoEventProps = {
   value?: number
   scope: string
   count?: number
@@ -15,9 +15,21 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
   pointValue?: string
   onPointChange?: (value: string) => void
   onCommit: (text: string) => void
-  onSaveBlocked?: (session: symbol) => void
+  onSaveBlocked?: (session: symbol, guidance: string) => void
   onResolveDraft?: (session: symbol, result: 'confirm' | 'cancel') => void
-}) {
+}
+
+// Keep a keyboard destination when history removes the last picker or a
+// committed value replaces the location-specific draft.
+export function StudioTempoEventInput({ editorKey, ...props }: TempoEventProps & { editorKey?: string }) {
+  const region = useRef<HTMLElement>(null)
+  return <section className="studio-tempo-event" aria-label="위치별 빠르기" tabIndex={-1} ref={region}>
+    <TempoFields key={editorKey} {...props} finishInput={() => region.current?.focus()} />
+  </section>
+}
+
+function TempoFields({value,scope,count=1,points,pointValue='',onPointChange,onCommit,onSaveBlocked,onResolveDraft,finishInput}:
+  TempoEventProps & { finishInput: () => void }) {
   const [draft,setDraft]=useState(value===undefined?'':String(value))
   const [saveNotice,setSaveNotice]=useState<string>()
   const [error,setError]=useState<string>()
@@ -32,9 +44,9 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
     const next=input.value===''?undefined:input.valueAsNumber
     return dirty.current&&(!input.validity.valid||next!==value)
   }
-  const blockSave = () => {
-    setSaveNotice(draftSaveGuidance)
-    onSaveBlocked?.(session)
+  const blockSave = (guidance = draftSaveGuidance) => {
+    setSaveNotice(guidance)
+    onSaveBlocked?.(session, guidance)
   }
   const trackInput=useDocumentDraftSaveGuard({workspace:'measure',hasPendingValue,isComposing:()=>composing.current,onBlocked:blockSave})
   const scopeHelp=count>1
@@ -43,7 +55,7 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
   const help = value !== undefined && parseAuthoredTempoBpm(String(value)) === undefined
     ? `기존 ${value} BPM은 수정하지 않으면 그대로 유지됩니다. 새 값은 40–240 사이의 정수로 입력하세요. ${scopeHelp.replace('40–240 BPM · ', '')}`
     : scopeHelp
-  return <section className="studio-tempo-event" aria-label="위치별 빠르기">
+  return <>
     <Text as="h3" variant="itemTitle">위치별 빠르기</Text>
     <Text as="p" variant="description">{scope}</Text>
     {points && points.length>1 && onPointChange ? <Select label="편집할 빠르기 위치" value={pointValue} options={points} onChange={onPointChange}/> : null}
@@ -57,6 +69,7 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
       }}
       onCompositionStart={event=>{trackInput(event.currentTarget);composing.current=true}} onCompositionEnd={()=>{composing.current=false}}
       onBlur={event=>{
+        if(isWindowDeactivation(event))return
         setSaveNotice(undefined)
         if(composing.current||!dirty.current)return
         if(invalidValue(event.currentTarget)){
@@ -76,13 +89,13 @@ export function StudioTempoEventInput({value,scope,count=1,points,pointValue='',
         if(event.key==='Enter'){
           event.preventDefault();event.stopPropagation()
           if(invalidValue(event.currentTarget)){setError(invalidMessage);return}
-          event.currentTarget.blur()
+          finishInput()
         }
         else if(event.key==='Escape'){
           event.preventDefault();event.stopPropagation();dirty.current=false;setSaveNotice(undefined);setError(undefined)
           onResolveDraft?.(session, 'cancel')
-          event.currentTarget.value=original;setDraft(original);event.currentTarget.blur()
+          event.currentTarget.value=original;setDraft(original);finishInput()
         }
       }}/>
-  </section>
+  </>
 }

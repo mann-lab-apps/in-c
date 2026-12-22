@@ -133,3 +133,60 @@ it.each([false, true])('shares the closed nested repeat order across playback an
   expect(timeline.events.every(event => event.durationBeats === 1)).toBe(true)
   expect(timeline.totalBeats).toBe(expected.length)
 })
+
+it.each(['primary', 'lower', 'other'] as const)(
+  'keeps a concrete %s tempo when a different bar has its ordinal spelling',
+  owner => {
+    const { score, staff } = secondaryRepeatFixture(owner, 'repeat')
+    staff.measures[0].id = 'measure-2'
+    score.tempoEvents = [{
+      id: 'hidden', measureId: 'measure-2', tick: TICKS_PER_QUARTER / 2,
+      bpm: 152, beatUnit: 'eighth', dots: 1, transparent: true
+    }]
+    const before = structuredClone(score)
+    const changes = (value: typeof score) =>
+      createPlaybackTimeline(value).tempoEvents.map(t => [t.startBeat, t.quarterBpm])
+    const expected = [[0.5, 114], [8, 120], [8.5, 114]]
+    expect(changes(score)).toEqual(expected)
+    expect(changes(parseMusicXml(serializeMusicXml(score)))).toEqual(expected)
+    const expanded = expandScoreRepeatsForMusicXml(score)
+    const reopened = parseMusicXml(serializeMusicXml(expanded))
+    expect(changes(expanded)).toEqual(expected)
+    expect(changes(reopened)).toEqual(expected)
+    expect(reopened.tempoEvents?.filter(t => t.transparent)).toMatchObject([
+      { bpm: 152, beatUnit: 'eighth', dots: 1 },
+      { bpm: 152, beatUnit: 'eighth', dots: 1 }
+    ])
+    expect(serializeMidi(reopened)).toEqual(serializeMidi(score))
+    expect(score).toEqual(before)
+  }
+)
+
+it.each([false, true])('positions a lone change after a closing tempo (expanded=%s)', expanded => {
+  const score = createRepeatTempoStateFixture()
+  const [intro, loop] = score.parts[0].staves[0].measures
+  loop.repeat = intro.repeat
+  delete intro.repeat
+  score.tempoEvents = [{
+    id: 'half-beat', measureId: loop.id, tick: TICKS_PER_QUARTER / 2, bpm: 145, beatUnit: 'quarter'
+  }]
+  const exportScore = () => serializeMusicXml(expanded ? expandScoreRepeatsForMusicXml(score) : score)
+  expect(exportScore()).toContain('<offset sound="yes">')
+  score.tempoEvents.push({
+    id: 'closing', measureId: intro.id, tick: 2 * TICKS_PER_QUARTER,
+    bpm: 152, beatUnit: 'eighth', dots: 1, transparent: true
+  })
+  const xml = exportScore()
+  const firstVisit = xml.match(/<measure number="2">[\s\S]*?<\/measure>/)?.[0]
+  expect(firstVisit).toMatch(/<forward>[\s\S]*?<sound tempo="145"\/>[\s\S]*?<backup>/)
+  const reopened = parseMusicXml(xml)
+  expect(reopened.tempoEvents).toMatchObject([
+    { bpm: 152, tick: 2 * TICKS_PER_QUARTER, transparent: true },
+    { bpm: 145, tick: TICKS_PER_QUARTER / 2 },
+    ...(expanded ? Array.from({length: 2}, () => [
+      { bpm: 152, tick: 0, transparent: true },
+      { bpm: 145, tick: TICKS_PER_QUARTER / 2 }
+    ]).flat() : [])
+  ])
+  expect(serializeMidi(reopened)).toEqual(serializeMidi(score))
+})

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { deactivateWindow } from './test-window-focus'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -23,6 +24,9 @@ it.each(repeatSaveDraftKinds.flatMap(kind => modifiers.map(modifier => ({ kind, 
   expect(command).not.toHaveBeenCalled(); expect(field).toHaveFocus(); expect(field).toHaveAccessibleDescription(expect.stringContaining('2–8회'))
   if (data.blocked) {
     expect(save).not.toHaveBeenCalled(); expect(field).toHaveAccessibleDescription(expect.stringContaining(guidance))
+    deactivateWindow(field)
+    expect(command).not.toHaveBeenCalled()
+    expect(field).toHaveAccessibleDescription(expect.stringContaining(guidance))
     fireEvent.keyDown(field, { key: data.confirm ? 'Enter' : 'Escape' }); fireEvent.blur(field)
     expect(command).toHaveBeenCalledTimes(data.changed ? 1 : 0)
     if (data.changed) expect(command).toHaveBeenCalledWith(Number.parseInt(data.draft, 10))

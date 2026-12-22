@@ -478,7 +478,10 @@ describe('MusicXML MVP', () => {
     const exported = serializeMusicXml(score)
     const roundTrip = parseMusicXml(exported)
 
-    expect(exported).toContain(`<offset sound="yes">${LEGACY_TICKS_PER_QUARTER * 2}</offset>`)
+    const measure = new XMLParser({ ignoreAttributes: false }).parse(exported)['score-partwise'].part.measure
+    expect(measure.forward.duration).toBe(LEGACY_TICKS_PER_QUARTER * 2)
+    expect(measure.backup.duration).toBe(measure.forward.duration)
+    expect(exported).toMatch(/<sound tempo="96"\/>[\s\S]*<forward>[\s\S]*<sound tempo="108"\/>[\s\S]*<backup>/)
     expect(roundTrip.tempoEvents).toEqual([
       {
         id: 'measure-1-tempo-2',

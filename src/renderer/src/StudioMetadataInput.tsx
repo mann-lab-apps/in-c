@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { Input } from '@ddirori/ui'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 
 // Composition belongs to this document/field session, not the shared Input API.
@@ -18,6 +18,7 @@ export function StudioMetadataInput({ theme, onCommit, saveGuard, ...props }: Om
   const hasPendingValue = (input: HTMLInputElement) => composing.current || ((edited.current || input.value !== initialValue.current) && !!saveGuard?.hasPendingValue(input))
   const onBlocked = () => { setSaveNotice(true); saveGuard?.onBlocked() }
   const trackInput = useDocumentDraftSaveGuard({ workspace: 'document', hasPendingValue, isComposing: () => composing.current, onBlocked })
+  const returningToWindow = useRef(false)
   const pendingBlur = useRef<HTMLInputElement | undefined>(undefined)
   const request = useRef(0)
   const alive = useRef(true)
@@ -38,7 +39,14 @@ export function StudioMetadataInput({ theme, onCommit, saveGuard, ...props }: Om
     <Input {...props} labelVisibility="sr-only"
       aria-description={saveNotice ? draftSaveGuidance : props['aria-description']}
       onChange={event => { edited.current = true; trackInput(event.currentTarget); setSaveNotice(false); props.onChange?.(event) }}
-      onFocus={event => { request.current += 1; pendingBlur.current = undefined; props.onFocus?.(event) }}
+      onFocus={event => {
+        request.current += 1
+        pendingBlur.current = undefined
+        // The normal entry handler selects the entire value. Keep the user's
+        // caret or partial selection when the same field regains window focus.
+        if (!returningToWindow.current) props.onFocus?.(event)
+        returningToWindow.current = false
+      }}
       onCompositionStart={event => {
         event.stopPropagation(); trackInput(event.currentTarget); composing.current = true; request.current += 1; pendingBlur.current = undefined
       }}
@@ -54,6 +62,8 @@ export function StudioMetadataInput({ theme, onCommit, saveGuard, ...props }: Om
         })
       }}
       onBlur={event => {
+        returningToWindow.current = isWindowDeactivation(event)
+        if (returningToWindow.current) return
         if (composing.current) pendingBlur.current = event.currentTarget
         else commitInput(event.currentTarget)
       }}

@@ -56,3 +56,25 @@ it('ignores another pointer or an obsolete capture-loss event while its own capt
  const f=setup();Object.defineProperty(f.nodes[0],'hasPointerCapture',{value:()=>true});pointer(f.nodes[0],'pointerdown');pointer(window,'pointermove',110,105);pointer(f.nodes[0],'lostpointercapture',110,105,{pointerId:2});pointer(f.nodes[0],'lostpointercapture',110,105);pointer(window,'pointerup',110,105);expect(f.commit).toHaveBeenCalledOnce()
 })
 it.each(['Control','Meta','Alt','Shift'])('cancels preview when %s is pressed during a plain-mouse gesture',key=>{const f=setup();pointer(f.nodes[0],'pointerdown');pointer(window,'pointermove',110,105);window.dispatchEvent(new KeyboardEvent('keydown',{key}));pointer(window,'pointerup',110,105);expect(f.commit).not.toHaveBeenCalled();expect(f.nodes[0].getAttribute('transform')).toBeNull()})
+
+it('consumes native focus and the matching click only when a draft blocks the drag', () => {
+  const begin: NonNullable<Parameters<typeof attachManualSpanPointerDrag>[1]['begin']> = (_reference, _engraving, onBlocked) => {
+    onBlocked?.()
+    return undefined
+  }
+  const blocked = setup({ begin })
+  const focus = blocked.root.querySelector('button')!
+  focus.focus()
+  const select = vi.fn()
+  blocked.nodes[0].addEventListener('click', select)
+  expect(pointer(blocked.nodes[0], 'pointerdown').defaultPrevented).toBe(true)
+  pointer(blocked.nodes[0], 'pointerup', 112, 100)
+  const click = new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: 112, clientY: 100 })
+  blocked.nodes[0].dispatchEvent(click)
+  expect(click.defaultPrevented).toBe(true)
+  expect(select).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(focus)
+  expect(blocked.nodes[0].hasAttribute('data-span-dragging')).toBe(false)
+  const unavailable = setup({ begin: () => undefined })
+  expect(pointer(unavailable.nodes[0], 'pointerdown').defaultPrevented).toBe(false)
+})

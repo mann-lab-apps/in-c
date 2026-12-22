@@ -6,7 +6,7 @@ import { createNote, createDuration, type SpanEngraving } from '../../score-core
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { serializeMidi } from './midi/serialize-midi'
 import { createNewScore } from './editor/new-score'
-import { chooseSpanReference, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { chooseSpanReference, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 import type { NotationPreviewProps } from './notation/NotationPreview'
 registerAppTestHooks()
 let props: NotationPreviewProps
@@ -49,4 +49,31 @@ it('cannot apply an old gesture to another document with identical span ids and 
 
 it('does not leak an unconfirmed geometry draft into a drag or replay an old gesture after the field commits',async()=>{
  const{base,begin}=await setup(),old=begin();fireEvent.click(screen.getByRole('button',{name:'배치 · 형상'}));const input=screen.getByRole('spinbutton',{name:'표기 세로 이동'});act(()=>input.focus());fireEvent.change(input,{target:{value:'1'}});expect(begin()).toBeUndefined();act(()=>input.blur());const edited=structuredClone(playbackMockState.lastScore!);expect(edited.slurs![0].engraving!.offsetY).toBe(1);act(()=>expect(old!.commit({...base,offsetX:.5})).toBe(false));expect(playbackMockState.lastScore).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
+})
+
+it.each(['before pointer down', 'after pointer down'] as const)('reveals the tempo draft created %s and requires a new drag after resolving it', async when => {
+  const { project, base, begin } = await setup()
+  const next = { ...base, offsetX: .5 }
+  const earlier = when === 'after pointer down' ? begin() : undefined
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  act(() => tempo.focus())
+  fireEvent.change(tempo, { target: { value: '39' } })
+  if (earlier) {
+    act(() => expect(earlier.commit(next)).toBe(false))
+  } else {
+    act(() => expect(begin()).toBeUndefined())
+  }
+  expect(playbackMockState.lastScore).toEqual(project.score)
+  await waitFor(() => expect(tempo).toHaveFocus())
+  expect(tempo).toHaveValue(39)
+  expect(screen.getByRole('status', { name: '편집 및 파일 상태' })).toHaveTextContent('미확정 입력을 확정하거나 취소한 뒤')
+  fireEvent.keyDown(tempo, { key: 'Escape' })
+  if (earlier) expect(earlier.commit(next)).toBe(false)
+  const retry = begin()
+  expect(retry).toBeDefined()
+  act(() => expect(retry!.commit(next)).toBe(true))
+  expect(playbackMockState.lastScore!.slurs![0].engraving).toEqual(next)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(project.score)
 })

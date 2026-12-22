@@ -6,7 +6,10 @@ import {createPracticeLoopFixture} from '../../../testing/practice-loop-fixture'
 import {useScorePlayback,type PlaybackPartMixerMap} from './useScorePlayback'
 import type {PracticeLoopRange} from './practice-loop'
 const owned=vi.hoisted(()=>({contexts:[]as any[],samplers:[]as any[],loads:[]as (()=>Promise<void>)[],forceLoading:false}))
-vi.mock('./piano-sampler',()=>({PianoSampler:class{
+vi.mock('./piano-sampler',async importOriginal=>({
+ ...await importOriginal<typeof import('./piano-sampler')>(),
+ PianoSampler:class{
+ captureSoundingVoices=vi.fn((_at: number) => new Map())
  ready=true;noteOn=vi.fn();noteOff=vi.fn();limitNoteAt=vi.fn();stopAll=vi.fn();setSustain=vi.fn();dispose=vi.fn();hasPitches=vi.fn(()=>!owned.forceLoading)
  preparePitches=vi.fn(async()=>{await owned.loads.shift()?.()})
  constructor(readonly context:any){owned.samplers.push(this)}
@@ -64,6 +67,52 @@ it('clears preview ownership when changing the loop instead of leaving a cancele
  const {result,rerender}=setup();await act(async()=>result.current.previewNote());expect(result.current.previewing).toBe(true)
  act(()=>rerender({range:undefined}));expect(result.current.previewing).toBe(false);expect(vi.getTimerCount()).toBe(0)
 })
+it('resumes the sounding layer after the next lap fails to schedule', async () => {
+  const { result } = setup()
+  act(() => result.current.setSustain(true))
+  await play(result)
+  const piano = owned.samplers[0]
+  const [id, pitch, mixerVelocity] = piano.noteOn.mock.calls[0]
+  // The previous mixer left this note on a different sample layer.
+  piano.captureSoundingVoices.mockReturnValue(new Map([[id, { offsetSeconds: .37, velocity: 108 }]]))
+  piano.noteOn.mockImplementationOnce(() => { throw new Error('next lap') })
+  advance(.4)
+  expect(result.current.status).toBe('paused')
+  expect(result.current.positionBeat).toBeCloseTo(1.74)
+  piano.noteOn.mockClear()
+  await play(result)
+  expect(piano.noteOn).toHaveBeenCalledWith(id, pitch, 108, expect.any(Number), expect.closeTo(.37, 6),
+    [{ after: 0, velocity: mixerVelocity }])
+})
+
+it('restores the current lap with the new tempo after a live scheduling failure', async () => {
+  const { result } = setup(true)
+  act(() => result.current.setSustain(true))
+  await play(result)
+  const piano = owned.samplers[0], context = owned.contexts[0]
+  const [id, pitch, velocity] = piano.noteOn.mock.calls[0]
+  context.currentTime = .4
+  piano.captureSoundingVoices.mockReturnValue(new Map([[id, { offsetSeconds: .37, velocity }]]))
+  piano.noteOn.mockImplementationOnce(() => { throw new Error('tempo schedule') })
+  await act(async () => result.current.setTempo(150))
+  expect(result.current.status).toBe('paused')
+  expect(result.current.audioError).toBe('tempo schedule')
+  expect(result.current.positionBeat).toBeCloseTo(1.74)
+  expect(vi.getTimerCount()).toBe(0)
+  piano.noteOn.mockClear()
+  context.nodes.length = 0
+  context.currentTime = 2
+  await play(result)
+  expect(result.current.status).toBe('playing')
+  expect(result.current.audioError).toBe('')
+  const origin = 2.03
+  expect(piano.noteOn).toHaveBeenCalledWith(id, pitch, velocity, expect.closeTo(origin), .37)
+  const clicks = context.nodes.map((n: any) => n.start.mock.calls[0][0])
+  expect(clicks[0]).toBeCloseTo(origin + .26 * 60 / 150)
+  expect(clicks[1]).toBeCloseTo(origin + 1.26 * 60 / 150)
+  expect(piano.noteOn.mock.calls.some((v: any[]) => Math.abs(v[3] - clicks[1]) < 1e-9)).toBe(true)
+})
+
 it('owns a deferred piano pump error, pauses at the wrapped beat and allows explicit retry',async()=>{
  const {result}=setup();await play(result);const piano=owned.samplers[0];piano.noteOn.mockImplementationOnce(()=>{throw Error('Owned practice pump failure')})
  advance(.4);expect(result.current.status).toBe('paused');expect(result.current.audioState).toBe('error');expect(result.current.audioError).toContain('연습 구간');expect(vi.getTimerCount()).toBe(0)
@@ -143,4 +192,34 @@ it('uses the preceding paint duration to reserve a bounded practice window', asy
   act(()=>result.current.stop())
   expect(piano.stopAll.mock.calls.length).toBeGreaterThan(stopCalls)
   for (const node of context.nodes) expect(node.stop.mock.calls.at(-1)[0]).toBe(context.currentTime)
+})
+
+it.each(['pause', 'interruption'])('keeps the current loop tail when the audio clock crosses the seam during %s', async action => {
+  const {result} = setup()
+  act(() => result.current.setSustain(true))
+  await play(result)
+  const context = owned.contexts[0], sampler = owned.samplers[0]
+  const [id, pitch, velocity, onset] = sampler.noteOn.mock.calls[0]
+  const end = onset + 1 // Two beats at 120 BPM.
+  sampler.captureSoundingVoices.mockImplementation((at: number) =>
+    new Map([[id, {offsetSeconds: at - onset, velocity}]]))
+  advance(end - .01)
+  // One audio quantum separates the position read from the next clock read.
+  let reads = 0
+  Object.defineProperty(context, 'currentTime', {
+    get: () => reads++ === 0 ? end - .001 : end + .001
+  })
+  act(() => {
+    if (action === 'pause') result.current.pause()
+    else {
+      context.state = 'suspended'
+      context.dispatchEvent(new Event('statechange'))
+      context.state = 'running'
+    }
+  })
+  expect(result.current.status).toBe('paused')
+  expect(result.current.positionBeat).toBeCloseTo(2.998)
+  sampler.noteOn.mockClear()
+  await play(result)
+  expect(sampler.noteOn).toHaveBeenCalledWith(id, pitch, velocity, expect.any(Number), expect.closeTo(.999, 6))
 })

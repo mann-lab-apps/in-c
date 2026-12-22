@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Input, Text } from '@ddirori/ui'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 import './studio-part-labels.css'
 
@@ -48,6 +48,7 @@ function PartLabelInput({ label, value, maxLength, enabled, emptyFallback, onCom
     onCompositionStart={event => { composing.current = true; trackDraftInput(event.currentTarget) }}
     onCompositionEnd={() => { composing.current = false }}
     onBlur={event => {
+      if (isWindowDeactivation(event)) return
       setSaveNotice(undefined)
       if (!enabled || composing.current || !dirty.current) return
       dirty.current = false

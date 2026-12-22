@@ -13,6 +13,7 @@ vi.mock('./piano-sampler', () => ({ PianoSampler: class {
   setSustain() {}
 } }))
 vi.mock('./piano-transport', () => ({ PianoTransport: class {
+  capturePause = vi.fn()
   start() { return state.contexts[0].currentTime }
   stop() {}
   finish() {}

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { deactivateWindow } from './test-window-focus'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -32,6 +33,9 @@ it.each(geometrySaveDraftKinds.flatMap(kind => modifiers.map(modifier => ({ kind
     fireEvent.keyDown(field, { key: 's', code: 'KeyS', ...modifier })
     expect(save).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled(); expect(field).toHaveFocus()
     expect(field).toHaveValue(data.draft === '' ? null : Number(data.draft)); expect(field).toHaveAccessibleDescription(guidance)
+    deactivateWindow(field)
+    expect(commit).not.toHaveBeenCalled()
+    expect(field).toHaveAccessibleDescription(guidance)
     if (data.confirm) expect(field).not.toHaveAttribute('aria-invalid', 'true')
     fireEvent.keyDown(field, { key: data.confirm ? 'Enter' : 'Escape', code: data.confirm ? 'Enter' : 'Escape' }); fireEvent.blur(field)
     expect(commit).toHaveBeenCalledTimes(data.confirm ? 1 : 0)

@@ -9,10 +9,10 @@ const samples: PianoSample[] = [16, 48, 88, 120].map(velocity => ({
 
 function prepared(sampleDurations: Record<number, number> = {}) {
   const param = () => ({ value: 0, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(),
-    cancelAndHoldAtTime: vi.fn() })
+    cancelAndHoldAtTime: vi.fn(), cancelScheduledValues: vi.fn() })
   const nodes: { start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>;
     onended?: () => void }[] = []
-  const gains: { gain: ReturnType<typeof param> }[] = []
+  const gains: { gain: ReturnType<typeof param>; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }[] = []
   const context = {
     currentTime: 0, destination: {},
     createGain: () => { const node = { gain: param(), connect: vi.fn(), disconnect: vi.fn() }
@@ -34,6 +34,92 @@ function prepared(sampleDurations: Record<number, number> = {}) {
 }
 
 describe('piano sampler lifecycle', () => {
+  it.each([1, 2])('detaches a rejected layer %i and cancels its siblings before a retry', failing => {
+    const { sampler, context, nodes } = prepared()
+    const create = context.createBufferSource
+    const layers: ReturnType<typeof create>[] = []
+    vi.spyOn(context, 'createBufferSource').mockImplementation(() => {
+      const layer = create()
+      layers.push(layer)
+      if (layers.length === failing) layer.start.mockImplementationOnce(() => { throw new Error('layer') })
+      return layer
+    })
+    expect(() => sampler.noteOn('test', 60, 68, .03)).toThrow('layer')
+    expect(layers[failing - 1].disconnect).toHaveBeenCalledOnce()
+    if (failing === 2) {
+      expect(nodes[0].stop).toHaveBeenCalledWith(0)
+      nodes[0].onended?.()
+    }
+    sampler.stopAll()
+    expect(layers[failing - 1].stop).not.toHaveBeenCalled()
+    sampler.noteOn('test', 60, 68, .05)
+    expect(sampler.captureSoundingVoices(.1).size).toBe(1)
+  })
+
+  it.each(['before', 'after'])('keeps the earlier release with a loop limit applied %s note-off', order => {
+    const { sampler, nodes } = prepared()
+    sampler.noteOn('short', 60, 64, .1)
+    if (order === 'before') sampler.limitNoteAt('short', 4)
+    sampler.noteOff('short', .5)
+    if (order === 'after') sampler.limitNoteAt('short', 4)
+    expect(nodes).toHaveLength(2)
+    for (const node of nodes) expect(node.stop).toHaveBeenLastCalledWith(.73)
+  })
+
+  it.each(['before', 'after'])('keeps the loop fade separate when the boundary is set %s key release', order => {
+    const { sampler, nodes, gains } = prepared()
+    sampler.noteOn('chord', 60, 64, .03)
+    const layers = gains.slice(-2)
+    if (order === 'before') sampler.limitNoteAt('chord', .657)
+    sampler.noteOff('chord', .45)
+    if (order === 'after') sampler.limitNoteAt('chord', .657)
+    const boundary = gains.at(-1)!
+    for (const layer of layers) {
+      expect(layer.gain.cancelAndHoldAtTime.mock.calls).toEqual([[.45]])
+      expect(layer.connect).toHaveBeenLastCalledWith(boundary)
+    }
+    expect(boundary.gain.setValueAtTime).toHaveBeenCalledWith(1, .652)
+    expect(boundary.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0, .657)
+    sampler.setSustain(true, .3)
+    sampler.setSustain(false, .52)
+    expect(boundary.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1)
+    for (const node of nodes) expect(node.stop).toHaveBeenLastCalledWith(.657)
+    nodes[0].onended?.()
+    expect(boundary.disconnect).not.toHaveBeenCalled()
+    nodes[1].onended?.()
+    expect(boundary.disconnect).toHaveBeenCalledOnce()
+  })
+
+  it('tightens a loop fade in place without extending a release or a shorter sample', () => {
+    const { sampler, nodes, gains } = prepared({ 48: .3 })
+    sampler.noteOn('held', 60, 64, .1)
+    const count = gains.length
+    sampler.noteOff('held', .5)
+    sampler.limitNoteAt('held', 1.2)
+    sampler.limitNoteAt('held', 1.5)
+    sampler.limitNoteAt('held', 1.2)
+    sampler.limitNoteAt('held', .8)
+    expect(gains).toHaveLength(count + 1)
+    const level = gains.at(-1)!.gain
+    expect(level.linearRampToValueAtTime.mock.calls).toEqual([[0, 1.2], [0, .8]])
+    expect(level.cancelScheduledValues).toHaveBeenCalledTimes(2)
+    expect(nodes[1].stop).toHaveBeenLastCalledWith(.73)
+    sampler.setSustain(true, .4)
+    expect(nodes[0].stop).toHaveBeenLastCalledWith(.4)
+    expect(nodes[1].stop).toHaveBeenLastCalledWith(.8)
+  })
+
+  it('restores the loop limit on pedal catch and releases early again on pedal up', () => {
+    const { sampler, nodes } = prepared()
+    sampler.noteOn('pedal', 60, 48, .1)
+    sampler.limitNoteAt('pedal', 4)
+    sampler.noteOff('pedal', .5)
+    sampler.setSustain(true, .4)
+    expect(nodes[0].stop).toHaveBeenLastCalledWith(4)
+    sampler.setSustain(false, .8)
+    expect(nodes[0].stop).toHaveBeenLastCalledWith(1.03)
+  })
+
   it('cancels even a voice retired by polyphony before its future loop attack',()=>{
     const {sampler,nodes}=prepared()
     for(let i=0;i<130;i++){sampler.noteOn('lap-'+i,60,48,.5);sampler.limitNoteAt('lap-'+i,.6)}
@@ -70,6 +156,54 @@ describe('piano sampler lifecycle', () => {
     expect(layers.reduce((sum, l) => sum + l.weight, 0)).toBeCloseTo(1)
   })
 
+  it.each([false, true])('starts a stop fade at the held level before a queued release (loop %s)', loop => {
+    const { sampler, gains, context } = prepared()
+    sampler.noteOn('queued', 60, 48, .05, 0, [{ after: 0, velocity: 48 }, { after: .2, velocity: 80 }])
+    const gain = gains.at(-1)!.gain
+    if (loop) sampler.limitNoteAt('queued', .59)
+    sampler.noteOff('queued', .42)
+    context.currentTime = .35
+    sampler.stopAll()
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(.35 + .65 * 80 / 127, .35)
+    expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, .35 + .015)
+    context.currentTime = .36
+    sampler.stopAll(.002)
+    expect(gain.setValueAtTime).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([.051, .16, .48])('keeps the running attack, hairpin or release level when stopping at %s', at => {
+    const { sampler, gains, context } = prepared()
+    sampler.noteOn('curve', 60, 48, .05, 0, [{ after: 0, velocity: 48 }, { after: .2, velocity: 80 }])
+    const gain = gains.at(-1)!.gain
+    sampler.noteOff('curve', .42)
+    context.currentTime = at
+    sampler.stopAll()
+    expect(gain.setValueAtTime).toHaveBeenCalledTimes(1)
+    expect(gain.cancelAndHoldAtTime).toHaveBeenLastCalledWith(at)
+  })
+
+  it('anchors a hairpin ending on the exact release frame before fading out', () => {
+    const { sampler, gains } = prepared()
+    const end = 15487 / 44100
+    sampler.noteOn('phrase', 60, 48, .05, 0, [{ after: 0, velocity: 48 }, { after: end - .05, velocity: 104 }])
+    const gain = gains.at(-1)!.gain
+    sampler.noteOff('phrase', end)
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(.35 + .65 * 104 / 127, end)
+    expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, end + .22)
+  })
+
+  it('stops at the live gain when the scheduled release cuts through a hairpin', () => {
+    const { sampler, gains, context } = prepared()
+    sampler.noteOn('cut', 60, 48, .05, 0, [{ after: 0, velocity: 48 }, { after: .36, velocity: 104 }])
+    const gain = gains.at(-1)!.gain
+    sampler.noteOff('cut', .36)
+    context.currentTime = .35
+    gain.value = .83
+    sampler.stopAll(.002)
+    expect(gain.setValueAtTime).toHaveBeenLastCalledWith(.83, .35)
+    expect(gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, .35 + .002)
+  })
+
   it('anchors an ordinary sample through its future release and restores the hold when pedalled', () => {
     const { sampler, gains, nodes } = prepared()
     sampler.noteOn('held', 60, 48, .1)
@@ -86,6 +220,23 @@ describe('piano sampler lifecycle', () => {
     sampler.setSustain(false, 1)
     expect(gain.cancelAndHoldAtTime).toHaveBeenLastCalledWith(1)
     expect(nodes[0].stop).toHaveBeenLastCalledWith(1.23)
+  })
+
+  it('anchors the held level at a fractional-sample release on pedal retake', () => {
+    const { sampler, gains, nodes } = prepared()
+    const lift = .450651340996168
+    const end = .760996168582375
+    sampler.noteOn('caught', 60, 48, .03, 0, [{ after: 0, velocity: 48 }, { after: .3, velocity: 80 }])
+    const envelope = gains.at(-1)!.gain
+    sampler.noteOff('caught', lift)
+    sampler.limitNoteAt('caught', end)
+    sampler.setSustain(true, .234)
+    expect(envelope.setValueAtTime).toHaveBeenLastCalledWith(.35 + .65 * 80 / 127, lift)
+    expect(nodes[0].stop).toHaveBeenLastCalledWith(end)
+    sampler.setSustain(false, .512)
+    expect(envelope.setValueAtTime).toHaveBeenLastCalledWith(.35 + .65 * 80 / 127, .512)
+    expect(envelope.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, .732)
+    expect(nodes[0].stop).toHaveBeenLastCalledWith(.742)
   })
 
   it('keeps just the marked part held when manual pedal lifts inside an authored retake', () => {
@@ -121,6 +272,69 @@ describe('piano sampler lifecycle', () => {
       context.currentTime = origin + 1.9
       sampler.setSustain(false)
       expect(nodes[0].stop.mock.calls.at(-1)?.[0]).toBeCloseTo(origin + 1.9 + .23, 8)
+    } finally {
+      transport.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it.each(['mixer change', 'pause', 'pedal lift while paused'])('holds a retaken note through a %s until the written lift', action => {
+    const { sampler, nodes, context } = prepared()
+    const transport = new PianoTransport(sampler)
+    const timeline: PlaybackTimeline = {
+      events: [{ eventId: 'a', partId: 'p', staffId: 's', measureId: 'm', voiceId: 'v',
+        startBeat: 0, durationBeats: 1, frequency: 261.6255653, velocityStart: 48 / 127 * .24, velocityEnd: 48 / 127 * .24 }],
+      totalBeats: 4, tempoEvents: [],
+      pedalEvents: [[0, 127], [2, 0], [2, 127], [3.5, 0]].map(([startBeat, value], i) => ({
+        id: String(i), partId: 'p', startBeat, value
+      }))
+    }
+    vi.useFakeTimers()
+    try {
+      const origin = transport.start(timeline, 0, 120, {}, true)
+      context.currentTime = origin + .5
+      vi.advanceTimersByTime(20)
+      context.currentTime = origin + 1.1
+      if (action !== 'pedal lift while paused') sampler.setSustain(false)
+      const mixer = { p: { muted: false, solo: false, volume: .5 } }
+      context.currentTime = origin + 1.25
+      const at = action === 'mixer change'
+        ? transport.reschedule(timeline, 2.5, 120, mixer, false, undefined, context.currentTime)
+        : transport.start(timeline, 2.5, 120, mixer, false, undefined, transport.capturePause())
+      expect(nodes).toHaveLength(2)
+      expect(nodes[1].start.mock.calls[0][1]).toBeCloseTo(1.25)
+      expect(nodes[1].stop.mock.calls.at(-1)?.[0]).toBeCloseTo(at + .5 + .23, 8)
+      context.currentTime = at + .1
+      expect(transport.captureManualSustain().get('0:0:0')?.offsetSeconds).toBeCloseTo(1.35)
+      context.currentTime = at + .51
+      expect(transport.captureManualSustain().size).toBe(0)
+    } finally {
+      transport.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops a stale manual snapshot on resume with the pedal off', () => {
+    const { sampler, nodes, context } = prepared()
+    const transport = new PianoTransport(sampler)
+    const timeline: PlaybackTimeline = {
+      events: ['wet', 'dry'].map(partId => ({
+        eventId: partId, partId, staffId: partId, measureId: 'm', voiceId: 'v',
+        startBeat: 0, durationBeats: 1, frequency: 261.6255653, velocityStart: 48 / 127 * .24, velocityEnd: 48 / 127 * .24
+      })),
+      totalBeats: 4, tempoEvents: [],
+      pedalEvents: [{ id: 'take', partId: 'wet', startBeat: 2, value: 127 },
+        { id: 'lift', partId: 'wet', startBeat: 3.5, value: 0 }]
+    }
+    vi.useFakeTimers()
+    try {
+      const origin = transport.start(timeline, 0, 120, {}, true)
+      context.currentTime = origin + 1.25
+      const held = transport.captureManualSustain()
+      expect(held.size).toBe(2)
+      const start = transport.start(timeline, 2.5, 120, {}, false, undefined, transport.capturePause())
+      expect(nodes).toHaveLength(3)
+      expect(nodes[2].stop.mock.calls.at(-1)?.[0]).toBeCloseTo(start + .5 + .23, 8)
     } finally {
       transport.stop()
       vi.useRealTimers()
@@ -213,7 +427,7 @@ describe('piano sampler lifecycle', () => {
 
       // Tempo can change while paused, but the captured sample's position is physical time.
       const mixer = { manual: { muted: false, solo: false, volume: .5 } }
-      const resume = transport.start(timeline, 1.56, 60, mixer, true, undefined, held)
+      const resume = transport.start(timeline, 1.56, 60, mixer, true, undefined, { voices: held })
       const restored = nodes.slice(2)
       expect(restored).toHaveLength(2)
       expect(restored[0].start.mock.calls[0][1]).toBeCloseTo(1.56, 8)
@@ -309,6 +523,36 @@ describe('piano sampler lifecycle', () => {
     sampler.stopAll()
     expect(sampler.activeVoices).toBe(0)
     expect(nodes.every(n => n.stop.mock.calls.length > 0)).toBe(true)
+  })
+
+  it('keeps the sample clock through consecutive late mixer changes', () => {
+    const { sampler, nodes, context } = prepared()
+    sampler.noteOn('voice', 72, 48, .1)
+    for (const [index, at] of [.6, .9].entries()) {
+      const position = sampler.captureSoundingVoices(at).get('voice')!
+      context.currentTime = at + .012
+      sampler.noteOn('voice', 72, 48, at, position.offsetSeconds)
+      // This note plays a C4 sample at double speed.
+      expect(nodes[index + 1].start.mock.calls[0][1]).toBeCloseTo((context.currentTime - .1) * 2, 8)
+    }
+    expect(sampler.captureSoundingVoices(1).get('voice')?.offsetSeconds).toBeCloseTo(.9, 8)
+  })
+
+  it('skips a layer that ended between a mixer snapshot and a late start', () => {
+    const { sampler, nodes, context } = prepared({48: .505})
+    context.currentTime = .612
+    sampler.noteOn('held', 60, 68, .6, .5)
+    expect(nodes[0].start).not.toHaveBeenCalled()
+    expect(nodes[1].start).toHaveBeenCalledWith(.612, .512)
+  })
+
+  it('keeps the attack of a late new note and the offset of a future resume', () => {
+    const { sampler, nodes, context } = prepared()
+    context.currentTime = .612
+    sampler.noteOn('new', 60, 48, .6)
+    sampler.noteOn('future', 60, 48, .75, .5)
+    expect(nodes[0].start).toHaveBeenCalledWith(.612, 0)
+    expect(nodes[1].start).toHaveBeenCalledWith(.75, .5)
   })
 
   it('resumes a held note from sample offset rather than restarting its attack', () => {

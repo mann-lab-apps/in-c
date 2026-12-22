@@ -17,7 +17,7 @@ afterAll(()=>{
   if(hide)Object.defineProperty(HTMLElement.prototype,'hidePopover',hide);else delete (HTMLElement.prototype as Partial<HTMLElement>).hidePopover
 })
 
-it.each(['below-trigger','above-trigger','content-flip'] as const)('repositions an open Select on %s resize without committing its active option',scenario=>{
+it.each(['below-trigger','above-trigger','content-flip','form','dialog'] as const)('repositions an open Select on %s resize without committing its active option',scenario=>{
  const descriptor=Object.getOwnPropertyDescriptor(window,'innerHeight')!
  Object.defineProperty(window,'innerHeight',{configurable:true,get:()=>600})
  let top=scenario==='above-trigger'?500:scenario==='content-flip'?300:200,triggerHeight=40,contentHeight=100
@@ -37,7 +37,8 @@ it.each(['below-trigger','above-trigger','content-flip'] as const)('repositions 
  })
  const change=vi.fn()
  try{
-  render(<Select label="Target" options={[{label:'First',value:'first'},{label:'Second',value:'second'}]} value="first" onChange={change}/>)
+  const picker=<Select label="Target" options={[{label:'First',value:'first'},{label:'Second',value:'second'}]} value="first" onChange={change}/>
+  render(scenario==='form'||scenario==='dialog'?<dialog open><form>{picker}</form></dialog>:picker)
   const trigger=screen.getByRole('combobox',{name:'Target'})
   trigger.focus();fireEvent.keyDown(trigger,{key:'ArrowDown'});fireEvent.keyDown(trigger,{key:'ArrowDown'})
   const surface=screen.getByRole('listbox',{name:'Target'}),active=trigger.getAttribute('aria-activedescendant')
@@ -45,13 +46,15 @@ it.each(['below-trigger','above-trigger','content-flip'] as const)('repositions 
   act(()=>{
    if(scenario==='content-flip')contentHeight=300
    else if(scenario==='above-trigger'){top=400;triggerHeight=160}
+   else if(scenario==='form'||scenario==='dialog')top+=48
    else triggerHeight=120
-   const changed=scenario==='content-flip'?surface:trigger
+   const changed=scenario==='form'||scenario==='dialog'?trigger.closest(scenario)!:scenario==='content-flip'?surface:trigger
    for(const observer of observers)if(observer.targets.has(changed))observer.callback([],observer as unknown as ResizeObserver)
   })
   const r=surface.getBoundingClientRect(),t=trigger.getBoundingClientRect()
   expect(r.top).toBeGreaterThanOrEqual(8);expect(r.bottom).toBeLessThanOrEqual(592)
-  if(scenario==='below-trigger')expect(r.top).toBeGreaterThanOrEqual(t.bottom+4)
+  if(scenario==='form'||scenario==='dialog')expect(r.top).toBeCloseTo(t.bottom+4)
+  else if(scenario==='below-trigger')expect(r.top).toBeGreaterThanOrEqual(t.bottom+4)
   else expect(r.bottom).toBeLessThanOrEqual(t.top-4)
   expect(document.activeElement).toBe(trigger)
   expect(trigger.getAttribute('aria-activedescendant')).toBe(active)

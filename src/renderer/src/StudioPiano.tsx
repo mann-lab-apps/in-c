@@ -1,10 +1,12 @@
+import type { KeyboardEvent } from 'react'
 import { Checkbox, IconButton, Text, Tooltip } from '@ddirori/ui'
 import { Volume2 } from 'lucide-react'
 import { StudioWarningTechnicalDetails } from './StudioWarningReport'
 import './studio-piano.css'
 
 export function StudioPiano({ theme, state, progress, error, errorDetails, sustain, onSustain,
-  natural, onNatural, preparing, onPreview, playing }: {
+  natural, onNatural, preparing, onPreview, playing, onNavigationKeyDown }: {
+  onNavigationKeyDown?: (event: KeyboardEvent<HTMLElement>) => void
   theme: 'light' | 'dark'
   state: 'idle' | 'loading' | 'ready' | 'error'
   progress: number
@@ -19,7 +21,7 @@ export function StudioPiano({ theme, state, progress, error, errorDetails, susta
   playing: boolean
 }) {
   return <section className="studio-piano ddirori" data-theme={theme} data-density="compact"
-    aria-label="피아노 음색" onKeyDown={e => { if (e.key === ' ') e.stopPropagation() }}>
+    aria-label="피아노 음색" onKeyDownCapture={onNavigationKeyDown} onKeyDown={e => { if (e.key === ' ') e.stopPropagation() }}>
     <Text variant="caption" role="status">{state === 'loading'
       ? `피아노 준비 중 ${Math.round(progress * 100)}%` : state === 'ready' ? '그랜드 피아노' : '피아노'}</Text>
     <Tooltip text="피아노 음색 들어보기"><IconButton label="피아노 음색 들어보기"

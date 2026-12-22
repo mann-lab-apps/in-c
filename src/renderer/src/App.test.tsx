@@ -3421,6 +3421,33 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
 
+  it('playback.start-from-selection uses score order for rewind with nonsequential MusicXML numbers', async () => {
+    const contents = recentMusicXml
+      .replace('<measure number="1">', '<measure number="7">')
+      .replace('</part>', `<measure number="1">
+        <note><rest/><duration>16</duration><voice>1</voice><type>whole</type></note>
+      </measure></part>`)
+    vi.mocked(window.inC.musicXml.open).mockResolvedValue({
+      filePath: '/scores/restart.musicxml', fileName: 'restart.musicxml', contents
+    })
+    const { App } = await import('./App')
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: /MusicXML 가져오기/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'event-1 선택' }))
+    const transport = within(screen.getByLabelText('재생 컨트롤'))
+    const rewind = transport.getByRole('button', { name: '처음으로' })
+    expect.soft(rewind).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'event-2 선택' }))
+    expect(rewind).toBeEnabled()
+    fireEvent.click(screen.getByRole('button', { name: 'event-4 선택' }))
+    expect(rewind).toBeEnabled()
+    fireEvent.click(rewind)
+    expect(rewind).toBeDisabled()
+    fireEvent.click(transport.getByRole('button', { name: '재생' }))
+    expect(playbackMockState.play).toHaveBeenCalledOnce()
+    expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
+  })
+
   it('playback.start-from-selection lets rewind override a noninitial selection even at beat zero', async () => {
     window.history.replaceState({},'', '/?fixture=release-test')
     const {App}=await import('./App');render(<App/>)

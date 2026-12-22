@@ -338,6 +338,13 @@ export function Select<T extends string>({
       });
     resizeObserver?.observe(el);
     resizeObserver?.observe(button);
+    // A dialog notice can shrink the form or recenter the dialog while
+    // the open picker's button keeps the same size.
+    const dialog = button.closest("dialog");
+    if (dialog && button.form) {
+      resizeObserver?.observe(button.form);
+      resizeObserver?.observe(dialog);
+    }
     el.addEventListener("toggle", dismiss);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
@@ -528,8 +535,9 @@ export function Select<T extends string>({
                   className="dd-select-option"
                   onClick={() => {
                     if (!option.disabled) {
-                      commit(option.value);
+                      // Restore the picker before a change handler moves focus to its next field.
                       trigger.current?.focus();
+                      commit(option.value);
                     }
                   }}
                 >

@@ -10,6 +10,11 @@ export function buildGraceConversion(score: Score, location: EventLocation | und
   if(!voice)return blocked('선택한 성부를 찾을 수 없습니다.')
   const events=sortVoiceEvents(voice.events),index=events.findIndex(e=>e.id===note.id),host=events[index+1]
   if(!host || host.type!=='note')return blocked('같은 마디에서 바로 뒤에 음표가 있는 음을 선택하세요.')
+  if (voice.tremoloPairs?.some(pair =>
+    pair.startEventId === note.id || pair.endEventId === note.id ||
+    pair.startEventId === host.id || pair.endEventId === host.id)) {
+    return blocked('교대 트레몰로를 먼저 해제한 뒤 꾸밈음으로 변환하세요.')
+  }
   if((note.pitches?.length??1)>1)return blocked('화음은 구성음 하나씩 꾸밈음으로 변환할 수 없습니다. 단음을 선택하세요.')
   if(voice.tuplets?.length || events.some(e=>e.type==='note'&&(e.ties?.start||e.ties?.stop)))return blocked('타이·잇단음표가 없는 성부에서 변환하세요.')
   if(collectSpanEndpointIds(score).has(note.id) || score.octaveShifts?.some(s=>s.startEventId===host.id||s.endEventId===host.id))return blocked('선택 음표의 범위 기호 연결 또는 옥타브 경계를 먼저 정리하세요.')

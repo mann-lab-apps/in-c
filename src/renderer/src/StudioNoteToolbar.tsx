@@ -52,8 +52,10 @@ interface Props {
   canAddDot: boolean
   canRemoveDot: boolean
   dotsDisabled: boolean
+  dotLockReason?: string
   tieSelected: boolean
   tieEnabled: boolean
+  tieBlockedReason?: string
   tupletNumber?: 2 | 3 | 5 | 7
   tupletActive: boolean
   tupletLabel: string
@@ -104,20 +106,20 @@ export function StudioNoteToolbar(props: Props) {
       </Tooltip>
       <Group label="점음표">
         <Text variant="label">점</Text>
-        <Tooltip text={props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 줄이기'}>
+        <Tooltip text={props.dotLockReason ?? (props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 줄이기')}>
           <IconButton label="점 줄이기" disabled={props.rhythmDisabled || props.dotsDisabled || !props.canRemoveDot} onClick={() => props.onDots(-1)}>
             <Minus size={18} strokeWidth={1.75} aria-hidden="true" />
           </IconButton>
         </Tooltip>
         <Text as="output" variant="numeric" aria-label="점 개수">{props.dots}</Text>
-        <Tooltip text={props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 추가'}>
+        <Tooltip text={props.dotLockReason ?? (props.dotsDisabled ? props.durationLockReason ?? `${tupletName} 입력 중에는 점을 바꿀 수 없습니다.` : '점 추가')}>
           <IconButton label="점 추가" disabled={props.rhythmDisabled || props.dotsDisabled || !props.canAddDot} onClick={() => props.onDots(1)}>
             <Plus size={18} strokeWidth={1.75} aria-hidden="true" />
           </IconButton>
         </Tooltip>
       </Group>
       <Group label="리듬 표기">
-        <Tooltip text={props.tieEnabled ? tieLabel : '같은 음높이로 이어지는 음표를 선택해 주세요.'}>
+        <Tooltip text={props.tieEnabled ? tieLabel : props.tieBlockedReason ?? '같은 음높이로 이어지는 음표를 선택해 주세요.'}>
           <IconButton label={tieLabel} selected={props.tieSelected} disabled={props.rhythmDisabled || !props.tieEnabled} onClick={props.onTie}><MusicGlyph kind="tie" /></IconButton>
         </Tooltip>
         <Tooltip text={props.tupletLabel}>

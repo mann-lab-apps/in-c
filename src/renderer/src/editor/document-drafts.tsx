@@ -4,7 +4,8 @@ interface DocumentDraftGuard {
   workspace: 'measure' | 'note' | 'notation' | 'document' | 'export' | 'span-properties'
   hasPendingValue: (input: HTMLInputElement) => boolean
   isComposing: () => boolean
-  onBlocked: () => void
+  onBlocked: (guidance?: string) => void
+  wasDeferredForCommand?: () => boolean
 }
 export interface PendingDocumentDraft extends DocumentDraftGuard {
   input: HTMLInputElement
@@ -22,14 +23,16 @@ export function createDocumentDraftRegistry() {
       return () => { if (entries.get(key) === entry) entries.delete(key) }
     },
     touch(key: symbol) { const entry = entries.get(key); if (entry) entry.sequence = ++sequence },
-    findPending(): PendingDocumentDraft | undefined {
+    findPending(matches?: (draft: PendingDocumentDraft) => boolean): PendingDocumentDraft | undefined {
       let best: { pending: PendingDocumentDraft; active: boolean; sequence: number } | undefined
       for (const entry of entries.values()) {
         const guard = entry.read(), input = guard.input
         if (!input?.isConnected || input.disabled || !guard.hasPendingValue(input)) continue
+        const pending = { ...guard, input }
+        if (matches && !matches(pending)) continue
         const active = input.ownerDocument.activeElement === input
         if (!best || (active && !best.active) || (active === best.active && entry.sequence > best.sequence)) {
-          best = { pending: { ...guard, input }, active, sequence: entry.sequence }
+          best = { pending, active, sequence: entry.sequence }
         }
       }
       return best?.pending

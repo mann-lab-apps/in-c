@@ -5,7 +5,9 @@ export interface ManualSpanDragTransaction {
   commit: (engraving: SpanEngraving) => boolean
   reject: (reason: 'range') => void
 }
-export type BeginManualSpanDrag = (reference: SpanDragReference, engraving: SpanEngraving) => ManualSpanDragTransaction | undefined
+export type BeginManualSpanDrag = (
+  reference: SpanDragReference, engraving: SpanEngraving, onBlocked?: () => void
+) => ManualSpanDragTransaction | undefined
 export function isManualSpanTranslation(base: SpanEngraving, next: SpanEngraving): boolean {
   return hasManualSpanEngraving(base) && !equalSpanEngraving(base, next) &&
     base.placement === next.placement && Object.is(base.height, next.height) &&

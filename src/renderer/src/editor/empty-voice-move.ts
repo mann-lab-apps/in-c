@@ -1,4 +1,4 @@
-import { applyScoreCommand, createRest, decomposeDurationTicks, durationToTicks, effectiveAlterAt, measureDurationTicks, preserveFollowingPitchSounds, sortVoiceEvents, validateMeasureRhythm, validateTieRelations, voiceEventDurationTicks, type Note, type Score, type ScoreCommand, type Staff, type VoiceEvent } from '../../../score-core'
+import { applyScoreCommand, createRest, decomposeDurationTicks, durationToTicks, effectiveAlterAt, findTremoloPairForEvent, measureDurationTicks, preserveFollowingPitchSounds, sortVoiceEvents, validateMeasureRhythm, validateTieRelations, voiceEventDurationTicks, type Note, type Score, type ScoreCommand, type Staff, type VoiceEvent } from '../../../score-core'
 import { collectSpanEndpointIds } from '../../../score-core/span-references'
 import { locateEvent, type EditorSelection, type EventLocation } from './editor-state'
 import { buildStaffContentCommand } from './staff-content-command'
@@ -12,6 +12,7 @@ export function buildEmptyVoiceMove(score: Score, location: EventLocation | unde
   if (!/^voice-[1-4]$/.test(targetVoice) || targetVoice === address.voiceId) return blocked('같은 마디의 다른 1–4성부를 고르세요.')
   const source = measure.voices.find(v => v.id === address.voiceId)!, target = measure.voices.find(v => v.id === targetVoice)
   if (!target && measure.voices.length >= 4) return blocked('현재 마디에 성부가 네 개 있습니다. 기존 빈 성부를 고르세요.')
+  if (findTremoloPairForEvent(source, note.id)) return blocked('교대 트레몰로를 먼저 해제한 뒤 음표를 옮기세요.')
   if ((note.pitches?.length ?? 1) > 1 || note.graceNotes?.length || note.lyrics?.length || note.articulations?.length || note.ornaments?.length || note.tremolo || note.fermata || note.breathMark) return blocked('화음·꾸밈음·가사·표현 기호가 없는 일반 단음을 선택하세요.')
   if (note.ties?.start || note.ties?.stop || note.duration.tuplet || source.tuplets?.some(t => t.eventIds.includes(note.id))) return blocked('타이·잇단음표가 연결된 음표는 옮길 수 없습니다.')
   const anchors = collectSpanEndpointIds(score)

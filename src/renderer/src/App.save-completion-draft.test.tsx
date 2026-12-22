@@ -9,7 +9,7 @@ import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './
 registerAppTestHooks()
 const advisory = '입력 중인 미확정 값은 포함되지 않았습니다.'
 const channels = ['native', 'musicxml'] as const
-it.each(channels.flatMap(channel => (['pending', 'equal', 'cancelled', 'failure'] as const).map(state => ({ channel, state }))))('studio.save-completion-draft $channel $state distinguishes saved snapshot without changing draft focus or history', async ({ channel, state }) => {
+it.each(channels.flatMap(channel => (['pending', 'pending-confirmed', 'equal', 'cancelled', 'failure'] as const).map(state => ({ channel, state }))))('studio.save-completion-draft $channel $state distinguishes saved snapshot without changing draft focus or history', async ({ channel, state }) => {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const source = partLabelSaveDraftFixture('name-change').project
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/source.chromatics', fileName: 'source.chromatics', contents: encodeNativeProject(source) })
@@ -31,11 +31,29 @@ it.each(channels.flatMap(channel => (['pending', 'equal', 'cancelled', 'failure'
   await act(async () => { if (state === 'failure') fail(new Error('deliberate write failure')); else finish({ filePath: '/fixture/' + fileName, fileName }) })
   await waitFor(() => expect(document.querySelector('.studio-status__result')).toHaveTextContent(state === 'failure' ? '마무리하지 못했습니다.' : fileName))
   const status = document.querySelector('.studio-status__result')!
-  if (state === 'pending') expect(status).toHaveTextContent(advisory)
-  else expect(status).not.toHaveTextContent(advisory)
+  const pendingAtCompletion = state === 'pending' || state === 'pending-confirmed'
+  if (pendingAtCompletion) {
+    expect(status).toHaveTextContent(advisory)
+    expect(status).toHaveTextContent('변경 내용을 반영하려면 다시 저장하세요.')
+  } else expect(status).not.toHaveTextContent(advisory)
+  expect(status).not.toHaveTextContent(/Enter로 값을 확정하거나 Escape로 취소/)
   expect(document.activeElement).toBe(focus); expect(operation).toHaveBeenCalledOnce(); expect(playbackMockState.lastScore).toEqual(source.score)
   if (state !== 'cancelled') expect(input).toHaveValue(state === 'equal' ? `  ${source.score.title}  ` : '저장 요청 뒤 새 초안')
   if (channel === 'native') expect(decodeNativeProject(payload)).toEqual(source)
   else expect(parseMusicXml(payload).title).toBe(source.score.title)
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+
+  if (pendingAtCompletion) {
+    const confirm = state === 'pending-confirmed'
+    fireEvent.keyDown(input, { key: confirm ? 'Enter' : 'Escape' })
+    if (confirm) {
+      expect(status).toHaveTextContent('악보 정보를 수정했습니다.')
+    } else {
+      expect(status).toHaveTextContent(fileName)
+      expect(status).toHaveTextContent(advisory)
+    }
+    expect(status).not.toHaveTextContent(/Enter로 값을 확정하거나 Escape로 취소/)
+    expect(operation).toHaveBeenCalledOnce()
+    expect(playbackMockState.lastScore?.title).toBe(confirm ? '저장 요청 뒤 새 초안' : source.score.title)
+  }
 })

@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { Score, SpanEngraving } from '../../score-core'
 import { measureDurationTicks } from '../../score-core'
 import { locateEvent } from './editor/editor-state'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 import { describeHairpinTimeEnd, findSpan, listSpans, selectedSpanEndTick, spanEndpointOptions, spanEndpointsAreOrdered, type SpanReference } from './editor/span-editing'
 
@@ -22,7 +22,7 @@ interface Props {
   onEndpointChange: (patch: Partial<{ startEventId: string; endEventId: string }>) => void
   onDelete: () => void
   deleteShortcut?: { matches: (event: KeyboardEvent) => boolean; label: string; aria?: string }
-  onEngravingChange: (engraving?: SpanEngraving) => void
+  onEngravingChange: (engraving?: SpanEngraving) => boolean | void
 }
 
 export function SpanProperties({ theme = 'light', score, partId, scopeLabel, selected, onSelect, onEndpointChange, onDelete, deleteShortcut, onEngravingChange }: Props) {
@@ -156,7 +156,7 @@ export function SpanProperties({ theme = 'light', score, partId, scopeLabel, sel
 }
 
 function GeometryInput({ label, displayLabel, min, placeholder, value, onCommit }: {
-  label: string; displayLabel: string; min: number; placeholder: string; value?: number; onCommit: (value?: number) => void
+  label: string; displayLabel: string; min: number; placeholder: string; value?: number; onCommit: (value?: number) => boolean | void
 }) {
   const [draft, setDraft] = useState(value === undefined ? '' : String(value))
   const [error, setError] = useState<string>()
@@ -181,6 +181,7 @@ function GeometryInput({ label, displayLabel, min, placeholder, value, onCommit 
     onCompositionEnd={() => { composing.current = false }}
     onChange={event => { trackInput(event.currentTarget); dirty.current = true; setError(undefined); setSaveNotice(undefined); setDraft(event.target.value) }}
     onBlur={event => {
+      if (isWindowDeactivation(event)) return
       if (composing.current || !dirty.current) return
       dirty.current = false
       setSaveNotice(undefined)
@@ -190,7 +191,8 @@ function GeometryInput({ label, displayLabel, min, placeholder, value, onCommit 
         return
       }
       const next = event.currentTarget.value === '' ? undefined : event.currentTarget.valueAsNumber
-      if (next !== value) onCommit(next)
+      // Exclude this field from the draft check while it attempts its own commit.
+      if (next !== value && onCommit(next) === false) dirty.current = true
     }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) {

@@ -2,21 +2,18 @@ import { isPersistablePitch } from './pitch-range'
 import {
   buildRhythmEditCommand,
   effectiveAlterAt,
-  nearestPitch,
-  preserveFollowingPitchSounds,
+  nearestPitchAt,
   resolveNotePitch,
   sortVoiceEvents,
   pitchToMidi,
   transposeChromatic,
   transposeDiatonic,
   transposeOctave,
-  type Measure,
   type Note,
   type Pitch,
   type PitchStep,
   type Score,
-  type ScoreCommand,
-  type Voice
+  type ScoreCommand
 } from '../../../score-core'
 import {
   locateEvent,
@@ -52,14 +49,16 @@ export function buildPitchStepCommand(
     return undefined
   }
 
-  const reference = findReferencePitch(score, location)
-  const pitch = nearestPitch({
+  const pitch = nearestPitchAt({
+    measure: location.measure,
+    voice,
+    tick: location.event.position.tick,
+    excludeEventId: location.event.id,
     step,
-    alter: 0,
     reference:
       location.event.type === 'note'
         ? resolveNotePitch(location.measure, voice, location.event)
-        : reference
+        : findReferencePitch(score, location)
   })
 
   if (!isPersistablePitch(pitch)) return undefined
@@ -70,7 +69,7 @@ export function buildPitchStepCommand(
   if (event.type === 'note') delete event.pitches
   else delete event.fullMeasure
 
-  const command = buildRhythmEditCommand(score, {
+  return buildRhythmEditCommand(score, {
     target: location.address,
     eventId: location.event.id,
     createId: createEventId,
@@ -84,22 +83,9 @@ export function buildPitchStepCommand(
         location.event,
         location.event.duration
       ),
-      pitch: {
-        ...pitch,
-        alter: effectiveAlterAt({
-          measure: location.measure,
-          voice,
-          step: pitch.step,
-          octave: pitch.octave,
-          tick: location.event.position.tick,
-          excludeEventId: location.event.id
-        })
-      }
+      pitch
     }
   })
-  return location.event.type === 'note'
-    ? retainUnselectedPitchSounds(command, location.measure, voice, location.event)
-    : command
 }
 
 function findReferencePitch(
@@ -220,7 +206,7 @@ export function buildPitchMovementCommand(
   if (!moved.every(isPersistablePitch)) return undefined
   const pitch = moved[0]!
 
-  const command = buildRhythmEditCommand(score, {
+  return buildRhythmEditCommand(score, {
     target: location.address,
     eventId: location.event.id,
     createId: createEventId,
@@ -230,7 +216,6 @@ export function buildPitchMovementCommand(
       ...(location.event.pitches?.length ? { pitches: moved } : {})
     }
   })
-  return retainUnselectedPitchSounds(command, location.measure, voice, location.event)
 }
 
 export function buildEnharmonicRespellCommand(
@@ -262,7 +247,7 @@ export function buildEnharmonicRespellCommand(
   if (!pitches.every(isPersistablePitch)) return undefined
   const pitch = pitches[0]!
 
-  const command = buildRhythmEditCommand(score, {
+  return buildRhythmEditCommand(score, {
     target: location.address,
     eventId: location.event.id,
     createId: createEventId,
@@ -272,12 +257,6 @@ export function buildEnharmonicRespellCommand(
       ...(note.pitches?.length ? { pitches } : {})
     }
   })
-  return retainUnselectedPitchSounds(command, location.measure, voice, note)
-}
-
-function retainUnselectedPitchSounds(command: ScoreCommand | undefined, measure: Measure, voice: Voice, note: Note): ScoreCommand | undefined {
-  if (command?.type !== 'voice-events.replace') return command
-  return { ...command, events: preserveFollowingPitchSounds(measure, voice, command.events, note.position.tick) }
 }
 
 // Internal adapter for the existing inspector/Shift+A-G chord handlers.
@@ -290,15 +269,12 @@ export function buildChordPitchEditCommand(
   if (location.event.type !== 'note') return undefined
   const pitches = event.pitches?.length ? [event.pitch, ...event.pitches] : [event.pitch]
   if (!pitches.every(isPersistablePitch)) return undefined
-  const voice = location.measure.voices.find(candidate => candidate.id === location.address.voiceId)
-  if (!voice) return undefined
-  const command = buildRhythmEditCommand(score, {
+  return buildRhythmEditCommand(score, {
     target: location.address,
     eventId: location.event.id,
     createId: createEventId,
     event
   })
-  return retainUnselectedPitchSounds(command, location.measure, voice, location.event)
 }
 
 export function buildAccidentalCommand(
@@ -316,14 +292,11 @@ export function buildAccidentalCommand(
     return undefined
   }
 
-  const voice = location.measure.voices.find(candidate => candidate.id === location.address.voiceId)
-  if (!voice) return undefined
-
   const note = location.event
   const pitches = (note.pitches?.length ? note.pitches : [note.pitch]).map(member => ({ ...member, alter }))
   if (!pitches.every(isPersistablePitch)) return undefined
 
-  const command = buildRhythmEditCommand(score, {
+  return buildRhythmEditCommand(score, {
     target: location.address,
     eventId: location.event.id,
     createId: createEventId,
@@ -333,7 +306,6 @@ export function buildAccidentalCommand(
       ...(note.pitches?.length ? { pitches } : {})
     }
   })
-  return retainUnselectedPitchSounds(command, location.measure, voice, note)
 }
 
 function resolveEnharmonicRespelling(pitch: Pitch): Pitch | undefined {

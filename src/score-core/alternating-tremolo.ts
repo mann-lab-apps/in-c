@@ -1,5 +1,5 @@
 import { durationToTicks, sortVoiceEvents } from './timing'
-import type { DurationValue, Note, TremoloPair, Voice } from './types'
+import type { Duration, DurationValue, Note, Ornament, TremoloPair, Voice, VoiceEvent } from './types'
 
 const values: DurationValue[] = ['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th']
 
@@ -7,7 +7,29 @@ export function pairedTremoloDuration(value: DurationValue, direction: 'written'
   return values[values.indexOf(value) + (direction === 'written' ? -1 : 1)]
 }
 
-export function resolveTremoloPairs(voice: Voice): TremoloPair[] {
+export function findTremoloPairForEvent(voice: Voice | undefined, eventId: string): TremoloPair | undefined {
+  return voice?.tremoloPairs?.find(pair => pair.startEventId === eventId || pair.endEventId === eventId)
+}
+
+export function sameTremoloDuration(left: Duration, right: Duration): boolean {
+  return left.value === right.value && left.dots === right.dots &&
+    left.tuplet?.actualNotes === right.tuplet?.actualNotes &&
+    left.tuplet?.normalNotes === right.tuplet?.normalNotes
+}
+
+export function canReplaceTremoloEndpoint(current: VoiceEvent, replacement: VoiceEvent): boolean {
+  return replacement.type === 'note' && sameTremoloDuration(current.duration, replacement.duration) &&
+    conflictingMarks(replacement).length === 0
+}
+
+export type TremoloEndpointMark = 'tie' | 'single-tremolo' | 'fermata' | 'grace' | Ornament
+
+interface TremoloEndpointConflict {
+  start: { tick: number; marks: TremoloEndpointMark[] }
+  stop: { tick: number; marks: TremoloEndpointMark[] }
+}
+
+export function resolveTremoloPairs(voice: Voice, onInvalid?: (conflict?: TremoloEndpointConflict) => void): TremoloPair[] {
   if (!voice.tremoloPairs?.length) return []
   const events = sortVoiceEvents(voice.events)
   const indices = new Map(events.map((event, index) => [event.id, index]))
@@ -19,16 +41,29 @@ export function resolveTremoloPairs(voice: Voice): TremoloPair[] {
   return voice.tremoloPairs.filter(pair => {
     const startIndex = indices.get(pair.startEventId)
     if (startIndex === undefined || indices.get(pair.endEventId) !== startIndex + 1 ||
-      used.has(pair.startEventId) || used.has(pair.endEventId)) return false
+      used.has(pair.startEventId) || used.has(pair.endEventId)) {
+      onInvalid?.()
+      return false
+    }
 
     const start = events[startIndex]
     const end = events[startIndex + 1]
-    if (start.type !== 'note' || end.type !== 'note' || !isTremoloEndpoint(start) || !isTremoloEndpoint(end) ||
-      start.duration.value !== end.duration.value || start.duration.dots !== end.duration.dots ||
-      start.duration.tuplet?.actualNotes !== end.duration.tuplet?.actualNotes ||
-      start.duration.tuplet?.normalNotes !== end.duration.tuplet?.normalNotes ||
+    if (start.type !== 'note' || end.type !== 'note' || !pairedTremoloDuration(start.duration.value, 'written') ||
+      !sameTremoloDuration(start.duration, end.duration) ||
       (start.duration.tuplet && (!tupletByEvent.has(start.id) || tupletByEvent.get(start.id) !== tupletByEvent.get(end.id))) ||
-      start.position.tick + durationToTicks(start.duration) !== end.position.tick) return false
+      start.position.tick + durationToTicks(start.duration) !== end.position.tick) {
+      onInvalid?.()
+      return false
+    }
+    const startMarks = conflictingMarks(start)
+    const stopMarks = conflictingMarks(end)
+    if (startMarks.length || stopMarks.length) {
+      onInvalid?.({
+        start: { tick: start.position.tick, marks: startMarks },
+        stop: { tick: end.position.tick, marks: stopMarks }
+      })
+      return false
+    }
     used.add(start.id)
     used.add(end.id)
     return true
@@ -46,8 +81,12 @@ export function tremoloPairEndpoints(voice: Voice) {
   return endpoints
 }
 
-function isTremoloEndpoint(note: Note): boolean {
-  return !!pairedTremoloDuration(note.duration.value, 'written') &&
-    !note.ties?.start && !note.ties?.stop && !note.tremolo && !note.fermata &&
-    !note.graceNotes?.length && !note.ornaments?.length
+function conflictingMarks(note: Note): TremoloEndpointMark[] {
+  const marks: TremoloEndpointMark[] = []
+  if (note.ties?.start || note.ties?.stop) marks.push('tie')
+  if (note.tremolo) marks.push('single-tremolo')
+  if (note.fermata) marks.push('fermata')
+  if (note.graceNotes?.length) marks.push('grace')
+  if (note.ornaments) marks.push(...note.ornaments)
+  return marks
 }

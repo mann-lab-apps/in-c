@@ -18,13 +18,20 @@ describe('atomic native/legacy autosave store', () => {
       project.partLayouts = [{ partId: 'cello', title: 'Cello part', layout: { pageSetup: { staffSizePercent: 90 } } }]
       const store = new AutosaveFileStore(() => path)
       await store.write({ score: project.score, project, metadata: { title: 'Recovery', updatedAt: '2026-09-13', version: 'test' } })
-      const fresh = await new AutosaveFileStore(() => path).read()
+      const reopened = new AutosaveFileStore(() => path)
+      const fresh = await reopened.read()
       expect(fresh?.project).toEqual(JSON.parse(JSON.stringify(project)))
       expect(fresh?.score).toEqual(fresh?.project?.score)
       expect(await readdir(directory)).toEqual(['autosave.json'])
       const good = await readFile(path)
       expect(() => store.write({ ...fresh!, project: { ...project, version: 999 } as never })).toThrow()
       expect(await readFile(path)).toEqual(good)
+      const tracked = await reopened.read(true)
+      expect(tracked?.recoveryId).toEqual(expect.any(String))
+      expect((await readFile(path))).toEqual(good)
+      expect(tracked?.recoveryDocumentId).toEqual(tracked?.recoveryId)
+      await reopened.clear({ recoveryDocumentId: tracked!.recoveryDocumentId! })
+      expect(await reopened.read()).toBeNull()
       await writeFile(path, '{broken')
       await expect(store.read()).rejects.toThrow()
     } finally { await rm(directory, { recursive: true, force: true }) }
@@ -79,6 +86,36 @@ describe('atomic native/legacy autosave store', () => {
       const recovered = await store.read()
       expect(recovered?.score).toEqual(snapshot.score)
       expect(recovered?.musicXmlOrigin).toBeUndefined()
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it('clears only the requested committed recovery, even if a newer write has the same contents', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'chromatics-recovery-owner-'))
+    const path = join(directory, 'recovery.json')
+    try {
+      const store = new AutosaveFileStore(() => path)
+      const snapshot = { score: { title: 'Same score' }, metadata: { title: 'Same score', updatedAt: '2026-12-19', version: 'test' } }
+      await store.write(snapshot, false, { recoveryId: 'saved-a', recoveryDocumentId: 'document-a' })
+      const committed = await readFile(path)
+      const changedFile = async () => { throw new Error('The saved file changed') }
+      await expect(store.clear({ recoveryDocumentId: 'document-b' }, changedFile)).rejects.toThrow('The saved file changed')
+      expect(await readFile(path)).toEqual(committed)
+      await store.clear({ recoveryDocumentId: 'document-b' }, async () => true)
+      expect(await readFile(path)).toEqual(committed)
+      await expect(store.clear({ recoveryId: 'not-saved-yet' }, changedFile)).resolves.toBeUndefined()
+
+      const newer = store.write(snapshot, false, { recoveryId: 'unsaved-b', recoveryDocumentId: 'document-b' })
+      await store.clear({ recoveryId: 'saved-a' })
+      await store.clear({ recoveryDocumentId: 'document-a' })
+      await newer
+      expect(await readFile(path)).toEqual(committed)
+      expect(await store.read()).toEqual(snapshot)
+      await store.clear({ recoveryId: 'unsaved-b' }, async () => false)
+      expect(await store.read()).toEqual(snapshot)
+      await expect(store.clear({ recoveryDocumentId: 'document-b' }, changedFile)).rejects.toThrow('The saved file changed')
+      expect(await store.read()).toEqual(snapshot)
+      await store.clear({ recoveryDocumentId: 'document-b' })
+      expect(await store.read()).toBeNull()
     } finally { await rm(directory, { recursive: true, force: true }) }
   })
 

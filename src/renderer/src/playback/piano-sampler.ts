@@ -22,11 +22,14 @@ export interface PianoVelocityPoint {
 }
 
 export interface PianoVoicePosition {
+  /** The key or written pedal keeps this voice sounding without the manual pedal. */
+  writtenHold?: true
   offsetSeconds: number
   velocity: number
 }
 
 export const PIANO_ATTACK_SECONDS = .002
+const RELEASE_STOP_SECONDS = .23
 
 interface Voice {
   id: string
@@ -37,15 +40,18 @@ interface Voice {
   velocity: number
   releaseAt?: number
   deferred: boolean
+  retaken?: boolean
   offAt?: number
   scorePedalRelease?: (time: number) => number
   naturalEnds: number[]
+  tailAt: number
   tailGains: Map<GainNode, number>
   endLimit?: number
+  loopGain?: GainNode
 }
 
-// Automate the same gains used for stopping, release and loop fades, so
-// those operations cancel the remaining curve along with the sample.
+// Stopping or releasing a sample cancels the rest of its velocity curve.
+// The loop boundary has an independent fade across all layers of the voice.
 function scheduleSampleGain(gain: AudioParam, weight: number, velocity: number, at: number, start: number,
   naturalEnd: number, curve: readonly PianoVelocityPoint[] = []): number {
   const amplitude = (value: number) => weight * (.35 + .65 * value / 127)
@@ -231,7 +237,10 @@ export class PianoSampler {
       this.stopVoice(ordered[0], Math.max(at, this.context.currentTime), 0.015)
     }
     const start = Math.max(at, this.context.currentTime)
-    const voice: Voice = { id, sources: [], gains: [], startedAt: start, offsetSeconds: Math.max(0, offsetSeconds), velocity,
+    // Held notes keep advancing between a mixer snapshot and scheduling. New notes need their full attack.
+    const offsetAtStart = offsetSeconds > 0 ? offsetSeconds + (start - at) : 0
+    const voice: Voice = { id, sources: [], gains: [], startedAt: start, offsetSeconds: offsetAtStart, velocity,
+      tailAt: Math.max(start + PIANO_ATTACK_SECONDS, at + (velocityCurve?.at(-1)?.after ?? 0)),
       deferred: false, naturalEnds: [], tailGains: new Map() }
     this.voices.set(id, voice)
     for (const { sample, weight } of layers) {
@@ -244,11 +253,9 @@ export class PianoSampler {
       const naturalEnd = start + (source.buffer.duration - offset) / source.playbackRate.value
       const tailGain = scheduleSampleGain(gain.gain, weight, velocity, at, start, naturalEnd, velocityCurve)
       voice.tailGains.set(gain, tailGain)
-      source.connect(gain)
-      gain.connect(this.master)
       voice.sources.push(source)
       voice.gains.push(gain)
-      source.onended = () => {
+      const detach = () => {
         source.disconnect()
         gain.disconnect()
         voice.tailGains.delete(gain)
@@ -259,27 +266,47 @@ export class PianoSampler {
           voice.naturalEnds.splice(index, 1)
         }
         if (!voice.sources.length){
+          voice.loopGain?.disconnect()
           if(this.voices.get(id)===voice)this.voices.delete(id)
           this.retiredVoices.delete(voice)
         }
       }
       voice.naturalEnds.push(naturalEnd)
-      source.start(start, offset)
+      source.onended = detach
+      try {
+        source.connect(gain)
+        gain.connect(this.master)
+        source.start(start, offset)
+      } catch (error) {
+        // An unstarted layer never fires ended. Cancel any siblings already scheduled.
+        source.onended = null
+        detach()
+        if (voice.sources.length) this.stopVoice(voice, this.context.currentTime, 0)
+        throw error
+      }
     }
     if (!voice.sources.length) this.voices.delete(id)
   }
 
   captureManualSustain(at: number): Map<string, PianoVoicePosition> {
-    return this.pedalDown ? this.captureSoundingVoices(at, true) : new Map()
+    // A manual hold can survive pedal-up under a second written pedal.
+    return this.captureSoundingVoices(at, 'manual')
   }
 
-  captureSoundingVoices(at: number, manualOnly = false): Map<string, PianoVoicePosition> {
+  captureSoundingVoices(at: number, scope: 'live' | 'manual' | 'pause' = 'live'): Map<string, PianoVoicePosition> {
     const snapshots = new Map<string, PianoVoicePosition>()
     for (const voice of this.voices.values()) {
-      if (voice.startedAt >= at || (voice.releaseAt ?? Infinity) <= at ||
+      // A scheduled continuation already owns its offset at the start
+      // instant. Leave attacks at that instant to normal score scheduling.
+      if (voice.startedAt > at || (voice.startedAt === at && !voice.offsetSeconds) ||
+          (voice.releaseAt ?? Infinity) <= at ||
           !voice.naturalEnds.some(end => end > at)) continue
-      if (manualOnly && (!voice.deferred || (voice.offAt ?? Infinity) > at)) continue
+      const scoreActive = (voice.offAt ?? Infinity) > at
+      if (scope === 'manual' && scoreActive) continue
+      const writtenHold = scope !== 'live' && (scoreActive || (voice.scorePedalRelease?.(at) ?? at) > at)
+      if (scope === 'manual' && !voice.deferred && !writtenHold) continue
       snapshots.set(voice.id, {
+        ...(writtenHold ? { writtenHold: true } : {}),
         offsetSeconds: voice.offsetSeconds + (at - voice.startedAt),
         velocity: voice.velocity
       })
@@ -287,29 +314,44 @@ export class PianoSampler {
     return snapshots
   }
 
-  noteOff(id: string, at: number, scorePedalRelease?: (time: number) => number) {
+  noteOff(id: string, at: number, scorePedalRelease?: (time: number) => number, keyAlreadyReleased = false) {
     const voice = this.voices.get(id)
     if (!voice || voice.releaseAt !== undefined) return
     voice.offAt = at
     voice.scorePedalRelease = scorePedalRelease
+    // A restored tail may have crossed a written pedal change under a manual hold.
     if (this.pedalDown) voice.deferred = true
-    else this.releaseVoice(voice, at)
+    else this.releaseVoice(voice, keyAlreadyReleased && scorePedalRelease ? scorePedalRelease(at) : at)
   }
 
   /** Session loop boundary only. Retain ownership until ended so Stop cancels future audio. */
-  limitNoteAt(id:string,at:number){
-    const voice=this.voices.get(id)
-    if(!voice||!Number.isFinite(at))return
-    voice.endLimit=Math.min(voice.endLimit??Infinity,Math.max(voice.startedAt,at))
-    voice.naturalEnds=voice.naturalEnds.map(end=>Math.min(end,voice.endLimit!))
-    this.applyEndLimit(voice)
-  }
+  limitNoteAt(id: string, at: number) {
+    const voice = this.voices.get(id)
+    if (!voice || !Number.isFinite(at) || at >= (voice.endLimit ?? Infinity)) return
+    const end = Math.max(voice.startedAt, at)
+    voice.endLimit = end
+    voice.naturalEnds = voice.naturalEnds.map(time => Math.min(time, end))
 
-  private applyEndLimit(voice:Voice){
-    if(voice.endLimit===undefined)return
-    const end=Math.max(this.context.currentTime,voice.endLimit),fade=Math.max(this.context.currentTime,voice.startedAt,end-.005)
-    for(const gain of voice.gains){gain.gain.cancelAndHoldAtTime(fade);gain.gain.linearRampToValueAtTime(0,end)}
-    voice.sources.forEach((source,index)=>source.stop(Math.min(voice.naturalEnds[index],end)))
+    // Scheduling a second cancelAndHold on the sample envelope can move its
+    // release into the held note. Fade the mixed layers independently instead.
+    if (!voice.loopGain) {
+      const output = this.context.createGain()
+      output.connect(this.master)
+      for (const layer of voice.gains) {
+        layer.disconnect(this.master)
+        layer.connect(output)
+      }
+      voice.loopGain = output
+    }
+    const now = this.context.currentTime
+    const fade = Math.max(voice.startedAt, now, end - .005)
+    const level = voice.loopGain.gain
+    level.cancelScheduledValues(now)
+    level.setValueAtTime(1, fade)
+    level.linearRampToValueAtTime(0, Math.max(now, end))
+    // A later stop() replaces an earlier one, even if its gain is already zero.
+    if (voice.releaseAt !== undefined && voice.releaseAt + RELEASE_STOP_SECONDS <= end) return
+    voice.sources.forEach((source, i) => source.stop(voice.naturalEnds[i]))
   }
 
   setSustain(down: boolean, at = this.context.currentTime) {
@@ -323,12 +365,17 @@ export class PianoSampler {
           gain.gain.cancelAndHoldAtTime(release)
           const tailGain = voice.tailGains.get(gain)
           const end = voice.naturalEnds[index]
-          if (tailGain !== undefined && end > release) gain.gain.linearRampToValueAtTime(tailGain, end)
+          if (tailGain !== undefined && end > release) {
+            // Chromium can restart a cancelled fade at zero between sample frames.
+            // Pin the post-curve level at both the cancelled and the new release.
+            if (release >= voice.startedAt + PIANO_ATTACK_SECONDS) gain.gain.setValueAtTime(tailGain, release)
+            gain.gain.linearRampToValueAtTime(tailGain, end)
+          }
         }
         voice.sources.forEach((source, i) => source.stop(voice.naturalEnds[i]))
         voice.releaseAt = undefined
+        voice.retaken = true
         voice.deferred = true
-        this.applyEndLimit(voice)
       }
     }
     if (!down) for (const voice of this.voices.values()) {
@@ -344,12 +391,18 @@ export class PianoSampler {
     const time = Math.max(at, this.context.currentTime)
     voice.releaseAt = time
     voice.deferred = false
+    // A release on the final velocity point can cancel that point too.
+    // Beat conversion and scheduling may reach it via different sums.
+    const atCurveEnd = Math.abs(time - voice.tailAt) < 1e-9
     for (const gain of voice.gains) {
       gain.gain.cancelAndHoldAtTime(time)
+      if (atCurveEnd || (voice.retaken && time >= voice.startedAt + PIANO_ATTACK_SECONDS)) {
+        const level = voice.tailGains.get(gain)
+        if (level !== undefined) gain.gain.setValueAtTime(level, time)
+      }
       gain.gain.linearRampToValueAtTime(0, time + 0.22)
     }
-    for (const source of voice.sources) source.stop(Math.min(time + 0.23,voice.endLimit??Infinity))
-    this.applyEndLimit(voice)
+    for (const source of voice.sources) source.stop(Math.min(time + RELEASE_STOP_SECONDS,voice.endLimit??Infinity))
   }
 
   private stopVoice(voice: Voice | undefined, at: number, fade: number) {
@@ -357,10 +410,22 @@ export class PianoSampler {
     const sounding = at > voice.startedAt
     const limit = voice.endLimit ?? Infinity
     const fadeEnd = Math.min(at + fade, limit)
+    // When cancelling a queued release Chromium can start the stop fade
+    // at the previous curve point. Never use the final level mid-hairpin.
+    const release = voice.releaseAt
+    const pending = release !== undefined && at < release
+    const held = pending && at >= voice.tailAt
+    const interrupted = pending && release < voice.tailAt && at <= this.context.currentTime
     for (const gain of voice.gains) {
       gain.gain.cancelAndHoldAtTime(at)
-      if (sounding && fadeEnd > at) gain.gain.linearRampToValueAtTime(0, fadeEnd)
+      if (sounding && fadeEnd > at) {
+        const level = held ? voice.tailGains.get(gain) : interrupted ? gain.gain.value : undefined
+        if (level !== undefined) gain.gain.setValueAtTime(level, at)
+        gain.gain.linearRampToValueAtTime(0, fadeEnd)
+      }
     }
+    // A second stop can shorten a retired voice's fade, but must not revive it.
+    voice.releaseAt = Math.min(voice.releaseAt ?? Infinity, at)
     const stopAt = sounding ? Math.min(fadeEnd + .001, limit) : at
     for (const source of voice.sources) { try { source.stop(stopAt) } catch { /* ended */ } }
     if(voice.sources.length)this.retiredVoices.add(voice)

@@ -2,7 +2,7 @@ import { Button, Checkbox, IconButton, Input, Select, Slider, Text, Tooltip } fr
 import { RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEventHandler } from 'react'
 import type { ScorePageSetup } from '../../score-core'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 import './studio-page-setup.css'
 
@@ -79,6 +79,7 @@ function PageMarginInput({value,onCommit}:{value:number;onCommit:(value:number)=
     onCompositionEnd={()=>{composing.current=false}}
     onChange={event=>{trackInput(event.currentTarget);dirty.current=true;setError(undefined);setSaveNotice(undefined);setDraft(event.target.value)}}
     onBlur={event=>{
+      if(isWindowDeactivation(event))return
       if(composing.current||!dirty.current)return
       dirty.current=false
       setSaveNotice(undefined)

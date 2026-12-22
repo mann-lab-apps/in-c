@@ -1,4 +1,5 @@
 import { hairpinEndTick } from '../score-core/span-references'
+import { isLocalOpeningTempo } from './tempo-measure-reference'
 import { readHairpinEndMarker } from './hairpin-end-marker'
 import { resolveHarmonyDisplayText, musicXmlHarmonyKinds } from './harmony-text'
 import { createMusicXmlParser } from './xml-parser'
@@ -53,6 +54,7 @@ import {
   type Pitch,
   type Score,
   type TimeSignature,
+  type TremoloEndpointMark,
   type TremoloMark,
   type TremoloPair,
   type TupletGroup,
@@ -458,6 +460,70 @@ export class MusicXmlHairpinEndAnchorError extends Error {
   }
 }
 
+const tremoloEndpointMarkLabels: Record<TremoloEndpointMark, string> = {
+  tie: '타이',
+  'single-tremolo': '단음 트레몰로',
+  fermata: '페르마타',
+  grace: '꾸밈음',
+  trill: '트릴',
+  mordent: '모르덴트',
+  'inverted-mordent': '프랄트릴러',
+  turn: '턴'
+}
+
+const invalidTremoloStructure = '같은 길이의 인접한 두 음표·화음과 동일한 획이 필요합니다. 잇단음표에서는 두 끝점이 같은 그룹에 있고 비율이 일치해야 합니다.'
+
+export class MusicXmlTremoloImportError extends Error {
+  readonly summary: string
+
+  constructor(source: {
+    partId: string
+    measureNumber: number
+    measureLabel?: string
+    staff: number
+    voiceId: string
+    sourceVoice: string
+  }, reason: string) {
+    const { partId, measureNumber, measureLabel, staff, voiceId, sourceVoice } = source
+    const label = measureLabel && measureLabel !== String(measureNumber) ? `(원본 마디 번호 ${measureLabel})` : ''
+    super(`${partId} ${measureNumber}마디 ${staff}보표 ${voiceId}의 교대 트레몰로를 열 수 없습니다. ${label ? label + ' ' : ''}원본 성부 ${sourceVoice}. ${reason}`)
+    this.name = 'MusicXmlTremoloImportError'
+    this.summary = `${partId} ${measureNumber}마디${label} ${staff}보표 성부 ${sourceVoice}의 교대 트레몰로를 열 수 없습니다. ${reason}`
+  }
+}
+
+function describeTremoloEndpointMarks(name: string, tick: number, marks: TremoloEndpointMark[]): string {
+  if (!marks.length) return ''
+  return `${name} 음표(${tremoloEndpointBeat(tick)})에 ${marks.map(mark => tremoloEndpointMarkLabels[mark]).join('·')} 표기가 겹칩니다.`
+}
+
+function tremoloEndpointBeat(tick: number): string {
+  const beats = (tick / TICKS_PER_QUARTER).toLocaleString('ko-KR', { maximumFractionDigits: 3 })
+  return `마디 시작 기준 ${beats}박`
+}
+
+interface MarkedChordMembers {
+  tick: number
+  members: { index: number; node: XmlNode }[]
+}
+
+function describeTremoloChordMemberMarks(name: string, chord: MarkedChordMembers | undefined): string[] {
+  if (!chord) return []
+  const location = tremoloEndpointBeat(chord.tick)
+  return chord.members.flatMap(({ index, node }) => {
+    const marks: TremoloEndpointMark[] = []
+    if (readTieFlags(node)) marks.push('tie')
+    if (readTremoloCandidates(node).map(tremoloFields).some(candidate => candidate.type === 'single')) {
+      marks.push('single-tremolo')
+    }
+    if (readFermata(node)) marks.push('fermata')
+    marks.push(...(readOrnaments(node) ?? []))
+    if (!marks.length) return []
+    const labels = marks.map(mark => tremoloEndpointMarkLabels[mark]).join('·')
+    return [`${name} 화음의 ${index}번째 구성음(${location})에 ${labels} 표기가 겹칩니다.`]
+  })
+}
+
 function directionVoiceId(direction: XmlNode, preferredVoice?: string) {
   const staff = readOptionalInteger(direction, 'staff') ?? 1
   return readOptionalString(direction, 'voice') === undefined ? preferredVoice : readVoiceId(direction, staff)
@@ -509,7 +575,7 @@ function parseMusicXmlDocument(document: XmlNode): Score {
   const composer = readComposer(root)
   const directTempo = readPrimaryDirectTempoState(primaryMeasureNodes, parsedParts[0]?.staves[0]?.measures ?? [])
   const tempo = directTempo ? directTempo.tempo : readTempoMarking(primaryMeasureNodes)
-  const tempoEvents = directTempo ? directTempo.tempoEvents : readTempoEvents(primaryMeasureNodes)
+  const tempoEvents = directTempo ? directTempo.tempoEvents : readTempoEvents(primaryMeasureNodes, Boolean(tempo))
   const swing = readGlobalSwingPlayback(parts)
   const rhythmFeel = readRhythmFeelMarking(primaryMeasureNodes, swing.hasFormal)
   const rehearsalMarks = readRehearsalMarks(primaryMeasureNodes)
@@ -812,6 +878,10 @@ function parseMusicXmlPart(
   const measuresByStaff = new Map<number, Measure[]>()
 
   measureNodes.forEach((measureNode, measureIndex) => {
+    const measureNumber = readSourceMeasureNumber(measureNode, measureIndex)
+    const measureLabel = readOptionalString(measureNode, '@_number')
+    const tremoloError = (staff: number, voiceId: string, sourceVoice: string, reason = invalidTremoloStructure) =>
+      new MusicXmlTremoloImportError({ partId, measureNumber, measureLabel, staff, voiceId, sourceVoice }, reason)
     const attributeBlocks = toArray(measureNode.attributes as XmlNode | XmlNode[] | undefined)
     const inheritedState = state
     const inheritedClefs = state.clefs
@@ -839,6 +909,7 @@ function parseMusicXmlPart(
     const positionTicksByVoice = new Map<string, number>()
     const eventsByVoice = new Map<string, VoiceEvent[]>()
     const tremoloBoundaries = new Map<string, TremoloBoundary>()
+    const markedChordMembers = new Map<string, MarkedChordMembers>()
     const rhythmicNoteNodesByVoice = new Map<string, XmlNode[]>()
     const pendingGraceNotesByVoice = new Map<string, GraceNote[]>()
     let previousGraceVoiceKey: string | undefined
@@ -847,10 +918,11 @@ function parseMusicXmlPart(
       const staffNumber = readStaffNumber(noteNode, state.staffCount)
       const voiceId = readVoiceId(noteNode, staffNumber)
       const voiceKey = musicXmlVoiceKey(staffNumber, voiceId)
-      const tremoloBoundary = readTremoloBoundary(noteNode)
+      const invalidBoundary = (reason: string) => tremoloError(staffNumber, voiceId, readSourceVoiceLabel(noteNode), reason)
+      const tremoloBoundary = readTremoloBoundary(noteNode, invalidBoundary)
 
       if (tremoloBoundary && ('grace' in noteNode || 'rest' in noteNode)) {
-        throw new Error('MusicXML 교대 트레몰로의 끝점에는 일반 음표 또는 화음이 필요합니다.')
+        throw invalidBoundary(`교대 트레몰로의 ${tremoloBoundary.type === 'start' ? '시작' : '끝'} 지시가 ${'grace' in noteNode ? '꾸밈음' : '쉼표'}에 있습니다. 두 지시는 일반 음표 또는 화음에 있어야 합니다.`)
       }
       if ('grace' in noteNode) {
         if ('chord' in noteNode && previousGraceVoiceKey !== voiceKey) {
@@ -874,10 +946,17 @@ function parseMusicXmlPart(
 
         const pitch = readPitch(noteNode)
         previousEvent.pitches = [...(previousEvent.pitches ?? [previousEvent.pitch]), pitch]
+        if ('notations' in noteNode || 'tie' in noteNode) {
+          // The score stores notation on the chord event. Keep the marked
+          // members until the alternating pair has been resolved.
+          const chord = markedChordMembers.get(previousEvent.id) ?? { tick: previousEvent.position.tick, members: [] }
+          chord.members.push({ index: previousEvent.pitches.length, node: noteNode })
+          markedChordMembers.set(previousEvent.id, chord)
+        }
         if (tremoloBoundary) {
           const previous = tremoloBoundaries.get(previousEvent.id)
           if (previous && (previous.type !== tremoloBoundary.type || previous.marks !== tremoloBoundary.marks)) {
-            throw new Error('MusicXML 교대 트레몰로 화음의 구성음에 서로 다른 지시가 있습니다.')
+            throw invalidBoundary('교대 트레몰로 화음의 구성음에 서로 다른 지시가 있습니다.')
           }
           tremoloBoundaries.set(previousEvent.id, tremoloBoundary)
         }
@@ -945,8 +1024,6 @@ function parseMusicXmlPart(
       ]
     }
 
-    const measureNumber =
-      readSourceMeasureNumber(measureNode, measureIndex)
     const isPickup = readOptionalString(measureNode, '@_implicit') === 'yes'
     const actualDurationTicks = Math.max(0, ...positionTicksByVoice.values())
 
@@ -1019,17 +1096,16 @@ function parseMusicXmlPart(
           preserveImportedNaturals(normalizedEvents, keySignature)
           const voiceKey = musicXmlVoiceKey(staffNumber, voiceId)
 
-          const invalidTremolo = () => new Error(
-            `${partId} ${measureNumber}마디 ${staffNumber}보표 ${voiceId}의 교대 트레몰로를 열 수 없습니다. ` +
-            '같은 길이의 인접한 두 음표·화음과 동일한 획이 필요합니다. 잇단음표에서는 두 끝점이 같은 그룹에 있고 비율이 일치해야 합니다.'
-          )
+          const rhythmicNodes = rhythmicNoteNodesByVoice.get(voiceKey) ?? []
+          const sourceVoice = rhythmicNodes.length ? readSourceVoiceLabel(rhythmicNodes[0]) : String(readVoiceIdNumber(voiceId))
+          const invalidTremolo = (reason?: string) => tremoloError(staffNumber, voiceId, sourceVoice, reason)
           const tremoloPairs = readTremoloPairs(normalizedEvents, tremoloBoundaries, invalidTremolo)
           const pairIds = new Set(tremoloPairs.flatMap(pair => [pair.startEventId, pair.endEventId]))
           const voice = createVoice({
             id: voiceId,
             events: normalizedEvents,
             tuplets: readTupletGroups(
-              rhythmicNoteNodesByVoice.get(voiceKey) ?? [],
+              rhythmicNodes,
               normalizedEvents,
               measureId,
               pairIds,
@@ -1038,7 +1114,22 @@ function parseMusicXmlPart(
           })
           if (!tremoloPairs.length) return voice
           const paired = { ...voice, tremoloPairs }
-          if (resolveTremoloPairs(paired).length !== tremoloPairs.length) throw invalidTremolo()
+          const resolvedPairs = resolveTremoloPairs(paired, conflict => {
+            if (!conflict) throw invalidTremolo()
+            const { start, stop } = conflict
+            const marks = [
+              describeTremoloEndpointMarks('시작', start.tick, start.marks),
+              describeTremoloEndpointMarks('끝', stop.tick, stop.marks)
+            ].filter(Boolean).join(' ')
+            throw invalidTremolo(marks)
+          })
+          for (const pair of resolvedPairs) {
+            const marks = [
+              ...describeTremoloChordMemberMarks('시작', markedChordMembers.get(pair.startEventId)),
+              ...describeTremoloChordMemberMarks('끝', markedChordMembers.get(pair.endEventId))
+            ]
+            if (marks.length) throw invalidTremolo(marks.join(' '))
+          }
           return paired
         })
 
@@ -1138,7 +1229,15 @@ function readDirectSoundTempo(sound: XmlNode, measure: Measure | undefined): Sco
 }
 
 function readPrimaryDirectTempoState(measureNodes: XmlNode[], measures: Measure[]) {
-  type Source = { tempo: NonNullable<Score['tempo']>; measureIndex: number; measureId: string; tick: number; id: string; direct: boolean }
+  type Source = {
+    tempo: NonNullable<Score['tempo']>
+    measureIndex: number
+    measureId: string
+    tick: number
+    id: string
+    direct: boolean
+    localOpening: boolean
+  }
   const sources: Source[] = []
   let hasDirectTempo = false
   measureNodes.forEach((measure, measureIndex) => {
@@ -1152,6 +1251,7 @@ function readPrimaryDirectTempoState(measureNodes: XmlNode[], measures: Measure[
       if (!tempo) continue
       hasDirectTempo ||= direct
       sources.push({ tempo, measureIndex, measureId: `measure-${number}`,
+        localOpening: !direct && isLocalOpeningTempo(readOptionalString(node, '@_id')),
         tick: (direct ? soundTicks : directionTicks).get(node) ?? 0,
         id: `measure-${number}-${direct ? 'direct-tempo' : 'tempo'}-${index + 1}`, direct })
     }
@@ -1159,13 +1259,17 @@ function readPrimaryDirectTempoState(measureNodes: XmlNode[], measures: Measure[
   // Direction-only sources retain their dedicated reader. Direct inputs use
   // the same initial-anchor rule with hidden fallback and source-order precedence.
   if (!hasDirectTempo) return undefined
-  const initial = sources.find(source => source.measureIndex === 0 && source.tick === 0)
-  const tempo = initial?.tempo ?? { ...readTempoFromDirection({ sound: { '@_tempo': '120' } })!, transparent: true }
+  // Only synthesize a hidden default when the first beat has no tempo.
+  // A marked opening direction stays editable even with later playback-only sounds.
+  const opening = sources.find(source => source.measureIndex === 0 && source.tick === 0)
+  const globalSource = opening?.localOpening ? undefined : opening
+  const tempo = opening ? globalSource?.tempo : { ...readTempoFromDirection({ sound: { '@_tempo': '120' } })!, transparent: true }
   const quarter = (mark: NonNullable<Score['tempo']>) => mark.bpm * durationToTicks({ value: mark.beatUnit ?? 'quarter', dots: mark.dots ?? 0 }) / TICKS_PER_QUARTER
-  const atAnchor = new Map([['0:0', quarter(tempo)]])
+  const atAnchor = new Map<string, number>()
+  if (tempo) atAnchor.set('0:0', quarter(tempo))
   const tempoEvents: NonNullable<Score['tempoEvents']> = []
   for (const source of sources) {
-    if (source === initial) continue
+    if (source === globalSource) continue
     const key = `${source.measureIndex}:${source.tick}`, bpm = quarter(source.tempo)
     // A redundant hidden instruction adds neither a new rate nor print ink.
     if (!(source.direct && atAnchor.get(key) === bpm)) tempoEvents.push({
@@ -1185,13 +1289,13 @@ function readTempoMarking(measureNodes: XmlNode[]): Score['tempo'] {
     const tick = directionTicks.get(direction) ?? readOptionalInteger(direction, 'offset') ?? 0
     if (tick !== 0) continue
     const tempo = readTempoFromDirection(direction)
-    if (tempo) return tempo
+    if (tempo) return isLocalOpeningTempo(readOptionalString(direction, '@_id')) ? undefined : tempo
   }
   return undefined
 }
 
-function readTempoEvents(measureNodes: XmlNode[]): Score['tempoEvents'] {
-  let skippedGlobalTempo = false
+function readTempoEvents(measureNodes: XmlNode[], hasGlobalTempo: boolean): Score['tempoEvents'] {
+  let skipGlobalTempo = hasGlobalTempo
   const events = measureNodes.flatMap((measureNode, measureIndex) => {
     const measureNumber =
       readSourceMeasureNumber(measureNode, measureIndex)
@@ -1209,8 +1313,8 @@ function readTempoEvents(measureNodes: XmlNode[]): Score['tempoEvents'] {
 
       const tick = directionTicks.get(direction) ?? readOptionalInteger(direction, 'offset') ?? 0
 
-      if (!skippedGlobalTempo && measureIndex === 0 && tick === 0) {
-        skippedGlobalTempo = true
+      if (skipGlobalTempo && measureIndex === 0 && tick === 0) {
+        skipGlobalTempo = false
         return []
       }
 
@@ -2380,12 +2484,18 @@ function tremoloFields(candidate: unknown) {
   }
 }
 
-function readTremoloBoundary(node: XmlNode): TremoloBoundary | undefined {
-  const candidates = readTremoloCandidates(node)
-  const boundary = candidates.map(tremoloFields).find(item => item.type === 'start' || item.type === 'stop')
+function readTremoloBoundary(node: XmlNode, invalid: (reason: string) => Error): TremoloBoundary | undefined {
+  const candidates = readTremoloCandidates(node).map(tremoloFields)
+  const boundary = candidates.find(item => item.type === 'start' || item.type === 'stop')
   if (!boundary) return undefined
-  if (candidates.length !== 1 || ![1, 2, 3].includes(boundary.marks)) {
-    throw new Error('MusicXML 교대 트레몰로는 끝점마다 1–3획의 지시 하나를 지원합니다.')
+  if (candidates.some(item => item.type === 'single')) {
+    throw invalid(`교대 트레몰로의 ${boundary.type === 'start' ? '시작' : '끝'} 지시와 단음 트레몰로가 같은 음표에 있습니다.`)
+  }
+  if (candidates.length !== 1) {
+    throw invalid('교대 트레몰로는 끝점마다 1–3획의 지시 하나를 지원합니다.')
+  }
+  if (![1, 2, 3].includes(boundary.marks)) {
+    throw invalid(`교대 트레몰로의 ${boundary.type === 'start' ? '시작' : '끝'} 지시는 1–3획을 지원합니다.`)
   }
   return boundary as TremoloBoundary
 }

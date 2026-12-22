@@ -4,7 +4,7 @@ import type { DynamicValue } from '../../score-core'
 import './studio-selected-properties.css'
 import { StudioPropertyDisclosure } from './StudioPropertyDisclosure'
 import { isRedoShortcut, isUndoShortcut } from './editor/keyboard-input'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 
 interface TextProperty {
@@ -149,44 +149,56 @@ function TextPropertyInput({field,enabled}:{field:TextProperty;enabled:boolean})
   const selected=field.objects?.find(item=>item.id===selectedId)??(field.objectId===undefined?field.objects?.[0]:field.objects?.find(item=>item.id===field.objectId))
   const value=selected?.text??field.value??''
   const [draft,setDraft]=useState(value)
-  const [saveNotice,setSaveNotice]=useState<string>()
+  const [draftNotice,setDraftNotice]=useState<string>()
   const dirty=useRef(false),composing=useRef(false)
+  const deferredForCommand=useRef(false)
   const hasPendingValue=(input:HTMLInputElement)=>enabled&&dirty.current&&input.value.trim()!==value
   const trackDraftInput=useDocumentDraftSaveGuard({workspace:'note',hasPendingValue,
-    isComposing:()=>composing.current,onBlocked:()=>setSaveNotice(draftSaveGuidance)})
+    wasDeferredForCommand:()=>deferredForCommand.current,
+    isComposing:()=>composing.current,onBlocked:(guidance=draftSaveGuidance)=>setDraftNotice(guidance)})
   const host=useRef<HTMLDivElement>(null)
   useEffect(()=>{
     if(!field.request||field.request.focus===false||!enabled)return
     const input=host.current?.querySelector('input')
     input?.focus();input?.scrollIntoView?.({block:'nearest'})
   },[])
-  useEffect(()=>{dirty.current=false;setSaveNotice(undefined);setDraft(value)},[value,selected?.id])
-  return <div ref={host} className="studio-selected-properties__text-field">
+  useEffect(()=>{dirty.current=false;deferredForCommand.current=false;setDraftNotice(undefined);setDraft(value)},[value,selected?.id])
+  return <div ref={host} className="studio-selected-properties__text-field" onBlur={event=>{
+    // The picker and its text input share a draft until a target is selected or focus leaves the field.
+    const next=event.relatedTarget
+    if(event.currentTarget.contains(next))return
+    if(isWindowDeactivation(event))return
+    // File commands and command search check pending drafts before opening or writing a document.
+    if(next?.closest('[data-studio-menu="file"],[data-studio-menu="tools"],.studio-command-search')){
+      deferredForCommand.current=dirty.current
+      return
+    }
+    setDraftNotice(undefined)
+    const input=event.currentTarget.querySelector<HTMLInputElement>('input[type="text"]')
+    if(!input||!enabled||composing.current||!dirty.current)return
+    dirty.current=false
+    deferredForCommand.current=false
+    if(input.value.trim()!==value)field.update(input.value,selected?.id)
+  }}>
     {(field.objects?.length??0)>1||(field.objectId!==undefined&&Boolean(field.objects?.length))?<Select label={`${field.label} 대상`} help={field.objectHelp} value={selected?.id??''} disabled={!enabled}
       options={[...(field.objectId===null?[{value:'',label:'현재 위치에 새 표기',disabled:true}]:[]),...field.objects!.map((item,index)=>({value:item.id,label:`${index+1} · ${item.text}${item.positionLabel?` · ${item.positionLabel}`:''}`}))]}
       onChange={id=>{
         const next=field.objects?.find(item=>item.id===id)
         if(!next)return
-        dirty.current=false;composing.current=false;setSaveNotice(undefined);setDraft(next.text);setSelectedId(id)
+        dirty.current=false;composing.current=false;deferredForCommand.current=false;setDraftNotice(undefined);setDraft(next.text);setSelectedId(id)
         field.onSelectObject?.(id)
       }}/>:null}
-    <Input key={selected?.id??'new'} label={field.label} help={[saveNotice,field.help].filter(Boolean).join(' ')||undefined} aria-label={`선택 요약 ${field.label}`} value={draft} type="text" maxLength={120} disabled={!enabled}
+    <Input key={selected?.id??'new'} label={field.label} help={[draftNotice,field.help].filter(Boolean).join(' ')||undefined} aria-label={`선택 요약 ${field.label}`} value={draft} type="text" maxLength={120} disabled={!enabled}
     onCompositionStart={event=>{composing.current=true;trackDraftInput(event.currentTarget)}} onCompositionEnd={()=>{composing.current=false}}
-    onChange={event=>{dirty.current=true;trackDraftInput(event.currentTarget);setSaveNotice(undefined);setDraft(event.currentTarget.value)}}
-    onBlur={event=>{
-      setSaveNotice(undefined)
-      if(!enabled||composing.current||!dirty.current)return
-      dirty.current=false
-      if(event.currentTarget.value.trim()!==value)field.update(event.currentTarget.value,selected?.id)
-    }}
+    onChange={event=>{dirty.current=true;trackDraftInput(event.currentTarget);setDraftNotice(undefined);setDraft(event.currentTarget.value)}}
     onKeyDown={event=>{
       if(composing.current||event.nativeEvent.isComposing||event.keyCode===229){event.stopPropagation();return}
       if(isDocumentSaveShortcut(event)&&hasPendingValue(event.currentTarget)){
-        event.preventDefault();event.stopPropagation();setSaveNotice(draftSaveGuidance);return
+        event.preventDefault();event.stopPropagation();setDraftNotice(draftSaveGuidance);return
       }
       if(event.key==='Enter'){event.preventDefault();event.stopPropagation();event.currentTarget.blur()}
       else if(event.key==='Escape'){
-        event.preventDefault();event.stopPropagation();dirty.current=false;setSaveNotice(undefined)
+        event.preventDefault();event.stopPropagation();dirty.current=false;deferredForCommand.current=false;setDraftNotice(undefined)
         event.currentTarget.value=value;setDraft(value);event.currentTarget.blur()
       }
     }}/>

@@ -2,7 +2,7 @@
 import '@testing-library/jest-dom/vitest'
 import {act,fireEvent,render,screen} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
-import {playbackMockState,registerAppTestHooks} from './App.test-harness'
+import {openStudioWorkspace,playbackMockState,registerAppTestHooks} from './App.test-harness'
 
 registerAppTestHooks()
 it.each(['dynamic','harmony']as const)('reveals focused %s ink above the footer without overriding newer manual inspection',async kind=>{
@@ -42,4 +42,56 @@ it.each(['dynamic','harmony']as const)('reveals focused %s ink above the footer 
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(window.inC.project.save).not.toHaveBeenCalled()
   expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
  }finally{raf.mockRestore();cancel.mockRestore();scroll.mockRestore()}
+})
+
+it('returns focus to the selected staff text and scrolls its own hit rectangle on F6', async () => {
+  window.history.replaceState({}, '', '/?fixture=release-test')
+  const { createScore } = await import('../../score-core')
+  const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
+  const score = createScore()
+  const measureId = score.parts[0].staves[0].measures[0].id
+  score.staffTexts = ['first', 'second'].map(id => ({ id, measureId, text: '같은 글자' }))
+  vi.mocked(window.inC.project.open).mockResolvedValueOnce({
+    fileName: 'text.chromatics',
+    filePath: '/fixture/text.chromatics',
+    contents: encodeNativeProject(createNativeProject(score))
+  })
+  const { App } = await import('./App')
+  render(<App />)
+  openStudioWorkspace('파일')
+  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  const marks = await screen.findAllByRole('button', { name: '보표 글자 같은 글자 속성 열기' })
+  expect(marks.map(mark => mark.dataset.staffTextId)).toEqual(['first', 'second'])
+  fireEvent.click(marks[1])
+
+  // The preview stub uses buttons. Supply the nested SVG hit areas used by the score.
+  const hits = marks.map(mark => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    const hit = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+    hit.scrollIntoView = vi.fn()
+    mark.scrollIntoView = vi.fn()
+    svg.append(hit)
+    mark.append(svg)
+    return hit
+  })
+  const button = screen.getByRole('button', { name: '악보로 이동' })
+  button.scrollIntoView = vi.fn()
+  const field = screen.getByRole('textbox', { name: '선택 요약 보표 글자' })
+  act(() => field.focus())
+  fireEvent.keyDown(field, { key: 'F6', code: 'F6' })
+  expect(field).toHaveFocus()
+  expect(button.scrollIntoView).not.toHaveBeenCalled()
+
+  // Tab can put focus on a different marking without changing the selection.
+  act(() => marks[0].focus())
+  expect(marks[0]).toHaveAttribute('aria-pressed', 'false')
+  expect(marks[1]).toHaveAttribute('aria-pressed', 'true')
+  fireEvent.keyDown(marks[0], { key: 'F6', code: 'F6' })
+  expect(button).toHaveFocus()
+  fireEvent.keyDown(button, { key: 'F6', code: 'F6' })
+  expect(marks[1]).toHaveFocus()
+  expect(hits[1].scrollIntoView).toHaveBeenCalledWith({ block: 'center', inline: 'nearest', behavior: 'instant' })
+  expect(hits[0].scrollIntoView).not.toHaveBeenCalled()
+  for (const mark of marks) expect(mark.scrollIntoView).not.toHaveBeenCalled()
+  expect(playbackMockState.lastScore?.staffTexts).toEqual(score.staffTexts)
 })

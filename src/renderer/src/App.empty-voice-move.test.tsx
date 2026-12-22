@@ -7,7 +7,7 @@ import { createNativeProject, decodeNativeProject, encodeNativeProject } from '.
 import { pitchToMidi, resolveNotePitch } from '../../score-core'
 import { serializeMidi } from './midi/serialize-midi'
 import { serializeMusicXml } from '../../musicxml'
-import { playbackMockState, registerAppTestHooks, openStudioWorkspace } from './App.test-harness'
+import { playbackMockState, registerAppTestHooks, openStudioWorkspace, openNotationSettings } from './App.test-harness'
 registerAppTestHooks()
 async function setup(score = createVoiceMoveFixture(true)) {
   window.history.replaceState({}, '', '/?fixture=release-test')
@@ -93,4 +93,59 @@ it('does not turn a note-input target change into a selected-note move', async (
   const project = await setup(); fireEvent.keyDown(window, { key: 'n', code: 'KeyN' }); openStudioWorkspace('음표')
   expect(screen.getByRole('button', { name: '선택 음표를 성부로 옮기기' })).toBeDisabled()
   expect(playbackMockState.lastScore).toEqual(project.score)
+})
+
+it.each([
+  { endpoint: 'moving', existing: true },
+  { endpoint: 'following', existing: false }
+])('protects each alternating tremolo endpoint during voice move ($endpoint)', async ({ endpoint, existing }) => {
+  const score = createVoiceMoveFixture(existing)
+  const source = score.parts[0].staves[0].measures[0].voices[0]
+  source.tremoloPairs = [{ startEventId: 'moving', endEventId: 'following', marks: 2 }]
+  const project = await setup(score)
+  const preview = screen.getByTestId('notation-preview')
+  const select = (id: string, shiftKey = false) =>
+    fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+  const openMove = () => {
+    fireEvent.click(within(screen.getByRole('navigation', { name: '앱 메뉴' })).getByRole('button', { name: '도구' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '선택 음표 성부 이동' }))
+    return within(screen.getByRole('region', { name: '선택 음표 성부 이동' }))
+  }
+  const moveName = '선택 음표를 성부로 옮기기'
+  select(endpoint)
+  const panel = openMove()
+  const move = panel.getByRole('button', { name: moveName })
+  fireEvent.click(move)
+  expect(playbackMockState.lastScore).toEqual(project.score)
+  expect(move).toBeDisabled()
+  expect(panel.getByText(/교대 트레몰로를 먼저 해제/)).toBeVisible()
+  expect(preview).toHaveAttribute('data-selected-event-id', endpoint)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-1')
+  expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
+
+  select('moving')
+  select('following', true)
+  openNotationSettings('range')
+  fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+  const detached = playbackMockState.lastScore!
+  expect(detached.parts[0].staves[0].measures[0].voices[0].tremoloPairs).toBeUndefined()
+  select(endpoint)
+  const retry = openMove().getByRole('button', { name: moveName })
+  expect(retry).toBeEnabled()
+  fireEvent.click(retry)
+  const moved = playbackMockState.lastScore!
+  const bar = moved.parts[0].staves[0].measures[0]
+  const movedNote = bar.voices.find(voice => voice.id === 'voice-2')?.events.find(event => event.id === endpoint)
+  expect(movedNote).toMatchObject({ id: endpoint, type: 'note', position: source.events[endpoint === 'moving' ? 1 : 2].position })
+  expect(bar.voices[0].events[endpoint === 'moving' ? 1 : 2].type).toBe('rest')
+  expect(moved.parts[1]).toEqual(detached.parts[1])
+  expect(preview).toHaveAttribute('data-selected-event-id', endpoint)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(serializeMidi(moved)).toEqual(serializeMidi(detached))
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(detached)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-1')
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(moved)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
 })

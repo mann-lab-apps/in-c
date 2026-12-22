@@ -1,3 +1,4 @@
+import { canReplaceTremoloEndpoint, findTremoloPairForEvent } from './alternating-tremolo'
 import { collectSpanEndpointIds, inspectSpanEndpointChanges, isLinkedNote, isOctaveEndpoint, isRestBoundary } from './span-references'
 import { createFullMeasureRest, createNote, createRest } from './factories'
 import { preserveFollowingPitchSounds } from './following-pitch-sounds'
@@ -9,7 +10,7 @@ import {
   validateMeasureRhythm,
   voiceEventDurationTicks
 } from './timing'
-import { validateTieRelations } from './ties'
+import { preservesTiePitches, validateTieRelations } from './ties'
 import type {
   Duration,
   DurationValue,
@@ -30,6 +31,7 @@ interface RhythmEditInput {
   event: VoiceEvent
   createId: () => string
   preserveFollowingPositions?: boolean
+  onTremoloConflict?: () => void
 }
 
 interface VoiceLocation {
@@ -92,6 +94,10 @@ export function buildRhythmEditCommand(
     currentEvent.id,
     startTick
   )
+  if (findTremoloPairForEvent(location.voice, currentEvent.id) && !canReplaceTremoloEndpoint(currentEvent, replacement)) {
+    input.onTremoloConflict?.()
+    return undefined
+  }
   const convertsNoteToRest = currentEvent.type === 'note' && replacement.type === 'rest'
   if (convertsNoteToRest && isOctaveEndpoint(score, currentEvent.id)) {
     return undefined
@@ -99,6 +105,17 @@ export function buildRhythmEditCommand(
   const replacementEndTick =
     startTick + voiceEventDurationTicks(replacement, location.measure)
   const measureEndTick = measureDurationTicks(location.measure)
+
+  if (currentEvent.type === 'note' && (currentEvent.ties?.start || currentEvent.ties?.stop)) {
+    if (replacement.type !== 'note' ||
+        (currentEvent.ties.start && replacementEndTick !== currentEndTick) ||
+        (replacement.ties && (Boolean(replacement.ties.start) !== Boolean(currentEvent.ties.start) ||
+          Boolean(replacement.ties.stop) !== Boolean(currentEvent.ties.stop))) ||
+        !preservesTiePitches({ ...location, event: currentEvent }, { ...location, event: replacement })) {
+      return undefined
+    }
+    replacement.ties = currentEvent.ties
+  }
 
   if (convertsNoteToRest && currentEvent.duration.tuplet &&
       isFlatCompoundTupletMember(location.voice, currentEvent.id)) {
@@ -165,7 +182,9 @@ export function buildRhythmEditCommand(
     ...fillEvents,
     ...nextAfter
   ])
-  const nextEvents = convertsNoteToRest
+  // Both inserting and removing a written accidental can retune later
+  // inherited pitches. Apply the same rule for selection and step entry.
+  const nextEvents = currentEvent.type === 'note' || replacement.type === 'note'
     ? preserveFollowingPitchSounds(location.measure, location.voice, replacedEvents, startTick)
     : replacedEvents
   const nextMeasure = {

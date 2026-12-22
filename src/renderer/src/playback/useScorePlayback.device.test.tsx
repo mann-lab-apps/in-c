@@ -17,8 +17,11 @@ vi.mock('./piano-sampler', () => ({ PianoSampler: class {
   hasPitches() { return this.ready }
   async preparePitches() { await owned.loads.shift()?.(); this.ready = true }
 } }))
-vi.mock('./piano-transport', () => ({ PianoTransport: class {
+vi.mock('./piano-transport', async importOriginal => ({
+  ...await importOriginal<typeof import('./piano-transport')>(),
+  PianoTransport: class {
   stop = vi.fn()
+  capturePause = vi.fn()
   finish = vi.fn()
   start = vi.fn(() => owned.contexts.at(-1).currentTime)
   constructor() { owned.transports.push(this) }
@@ -149,4 +152,76 @@ it('device close during unmount detaches its observer before closing the context
   expect(context.close).toHaveBeenCalledTimes(1)
   expect(owned.pianos[0].dispose).toHaveBeenCalledTimes(1)
   expect(frames.size).toBe(0)
+})
+
+
+it.each(['suspended', 'closed'])('device %s retains manually sustained tails for explicit resume', async state => {
+  const { result } = stableSetup()
+  act(() => result.current.setSustain(true))
+  await play(result)
+  const context = owned.contexts[0], transport = owned.transports[0]
+  const voices = new Map([['0:0:0', { offsetSeconds: .43, velocity: 72 }]])
+  transport.capturePause.mockReturnValue({ voices })
+  act(() => { context.currentTime = .5; context.changeState(state) })
+  expect(result.current.status).toBe('paused')
+  expect(transport.capturePause).toHaveBeenCalledTimes(1)
+  await play(result)
+  expect(owned.transports.at(-1).start.mock.calls.at(-1)[6].voices).toBe(voices)
+})
+
+it('closing the context while already paused keeps the captured sustains', async () => {
+  const { result } = stableSetup()
+  act(() => result.current.setSustain(true))
+  await play(result)
+  const context = owned.contexts[0], transport = owned.transports[0]
+  const voices = new Map([['0:0:0', { offsetSeconds: .43, velocity: 72 }]])
+  transport.capturePause.mockReturnValue({ voices })
+  act(() => { context.currentTime = .5; result.current.pause() })
+  act(() => context.changeState('closed'))
+  expect(result.current.status).toBe('paused')
+  expect(transport.capturePause).toHaveBeenCalledTimes(1)
+  await play(result)
+  expect(owned.transports[1].start.mock.calls[0][6].voices).toBe(voices)
+})
+
+it.each(['pause', 'interruption', 'lift while paused'])('preserves a retaken written hold through %s', async action => {
+  const score = createWholeChordTieScore(false)
+  score.pedalEvents = [{ id: 'down', partId: 'tie-part', staffId: 'tie-staff', measureId: 'chord-tie-measure-1', tick: 0, value: 127 }]
+  const { result } = renderHook(() => useScorePlayback(score))
+  const manual = action === 'lift while paused'
+  act(() => result.current.setSustain(manual))
+  await play(result)
+  const context = owned.contexts[0], transport = owned.transports[0]
+  const held = new Map([['0:0:0', { offsetSeconds: .5, velocity: 72, writtenHold: true }]])
+  const voices = new Map(held)
+  if (manual) voices.set('1:0:0', { offsetSeconds: .2, velocity: 64, writtenHold: false })
+  transport.capturePause.mockReturnValue({ voices })
+  act(() => {
+    context.currentTime = .5
+    if (action === 'interruption') context.changeState('suspended')
+    else result.current.pause()
+  })
+  if (manual) act(() => { result.current.setSustain(false); result.current.setSustain(true) })
+  await play(result)
+  expect(transport.start.mock.calls.at(-1)[6].voices).toEqual(held)
+})
+
+it('retains a suspended device position through a failed resume until the next explicit play', async () => {
+  const { result } = stableSetup()
+  await play(result)
+  const transport = owned.transports[0], context = owned.contexts[0]
+  const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 88 }]]), mixer: {} }
+  transport.capturePause.mockReturnValue(snapshot)
+  act(() => { context.currentTime = .5; context.changeState('suspended') })
+  context.resume.mockImplementationOnce(async () => {})
+  await play(result)
+  expect(result.current.status).toBe('paused')
+  expect(result.current.audioState).toBe('error')
+  expect(result.current.positionBeat).toBe(1)
+  expect(frames.size).toBe(0)
+  act(() => context.changeState('running'))
+  expect(transport.start).toHaveBeenCalledTimes(1)
+  await play(result)
+  expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
+  expect(result.current.audioError).toBe('')
 })

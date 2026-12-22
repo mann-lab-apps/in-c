@@ -34,3 +34,23 @@ it.each([false,true])('preserves plain T, shift=%s, and exactly one undo/redo',a
 it.each([{isComposing:true},{keyCode:229},{key:'Process'}])('keeps IME ownership for %j',async extra=>{
  const project=await setup();fireEvent.keyDown(window,{key:'t',code:'KeyT',...extra});expect(playbackMockState.lastScore).toEqual(project.score)
 })
+
+it('clears only obsolete tie feedback after a valid retry in note input', async () => {
+  await setup()
+  const key = (key: string, code = 'Key' + key.toUpperCase()) => fireEvent.keyDown(window, { key, code })
+  key('t')
+  const tied = structuredClone(playbackMockState.lastScore!)
+  key('n')
+  key('5', 'Digit5')
+  key('d')
+  const message = /타이로 연결된 음입니다/
+  expect(document.body).toHaveTextContent(message)
+  expect(playbackMockState.lastScore).toEqual(tied)
+  expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
+  key('c')
+  expect(document.body).not.toHaveTextContent(message)
+  expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
+  const events = playbackMockState.lastScore!.parts[0].staves[0].measures[0].voices[0].events
+  expect(events[0]).toMatchObject({ pitch: { step: 'C' }, ties: { start: true } })
+  expect(events[1]).toMatchObject({ ties: { stop: true } })
+})

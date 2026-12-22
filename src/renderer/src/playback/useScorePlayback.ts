@@ -4,8 +4,8 @@ import { flushSync } from 'react-dom'
 import type { Score } from '../../../score-core'
 import { applyExpressionProfile, createScoreRequest } from './expression-profile'
 import { applyVoicingProfile, createVoicingRequest, type AnyExpressionProfile } from './voicing-profile'
-import { PianoSampler, type PianoVoicePosition } from './piano-sampler'
-import { PianoTransport } from './piano-transport'
+import { PianoSampler } from './piano-sampler'
+import { PianoTransport, writtenPedalHolds, type PianoPause } from './piano-transport'
 import { resolveTremoloBeatInterval } from './tremolo-interval'
 import { createMetronomePlan } from './metronome'
 import { MetronomeTransport } from './metronome-transport'
@@ -104,7 +104,7 @@ export function useScorePlayback(
   const [audioErrorDetails, setAudioErrorDetails] = useState<{ message: string;source?:'metronome'|'playback' }>()
   const [sustain, setSustainState] = useState(false)
   const sustainRef = useRef(false)
-  const pausedSustainRef = useRef<ReadonlyMap<string, PianoVoicePosition> | undefined>(undefined)
+  const pauseRef = useRef<PianoPause | undefined>(undefined)
   const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const [previewing, setPreviewing] = useState(false)
   const sourcesRef = useRef<OscillatorNode[]>([])
@@ -142,9 +142,9 @@ export function useScorePlayback(
     statusRef.current = status
   }, [status])
 
-  const stopSources = useCallback((keepPausedSustain = false) => {
+  const stopSources = useCallback((keepPause = false) => {
     generationRef.current += 1
-    if (!keepPausedSustain) pausedSustainRef.current = undefined
+    if (!keepPause) pauseRef.current = undefined
     if (previewTimer.current) clearTimeout(previewTimer.current)
     previewTimer.current = undefined
     transportRef.current?.stop()
@@ -209,8 +209,13 @@ export function useScorePlayback(
       const wasPlaying = statusRef.current === 'playing'
       const wasPaused = statusRef.current === 'paused'
       if (state !== 'closed' && (!wasPlaying && previewTimer.current === undefined)) return
-      const beat = Math.min(readCurrentBeat(), timelineRef.current.totalBeats)
+      const at = context.currentTime
+      const beat = Math.min(readCurrentBeat(at), timelineRef.current.totalBeats)
+      const snapshot = wasPlaying
+        ? transportRef.current?.capturePause(at)
+        : wasPaused ? pauseRef.current : undefined
       stopSources()
+      pauseRef.current = snapshot
       cancelFrame()
       startBeatRef.current = beat
       statusRef.current = wasPlaying || wasPaused ? 'paused' : 'stopped'
@@ -309,19 +314,22 @@ export function useScorePlayback(
     []
   )
 
-  const failMetronome = useCallback((error: unknown, initial = false) => {
-    const beat = initial ? startBeatRef.current : Math.min(readCurrentBeat(), timelineRef.current.totalBeats)
-    stopSources(); cancelFrame()
+  const failMetronome = useCallback((error: unknown, initial?: 'start' | 'resume') => {
+    const at = audioContextRef.current?.currentTime
+    const beat = initial ? startBeatRef.current : Math.min(readCurrentBeat(at), timelineRef.current.totalBeats)
+    if (!initial) pauseRef.current = transportRef.current?.capturePause(at)
+    stopSources(initial !== 'start')
+    cancelFrame()
     startBeatRef.current = beat
-    statusRef.current = initial ? 'stopped' : 'paused'
+    statusRef.current = initial === 'start' ? 'stopped' : 'paused'
     setStatus(statusRef.current); setPositionBeat(beat)
-    setActiveEvent(initial ? undefined : findPlaybackEvent(timelineRef.current, beat))
+    setActiveEvent(initial === 'start' ? undefined : findPlaybackEvent(timelineRef.current, beat))
     setAudioState('error'); setAudioProgress(0)
     setAudioError('메트로놈 소리를 준비하지 못해 재생을 멈췄습니다.')
     setAudioErrorDetails({ message: error instanceof Error ? error.message : String(error) })
   }, [cancelFrame, readCurrentBeat, stopSources])
 
-  const syncMetronome = useCallback((initial = false) => {
+  const syncMetronome = useCallback((initial?: 'start' | 'resume') => {
     const bpm = runningTempoRef.current
     if (!initial && bpm !== undefined && bpm !== tempoRef.current && metronomeEnabledRef.current) return
     metronomeRef.current?.stop()
@@ -373,9 +381,12 @@ export function useScorePlayback(
     frameRef.current = window.requestAnimationFrame(tick)
   }, [cancelFrame, readCurrentBeat, stopSources])
 
-  const failLoopAudio=useCallback((error:unknown)=>{
-    const beat=readCurrentBeat(),wasLoop=Boolean(runningLoopClockRef.current)
-    stopSources();cancelFrame();startBeatRef.current=beat
+  const failLoopAudio = useCallback((error: unknown, at: number, snapshot: PianoPause) => {
+    const beat = readCurrentBeat(at), wasLoop = Boolean(runningLoopClockRef.current)
+    stopSources()
+    pauseRef.current = snapshot
+    cancelFrame()
+    startBeatRef.current = beat
     statusRef.current='paused';setStatus('paused');setPositionBeat(beat);setActiveEvent(findPlaybackEvent(timelineRef.current,beat))
     setAudioState('error');setAudioProgress(0);setAudioError(wasLoop?'연습 구간의 소리를 예약하지 못해 재생을 멈췄습니다.':'피아노 소리를 예약하지 못해 재생을 멈췄습니다.')
     setAudioErrorDetails({message:error instanceof Error?error.message:String(error),source:'playback'})
@@ -397,9 +408,28 @@ export function useScorePlayback(
 
       // Keep the playing clock and samples during a live settings request.
       const live = continuation === 'playing'
+      // A suspended device can fail before the first attack. With no
+      // progress or held voice, this is still an initial start.
+      const resuming = continuation === 'paused' && (beat > 0 || !!pauseRef.current?.voices?.size)
       if (live) generationRef.current += 1
-      else stopSources(continuation === 'paused')
+      else stopSources(resuming)
       const generation = generationRef.current
+      // A failed settings change can be retried while the previous notes are still held.
+      const canResume = () => resuming || (live && !!pauseRef.current?.voices?.size)
+      const failStart = (error: unknown, fallback: string, retainedBeat = startBeatRef.current) => {
+        if (generation !== generationRef.current) return
+        const keep = canResume()
+        stopSources(keep)
+        cancelFrame()
+        startBeatRef.current = retainedBeat
+        statusRef.current = keep ? 'paused' : 'stopped'
+        setStatus(statusRef.current)
+        setPositionBeat(retainedBeat)
+        setActiveEvent(keep ? findPlaybackEvent(timelineRef.current, retainedBeat) : undefined)
+        setAudioState('error')
+        setAudioProgress(0)
+        setAudioError(error instanceof Error ? error.message : fallback)
+      }
       let context: AudioContext, piano: PianoSampler
       setPreviewing(false)
       setAudioError(''); setAudioErrorDetails(undefined)
@@ -417,18 +447,10 @@ export function useScorePlayback(
           throw new Error('오디오 장치를 다시 시작하지 못했습니다.')
         }
       } catch (error) {
-        if (generation === generationRef.current) {
-          const retainedBeat = live ? readCurrentBeat() : startBeatRef.current
-          stopSources()
-          cancelFrame()
-          startBeatRef.current = retainedBeat
-          setStatus('stopped')
-          statusRef.current = 'stopped'
-          setPositionBeat(startBeatRef.current)
-          setActiveEvent(undefined)
-          setAudioState('error')
-          setAudioError(error instanceof Error ? error.message : '피아노 음원을 준비하지 못했습니다.')
-        }
+        if (generation !== generationRef.current) return
+        const at = audioContextRef.current?.currentTime
+        if (live) pauseRef.current = transportRef.current?.capturePause(at)
+        failStart(error, '피아노 음원을 준비하지 못했습니다.', live ? readCurrentBeat(at) : startBeatRef.current)
         return
       }
       if (generation !== generationRef.current) return
@@ -449,21 +471,15 @@ export function useScorePlayback(
         }
         const clock=loop?createPracticeLoopClock(timelineRef.current,loop,requested,bpm):undefined
         runningLoopClockRef.current=clock;startBeatRef.current=clock?.fromBeat??requested
-        const pausedSustain = continuation === 'paused' ? pausedSustainRef.current : undefined
-        pausedSustainRef.current = undefined
+        // Rescheduling stops the previous graph. Keep its exact position through the first click.
+        if (live) pauseRef.current = transport.capturePause(at)
+        const snapshot = pauseRef.current
         startContextTimeRef.current = at === undefined
-          ? transport.start(timelineRef.current, startBeatRef.current, bpm, partMixerRef.current, sustainRef.current, loop, pausedSustain)
-          : transport.reschedule(timelineRef.current, startBeatRef.current, bpm, partMixerRef.current, sustainRef.current, loop, at)
+          ? transport.start(timelineRef.current, startBeatRef.current, bpm, partMixerRef.current, sustainRef.current, loop, snapshot)
+          : transport.reschedule(timelineRef.current, startBeatRef.current, bpm, partMixerRef.current, sustainRef.current, loop, at, snapshot)
         runningTempoRef.current = bpm
       } catch (error) {
-        stopSources()
-        cancelFrame()
-        setStatus('stopped')
-        statusRef.current = 'stopped'
-        setPositionBeat(startBeatRef.current)
-        setActiveEvent(undefined)
-        setAudioState('error')
-        setAudioError(error instanceof Error ? error.message : '피아노 재생을 준비하지 못했습니다.')
+        failStart(error, '피아노 재생을 준비하지 못했습니다.')
         return
       } finally {
         if (!live) setPreparingLoopNotation(false)
@@ -472,8 +488,11 @@ export function useScorePlayback(
       statusRef.current = 'playing'
       setPositionBeat(startBeatRef.current)
       setActiveEvent(findPlaybackEvent(timelineRef.current, startBeatRef.current))
-      syncMetronome(true)
-      if (statusRef.current === 'playing') startTicker()
+      syncMetronome(canResume() ? 'resume' : 'start')
+      if (statusRef.current === 'playing') {
+        pauseRef.current = undefined
+        startTicker()
+      }
     },
     [acquireAudioContext, cancelFrame, readCurrentBeat, startTicker, stopSources, syncMetronome,failLoopAudio]
   )
@@ -519,6 +538,9 @@ export function useScorePlayback(
       }, 750)
     } catch (error) {
       if (generation !== generationRef.current) return
+      stopSources(statusRef.current === 'paused')
+      setPreviewing(false)
+      setAudioProgress(0)
       setAudioState('error')
       setAudioError(error instanceof Error ? error.message : '피아노 소리를 준비하지 못했습니다.')
     }
@@ -534,11 +556,13 @@ export function useScorePlayback(
       return
     }
 
-    const beat = Math.min(readCurrentBeat(), timelineRef.current.totalBeats)
-    const pausedSustain = sustainRef.current ? transportRef.current?.captureManualSustain() : undefined
+    // The loop may wrap between clock reads. Capture the cursor and voices at the same instant.
+    const at = audioContextRef.current?.currentTime
+    const beat = Math.min(readCurrentBeat(at), timelineRef.current.totalBeats)
+    const snapshot = transportRef.current?.capturePause(at)
     startBeatRef.current = beat
     stopSources()
-    pausedSustainRef.current = pausedSustain
+    pauseRef.current = snapshot
     cancelFrame()
     setPositionBeat(beat)
     setActiveEvent(findPlaybackEvent(timelineRef.current, beat))
@@ -662,7 +686,9 @@ export function useScorePlayback(
     audioState, audioProgress, audioError, audioErrorDetails, sustain, previewing, previewNote,
     setSustain: (down: boolean) => {
       sustainRef.current = down
-      if (!down) pausedSustainRef.current = undefined
+      if (!down && pauseRef.current) {
+        pauseRef.current = { ...pauseRef.current, voices: writtenPedalHolds(pauseRef.current.voices) }
+      }
       setSustainState(down)
       pianoRef.current?.setSustain(down)
     }

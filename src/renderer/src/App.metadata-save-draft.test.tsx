@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { deactivateWindow } from './test-window-focus'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { partLabelSaveDraftFixture } from '../../testing/part-label-save-draft-fixture'
@@ -25,7 +26,7 @@ async function setup() {
 function edit(label: string) {
   fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
   fireEvent.click(screen.getByRole('button', { name: label === '파트보 제목 입력' ? '파트보 제목 편집' : `${label} 편집` }))
-  const input = screen.getByRole('textbox', { name: label }); input.focus(); return input
+  const input = screen.getByRole<HTMLInputElement>('textbox', { name: label }); input.focus(); return input
 }
 async function save() {
   await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
@@ -41,6 +42,14 @@ it.each(fields)('studio.metadata-save-draft %s blocks shortcut before IO without
   expect(document.querySelector('.studio-status__result')).toHaveTextContent(guidance)
   expect(document.querySelector('.score-canvas')).not.toHaveTextContent(guidance)
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
+  input.setSelectionRange(1, 3, 'backward')
+  deactivateWindow(input)
+  fireEvent.focusIn(input, { relatedTarget: null })
+  expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 3, 'backward'])
+  expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
+  expect(input).toHaveFocus()
+  expect(input).toHaveAccessibleDescription(guidance)
+  expect(playbackMockState.lastScore).toEqual(source.score)
   fireEvent.keyDown(input, { key: 'Enter' }); fireEvent.blur(input)
   expect(window.inC.project.save).not.toHaveBeenCalled()
   const expected = structuredClone(source)
@@ -55,6 +64,10 @@ it.each(fields)('studio.metadata-save-draft %s Escape cancels without a deferred
   fireEvent.change(input, { target: { value: '취소할 초안' } })
   await act(async () => fireEvent.keyDown(input, { key: 's', code: 'KeyS', ctrlKey: true }))
   expect(window.inC.project.save).not.toHaveBeenCalled()
+  deactivateWindow(input)
+  expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
+  expect(input).toHaveFocus()
+  expect(input).toHaveAccessibleDescription(guidance)
   fireEvent.keyDown(input, { key: 'Escape' }); fireEvent.blur(input)
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(await save()).toEqual(source)
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -72,7 +85,10 @@ it('studio.metadata-save-draft composing title cannot launch a save or steal foc
   fireEvent.compositionStart(input); fireEvent.change(input, { target: { value: '조합 제목' } })
   await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(guidance)
-  fireEvent.compositionEnd(input)
+  deactivateWindow(input)
+  await act(async () => fireEvent.compositionEnd(input))
+  expect(input).toHaveFocus()
+  expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
   await act(async () => fireEvent.keyDown(input, { key: 's', code: 'KeyS', ctrlKey: true }))
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveAccessibleDescription(guidance)
   fireEvent.keyDown(input, { key: 'Escape' }); expect(await save()).toEqual(source)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, IconButton, Input, Popover, Text, Tooltip } from '@ddirori/ui'
 import { X } from 'lucide-react'
+import { isWindowDeactivation } from './editor/draft-save'
 import { isTextEditingTarget } from './editor/keyboard-input'
 import './studio-dock-header.css'
 
@@ -31,7 +32,9 @@ export function StudioDockHeader({name, width, onWidth, onClose, onReturn, child
       <div ref={widthField}><Input label={`${name} 도크 폭`} aria-label={`${name} 도크 폭`} type="number" min={200} max={360} step={1} value={draft}
         help="200–360px 사이의 정수를 입력해 주세요."
         error={invalid ? '200–360px 사이의 정수를 입력해 주세요.' : undefined}
-        onBlur={() => setDraft(String(width))}
+        onBlur={event => {
+          if (!isWindowDeactivation(event)) setDraft(String(width))
+        }}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key === 'Process') return
           if (event.key === 'Enter') { event.preventDefault(); if (invalid) setDraft(String(width)) }

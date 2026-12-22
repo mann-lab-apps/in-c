@@ -47,7 +47,7 @@ export function keySignatureAlter(
   return 0
 }
 
-export function effectiveAlterAt(input: {
+interface AlterContext {
   measure: Measure
   voice: Voice
   step: PitchStep
@@ -55,7 +55,9 @@ export function effectiveAlterAt(input: {
   tick: Tick
   override?: Pitch['alter']
   excludeEventId?: string
-}): Pitch['alter'] {
+}
+
+export function effectiveAlterAt(input: AlterContext): Pitch['alter'] {
   if (input.override !== undefined) {
     return input.override
   }
@@ -216,6 +218,27 @@ export function nearestPitch(input: {
 
     return candidateDistance < nearestDistance ? candidate : nearest
   })
+}
+
+// Keep the natural-letter choice on ties, but compare the actual sounds.
+// An accidental on one octave need not apply to the neighbouring octave.
+export function nearestPitchAt(
+  input: Omit<AlterContext, 'octave'> & { reference?: Pitch }
+): Pitch {
+  const { step, reference } = input
+  const at = (octave: number): Pitch => ({
+    step, octave, alter: effectiveAlterAt({ ...input, octave })
+  })
+  const preferred = at(nearestPitch({ step, alter: 0, reference }).octave)
+  if (!reference) return preferred
+
+  const target = pitchToMidi(reference)
+  const delta = target - pitchToMidi(preferred)
+  // With at most double accidentals, adjacent octaves are at least eight
+  // semitones apart. Only the neighbour towards the reference can be closer.
+  if (Math.abs(delta) <= 4) return preferred
+  const adjacent = at(preferred.octave + Math.sign(delta))
+  return Math.abs(target - pitchToMidi(adjacent)) < Math.abs(delta) ? adjacent : preferred
 }
 
 export function transposeDiatonic(

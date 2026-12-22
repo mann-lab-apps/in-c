@@ -9,10 +9,15 @@ import { serializeMidi } from './midi/serialize-midi'
 
 registerAppTestHooks()
 
-it.each(['musicxml', 'mxl'])('saves a global first-beat edit made on P2 back to the opened %s', async extension => {
+it.each([
+  { extension: 'musicxml', global: true },
+  { extension: 'mxl', global: true },
+  { extension: 'musicxml', global: false },
+  { extension: 'mxl', global: false }
+])('saves a first-beat edit on P2 back to $extension with global tempo $global', async ({ extension, global }) => {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const score = parseMusicXml(createCreditImageFixture('control'))
-  score.tempo = { bpm: 120, beatUnit: 'quarter' }
+  score.tempo = global ? { bpm: 120, beatUnit: 'quarter' } : undefined
   const fileName = 'score.' + extension
   const filePath = '/fixture/' + fileName
   vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ fileName, filePath, contents: serializeMusicXml(score) })
@@ -40,6 +45,7 @@ it.each(['musicxml', 'mxl'])('saves a global first-beat edit made on P2 back to 
   const [request] = vi.mocked(window.inC.musicXml.save).mock.calls[0]
   expect(request.filePath).toBe(filePath)
   const reopened = parseMusicXml(request.contents)
+  expect(reopened.tempo?.bpm).toBe(global ? 120 : undefined)
   expect(reopened.tempoEvents).toMatchObject([{ tick: 0, bpm: 96 }])
   expect(serializeMidi(reopened)).toEqual(serializeMidi(edited))
   expect(playbackMockState.lastScore).toEqual(edited)

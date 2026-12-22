@@ -7,6 +7,7 @@ import { createNativeProject, encodeNativeProject } from '../../project/schema'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 registerAppTestHooks()
+const reservedF6Keys = [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]
 async function setup(mode: 'event' | 'tuplet' = 'event') {
   const source = createScore(), second = structuredClone(source.parts[0]!)
   second.id = 'second-part'; second.name = 'Second'; second.staves[0]!.id = 'second-staff'
@@ -43,10 +44,12 @@ async function setup(mode: 'event' | 'tuplet' = 'event') {
   target.scrollIntoView = vi.fn()
   const staff = screen.getByRole('combobox', { name: '입력 보표' })
   const voice = within(screen.getByRole('group', { name: '입력 성부' })).getByRole('button', { name: '2성부' })
-  return { target, staff, voice, preview, source: structuredClone(playbackMockState.lastScore!), before: preview.getAttribute('data-all-event-pitches') }
+  const metronome = screen.getByRole('button', { name: '메트로놈' })
+  return { target, staff, voice, metronome, preview, source: structuredClone(playbackMockState.lastScore!), before: preview.getAttribute('data-all-event-pitches') }
 }
 it.each([
-  ['event', 'staff'], ['event', 'voice'], ['tuplet', 'staff'], ['tuplet', 'voice']
+  ['event', 'staff'], ['event', 'voice'], ['event', 'metronome'],
+  ['tuplet', 'staff'], ['tuplet', 'voice'], ['tuplet', 'metronome']
 ] as const)('returns from %s %s using the existing F6 action without a command', async (mode, kind) => {
   const data = await setup(mode), origin = data[kind]
   expect(origin).toBeEnabled()
@@ -59,10 +62,10 @@ it.each([
   expect(window.inC.project.save).not.toHaveBeenCalled()
   expect(playbackMockState.play).not.toHaveBeenCalled()
 })
-it.each(['staff', 'voice'] as const)('retains composition and modified-key ownership on %s', async kind => {
+it.each(['staff', 'voice', 'metronome'] as const)('retains composition and modified-key ownership on %s', async kind => {
   const data = await setup(), origin = data[kind]
   act(() => origin.focus())
-  for (const guard of [{ isComposing: true }, { keyCode: 229 }, { ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+  for (const guard of reservedF6Keys) {
     fireEvent.keyDown(origin, { key: 'F6', code: 'F6', ...guard }); expect(origin).toHaveFocus()
   }
   expect(data.target.scrollIntoView).not.toHaveBeenCalled()
@@ -75,4 +78,19 @@ it('keeps an open staff choice in its own keyboard context', async () => {
   expect(data.staff).toHaveFocus(); expect(data.staff).toHaveAttribute('aria-expanded', 'true')
   expect(data.target.scrollIntoView).not.toHaveBeenCalled()
   expect(playbackMockState.lastScore).toEqual(data.source)
+})
+
+it('returns from body focus after a playback button disables itself without changing the selection', async () => {
+  const data = await setup()
+  // Chromium drops focus to the document when Rewind becomes disabled.
+  act(() => { data.metronome.focus(); data.metronome.blur() })
+  expect(document.activeElement).toBe(document.body)
+  for (const guard of reservedF6Keys) {
+    fireEvent.keyDown(document.body, { key: 'F6', code: 'F6', ...guard })
+    expect(document.activeElement).toBe(document.body)
+  }
+  fireEvent.keyDown(document.body, { key: 'F6', code: 'F6' })
+  expect(data.target).toHaveFocus()
+  expect(playbackMockState.lastScore).toEqual(data.source)
+  expect(playbackMockState.play).not.toHaveBeenCalled()
 })

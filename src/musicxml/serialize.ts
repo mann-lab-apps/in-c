@@ -10,7 +10,7 @@ import { XMLBuilder } from 'fast-xml-parser'
 import { buildMusicXmlPageDefaults } from './page-layout'
 import { musicXmlPartIdentifiers } from './part-identifiers'
 import { assertMusicXmlOutputCharacters } from './xml-output-characters'
-import { tempoEventsForMusicXml } from './tempo-measure-reference'
+import { localOpeningTempoId } from './tempo-measure-reference'
 
 import {
   resolveNotePitch,
@@ -21,6 +21,7 @@ import {
   collectTiePairs,
   collectUnsupportedChordTieWarnings,
   convertOctaveShiftPitches,
+  createAlignedTempoMeasureResolver,
   measureDurationTicks,
   nestedTupletBaseValue,
   shouldDisplayAccidental,
@@ -85,10 +86,29 @@ export function musicXmlPrintBreaksKey(score: Score): string {
     [...breaks[kind]].filter(index => index >= 0).sort((a, b) => a - b)))
 }
 
+function createTempoLookup(score: Score) {
+  if (!score.tempoEvents?.length) return () => undefined
+  const resolveTempo = createAlignedTempoMeasureResolver(score)
+  const groups = new Map<string, NonNullable<Score['tempoEvents']>>()
+  // An alias and a concrete ID can name the same stack of tempo marks.
+  // Preserve their order so each part plays the same last mark at a tick.
+  for (const event of score.tempoEvents) {
+    const id = resolveTempo(event.measureId) ?? event.measureId
+    const group = groups.get(id)
+    if (group) group.push(event)
+    else groups.set(id, [event])
+  }
+  return (measure: Measure) => {
+    const id = resolveTempo(measure.id)
+    if (!id || id === measure.id) return groups.get(measure.id)
+    // Equal printed numbers can refer to different beats after a pickup.
+    return resolveTempo(`measure-${measure.number}`) === id ? groups.get(id) : undefined
+  }
+}
+
 export function serializeMusicXml(score: Score): string {
   score = convertOctaveShiftPitches(score, 'performed')
-  const tempoEvents = tempoEventsForMusicXml(score)
-  if (score.tempoEvents && tempoEvents !== score.tempoEvents) score = { ...score, tempoEvents }
+  const temposAt = createTempoLookup(score)
   const tieErrors = validateTieRelations(score)
   const spanLocations = collectSpanLocations(score)
   const noteBoundaries: NoteBoundaries = {
@@ -143,7 +163,7 @@ export function serializeMusicXml(score: Score): string {
       ...score.parts.map((part, index) =>
         xmlElement(
           'part',
-          buildPartMeasureElements(score, part, noteBoundaries, spanDirections, printBreaks),
+          buildPartMeasureElements(score, part, noteBoundaries, spanDirections, printBreaks, temposAt),
           {
             '@_id': partIds[index]
           }
@@ -342,7 +362,8 @@ function buildPartMeasureElements(
   part: Score['parts'][number],
   noteBoundaries: NoteBoundaries,
   spanDirections: SpanDirections,
-  printBreaks: PrintBreaks
+  printBreaks: PrintBreaks,
+  temposAt: (measure: Measure) => Score['tempoEvents']
 ) {
   const primaryStaff = part.staves[0]
   // MusicXML barlines belong to the part's measure,not an individual staff.
@@ -351,16 +372,17 @@ function buildPartMeasureElements(
   const barlineStaff = musicXmlBarlineStaff(score, part)
   const repeatCounts = secondVoltaRepeatCounts(barlineStaff.measures)
 
-  return primaryStaff.measures.map((_measure, measureIndex) =>
+  return primaryStaff.measures.map((measure, measureIndex) =>
     buildMeasureElement(
       score,
       part.staves.map((staff) => staff.measures[measureIndex]),
+      temposAt,
       noteBoundaries,
       part.staves.some((staff) => staff.measures.some((measure) => measure.transposition)),
       score.parts[0]?.id === part.id,
       spanDirections,
       { system: printBreaks.system.has(measureIndex), page: printBreaks.page.has(measureIndex) },
-      measureIndex === 0,
+      primaryStaff.measures[measureIndex - 1],
       barlineStaff.measures[measureIndex],
       repeatCounts.get(barlineStaff.measures[measureIndex])
     )
@@ -370,16 +392,27 @@ function buildPartMeasureElements(
 function buildMeasureElement(
   score: Score,
   measures: Measure[],
+  temposAt: (measure: Measure) => Score['tempoEvents'],
   noteBoundaries: NoteBoundaries,
   hasTransposition: boolean,
   primaryPart: boolean,
   spanDirections: SpanDirections,
   printBreak: { system: boolean; page: boolean },
-  initialMeasure: boolean,
+  previousMeasure: Measure | undefined,
   barlineMeasure: Measure = measures[0],
   repeatCount?: number
 ) {
   const primaryMeasure = measures[0]
+  const initialMeasure = !previousMeasure
+  const tempoEvents = temposAt(primaryMeasure)
+  // Some readers accept only one tempo per cursor, even with distinct offsets.
+  // The score tempo or a previous bar's closing mark can occupy the initial cursor.
+  const firstTick = tempoEvents?.[0]?.tick ?? 0
+  const occupiedAtStart = primaryPart && firstTick > 0 && (previousMeasure
+    ? temposAt(previousMeasure)?.some(event => event.tick === measureDurationTicks(previousMeasure))
+    : score.tempo !== undefined)
+  const needsTempoCursor = primaryPart &&
+    Boolean(occupiedAtStart || tempoEvents?.some(event => event.tick !== firstTick))
   const pedalOrder = new Map((score.pedalEvents ?? []).map((event, index) => [event, index]))
   const annotations = measures.flatMap((measure, staffIndex) => {
     // Generic local markings belong to the primary staff, never every part.
@@ -390,9 +423,7 @@ function buildMeasureElement(
       ...score,
       tempo: staffIndex === 0 ? score.tempo : undefined,
       rhythmFeel: staffIndex === 0 ? score.rhythmFeel : undefined,
-      tempoEvents: staffIndex === 0
-        ? score.tempoEvents?.filter(event => matchesMeasureReference(event.measureId, measure))
-        : undefined,
+      tempoEvents: staffIndex === 0 ? tempoEvents : undefined,
       pedalEvents: local(score.pedalEvents),
       rehearsalMarks: staffIndex === 0 ? score.rehearsalMarks : undefined,
       systemTexts: staffIndex === 0 ? score.systemTexts : undefined,
@@ -401,9 +432,7 @@ function buildMeasureElement(
     }
     const staff = measures.length > 1 ? { staff: staffIndex + 1 } : {}
     const pedals = scopedScore.pedalEvents?.filter(event => event.measureId === measure.id) ?? []
-    // Some readers collapse directions at the same cursor even when their offsets differ.
-    const positionTempos = primaryPart &&
-      Boolean(scopedScore.tempoEvents?.some((event, _index, events) => event.tick !== events[0].tick))
+    const positionTempos = staffIndex === 0 && needsTempoCursor
     let pedalIndex = 0
     return [
       ...buildMeasureDirections(scopedScore, measure, spanDirections, initialMeasure, positionTempos).map(direction => {
@@ -635,7 +664,12 @@ function buildMeasureHarmonies(score: Score, measure: Measure) {
 function buildMeasureDirections(score: Score, measure: Measure, spanDirections: SpanDirections, initialMeasure: boolean, positionTempos: boolean) {
   const tempoEvents = score.tempoEvents ?? []
   if (positionTempos) tempoEvents.sort((a, b) => a.tick - b.tick)
-  const tempoEventDirections = tempoEvents.map(event => buildTempoDirection(event, event.tick))
+  const localOpening = !score.tempo && tempoEvents[0]?.tick === 0 &&
+    measure === score.parts[0]?.staves[0]?.measures[0]
+  const tempoEventDirections = tempoEvents.map((event, index) => ({
+    ...(localOpening && index === 0 ? { '@_id': localOpeningTempoId(score.parts) } : {}),
+    ...buildTempoDirection(event, event.tick)
+  }))
   const spans = spanDirections.atMeasureStart.get(measure) ?? []
 
   return [

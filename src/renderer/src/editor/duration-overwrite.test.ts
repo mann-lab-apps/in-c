@@ -47,3 +47,30 @@ it('preserves a grace outside the overwritten range when its accidental source i
   expect(resolveNotePitch(next, voice, { ...tail, pitch: tail.graceNotes[0].pitch })).toEqual({ step: 'F', octave: 4, alter: 1 })
   expect(applyScoreCommand(changed, undo).score).toEqual(score)
 })
+
+it.each(['half','whole'] as const)('refuses a %s overwrite that covers a paired tremolo', value => {
+  const score = createStudioEditingFixture().score
+  const voice = score.parts[0].staves[0].measures[0].voices[0]
+  const [source, first, second] = voice.events
+  voice.tremoloPairs = [{startEventId:first.id,endEventId:second.id,marks:2}]
+  const original = structuredClone(score)
+  const result = buildDurationOverwrite(score,locateEvent(score,source.id),{value,dots:0},()=>'unused')
+  expect(result.command).toBeUndefined()
+  expect(result.reason).toContain('교대 트레몰로를 먼저 해제')
+  expect(score).toEqual(original)
+})
+
+it('shortens a neighboring note without touching the pair or changing the later onset', () => {
+  const score = createStudioEditingFixture().score
+  const voice = score.parts[0].staves[0].measures[0].voices[0]
+  const [source, first, second, later] = voice.events
+  voice.tremoloPairs = [{startEventId:first.id,endEventId:second.id,marks:2}]
+  const original = structuredClone(score)
+  const command = buildDurationCommand(score,{type:'event',eventId:source.id},{value:'eighth',dots:0},()=>'before-pair-rest')
+  expect(command).toBeDefined()
+  const applied = applyScoreCommand(score,command!)
+  const next = applied.score.parts[0].staves[0].measures[0].voices[0]
+  expect(next.events.filter(event=>event.id!==source.id && event.id!=='before-pair-rest')).toEqual([first,second,later])
+  expect(next.tremoloPairs).toEqual(voice.tremoloPairs)
+  expect(applyScoreCommand(applied.score,applied.undo).score).toEqual(original)
+})

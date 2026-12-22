@@ -7,14 +7,15 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { MusicXmlFileSession } from './musicxml-files'
 import { NativeProjectFileSession } from './project-files'
 import { decodeNativeProject } from '../project/schema'
-import { AutosaveFileStore, type AutosaveSnapshot, type MusicXmlOrigin } from './autosave-files'
-import { RecentFileStore, type RecentFileInput, type RecentSaveReceipt } from './recent-files'
+import { AutosaveFileStore, type AutosaveClearRequest, type AutosaveSnapshot, type MusicXmlOrigin } from './autosave-files'
+import { assertSavedScoreFile, RecentFileStore, type RecentFileInput, type RecentSaveReceipt } from './recent-files'
 import { NativeProjectBackupStore } from './project-backups'
 import { savePngExport } from './png-export'
 import { saveBinaryExport } from './binary-export-files'
 import { musicXmlBackupFileName } from './musicxml-backup-name'
 import { configureDesktopBrand } from './desktop-brand'
 import { studioDisplayName } from '../desktop-identity'
+import { savedScoreFileUnavailableMessage, type SavedScoreFileVersion } from '../desktop-save-status'
 
 const openMusicXmlChannel = 'musicxml:open'
 const saveMusicXmlChannel = 'musicxml:save'
@@ -387,7 +388,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle(readAutosaveChannel, async () => {
-  return autosaveFiles.read()
+  return autosaveFiles.read(true)
 })
 
 ipcMain.handle(
@@ -400,6 +401,8 @@ ipcMain.handle(
       project?: AutosaveSnapshot['project']
       allowScoreOnlyFallback?: boolean
       musicXmlOrigin?: MusicXmlOrigin
+      recoveryId?: string
+      recoveryDocumentId?: string
     }
   ) => {
     const snapshot: AutosaveSnapshot = {
@@ -413,12 +416,40 @@ ipcMain.handle(
       }
     }
 
-    return autosaveFiles.write(snapshot, input.allowScoreOnlyFallback === true)
+    const ownership = input.recoveryId
+      ? { recoveryId: input.recoveryId, recoveryDocumentId: input.recoveryDocumentId ?? input.recoveryId }
+      : undefined
+    return autosaveFiles.write(snapshot, input.allowScoreOnlyFallback === true, ownership)
   }
 )
 
-ipcMain.handle(clearAutosaveChannel, async () => {
-  await autosaveFiles.clear()
+async function verifySavedScoreFile(file: SavedScoreFileVersion): Promise<void> {
+  try {
+    await assertSavedScoreFile(file, file.revision)
+  } catch (error) {
+    throw new Error(savedScoreFileUnavailableMessage, { cause: error })
+  }
+}
+
+ipcMain.handle('score-file:verify-save', (_event, file: SavedScoreFileVersion) => verifySavedScoreFile(file))
+
+ipcMain.handle(clearAutosaveChannel, async (_event, input?: AutosaveClearRequest) => {
+  if (!input) return autosaveFiles.clear()
+  const currentDocument = 'expectedRecoveryDocumentId' in input
+  const expected = currentDocument
+    ? { recoveryDocumentId: input.expectedRecoveryDocumentId }
+    : { recoveryId: input.expectedRecoveryId }
+  const { savedFile } = input
+  if (!savedFile) return autosaveFiles.clear(expected)
+  await autosaveFiles.clear(expected, async () => {
+    try {
+      await verifySavedScoreFile(savedFile)
+      return true
+    } catch (error) {
+      if (currentDocument) throw error
+      return false
+    }
+  })
 })
 
 ipcMain.handle(listRecentMusicXmlChannel, async () => readRecentMusicXmlFiles())

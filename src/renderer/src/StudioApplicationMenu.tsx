@@ -52,7 +52,7 @@ export function StudioApplicationMenu({ theme, menus, onFocusIntent, onNavigatio
       // Native activation must stay local; Space is also a global playback shortcut.
       if (!event.metaKey && !event.ctrlKey && !event.altKey) event.stopPropagation()
     }}>
-    {menus.map((menu, index) => <Popover key={menu.id} label={menu.label} triggerLabel={menu.label} triggerKind="quiet" menu
+    {menus.map((menu, index) => <div key={menu.id} data-studio-menu={menu.id}><Popover label={menu.label} triggerLabel={menu.label} triggerKind="quiet" menu
       open={open === menu.id} onOpenChange={value => { if (value) onFocusIntent?.();typeahead.current = { text: '', at: 0 };setOpen(value ? menu.id : undefined) }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -102,6 +102,6 @@ export function StudioApplicationMenu({ theme, menus, onFocusIntent, onNavigatio
           </Button>
         </div>
       })}
-    </Popover>)}
+    </Popover></div>)}
   </nav>
 }

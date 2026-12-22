@@ -4,7 +4,7 @@ import type {PianoSampler} from './piano-sampler'
 import type {PlaybackTimeline} from './timeline'
 const frequency=(pitch:number)=>440*2**((pitch-69)/12)
 function fixture():PlaybackTimeline{return {events:[0,1,2,3].map(n=>({eventId:'note-'+n,partId:'p',staffId:'s',measureId:'m',voiceId:'v',startBeat:n,durationBeats:1,frequency:frequency(60+n),velocityStart:.16,velocityEnd:.16})).concat([{eventId:'bass',partId:'q',staffId:'qs',measureId:'qm',voiceId:'qv',startBeat:0,durationBeats:4,frequency:frequency(48),velocityStart:.16,velocityEnd:.16}]),tempoEvents:[],totalBeats:4}}
-function sampler(){return {context:{currentTime:0},noteOn:vi.fn(),noteOff:vi.fn(),limitNoteAt:vi.fn(),stopAll:vi.fn(),setSustain:vi.fn()}}
+function sampler(){return {context:{currentTime:0},captureSoundingVoices:vi.fn(() => new Map()),noteOn:vi.fn(),noteOff:vi.fn(),limitNoteAt:vi.fn(),stopAll:vi.fn(),setSustain:vi.fn()}}
 const loop={startBeat:1,endBeat:3,label:'선택 구간'}
 beforeEach(()=>vi.useFakeTimers());afterEach(()=>vi.useRealTimers())
 it('excludes the end attack, includes the last duration and clips another part to the boundary',()=>{
@@ -34,7 +34,11 @@ it('queues the next lap on the original audio origin and gives each lap independ
 it('owns a loop pump failure and cancels future work before reporting it',()=>{
  const s=sampler(),error=new Error('Owned loop source failure'),fail=vi.fn(),transport=new PianoTransport(s as unknown as PianoSampler,fail)
  transport.start(fixture(),1,120,{},false,loop);s.noteOn.mockImplementation(()=>{throw error});s.context.currentTime=.4
- vi.advanceTimersByTime(20);expect(fail).toHaveBeenCalledExactlyOnceWith(error);expect(vi.getTimerCount()).toBe(0);expect(s.stopAll).toHaveBeenCalled()
+ vi.advanceTimersByTime(20)
+ expect(fail).toHaveBeenCalledExactlyOnceWith(error, .4, { voices: new Map(), mixer: {} })
+ expect(vi.getTimerCount()).toBe(0)
+ expect(s.captureSoundingVoices.mock.invocationCallOrder[0]).toBeLessThan(s.stopAll.mock.invocationCallOrder.at(-1)!)
+ expect(s.stopAll.mock.invocationCallOrder.at(-1)!).toBeLessThan(fail.mock.invocationCallOrder[0])
 })
 
 it.each([1, 1.5])('finishes the initial loop plan before starting the audio clock at beat %s', fromBeat => {

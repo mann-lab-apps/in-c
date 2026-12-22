@@ -11,13 +11,23 @@ export function preparePartTempoExport(source: Score, projected: Score): Score {
   if (!reference?.length || !target) return projected
   const durations = reference.map(measureDurationTicks)
   const staves = [...source.parts.flatMap(part => part.staves), ...projected.parts[0].staves]
-  // Same counts and lengths imply identical starts. Do not interpolate between
-  // unequal grids or use printed measure numbers as time coordinates.
+  const resolve = createGlobalMeasureResolver(source)
+  // The live projection may match a printed number on a different staff.
+  // On unequal grids retain only the selected part's own anchors, resolving
+  // aliases against the full score before detaching the part.
   if (staves.some(staff => staff.measures.length !== durations.length ||
-    staff.measures.some((measure, index) => measureDurationTicks(measure) !== durations[index]))) return projected
+    staff.measures.some((measure, index) => measureDurationTicks(measure) !== durations[index]))) {
+    const owned = new Set(projected.parts[0].staves.flatMap(staff => staff.measures.map(measure => measure.id)))
+    const tempoEvents = source.tempoEvents.flatMap(event => {
+      const measureId = resolve(event.measureId)
+      if (!measureId || !owned.has(measureId)) return []
+      return [measureId === event.measureId ? event : { ...event, measureId }]
+    })
+    if (!tempoEvents.length && !projected.tempoEvents?.length) return projected
+    return { ...projected, tempoEvents }
+  }
   const indices = new Map(source.parts.flatMap(part => part.staves.flatMap(staff =>
     staff.measures.map((measure, index) => [measure.id, index] as const))))
-  const resolve = createGlobalMeasureResolver(source)
   const tempoEvents = [] as NonNullable<Score['tempoEvents']>
   for (const event of source.tempoEvents) {
     const id = resolve(event.measureId)
@@ -28,4 +38,10 @@ export function preparePartTempoExport(source: Score, projected: Score): Score {
   }
   // Preserve the source order, including multiple instructions at the same tick.
   return { ...projected, tempoEvents }
+}
+
+export function describePartTempoOmission(source: Score, part: Score | undefined): string {
+  return part && (part.tempoEvents?.length ?? 0) < (source.tempoEvents?.length ?? 0)
+    ? ' 마디 구성이 달라 다른 파트의 위치별 빠르기는 이 사본에 포함되지 않았습니다.'
+    : ''
 }

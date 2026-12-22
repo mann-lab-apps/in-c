@@ -158,6 +158,18 @@ export function createLoopPianoCommands(timeline: PlaybackTimeline, fromBeat: nu
   return createPianoCommands(bounded, fromBeat, bpm, mixer, continuation, previousMixer)
 }
 
+export interface PianoPause {
+  voices?: ReadonlyMap<string, PianoVoicePosition>
+  mixer?: PianoMixer
+}
+
+// A manual lift must leave held keys and voices caught by a written pedal intact.
+export function writtenPedalHolds(voices?: ReadonlyMap<string, PianoVoicePosition>) {
+  if (!voices?.size) return undefined
+  const written = new Map([...voices].filter(([, voice]) => voice.writtenHold))
+  return written.size ? written : undefined
+}
+
 export class PianoTransport {
   private timer?: ReturnType<typeof setInterval>
   private cursor = 0
@@ -168,17 +180,18 @@ export class PianoTransport {
   private mixer?: PianoMixer
   private scorePedalRelease?: (partId: string, time: number, cycle?: number) => number
 
-  constructor(readonly sampler: PianoSampler,private readonly onError?:(error:unknown)=>void) {}
+  constructor(readonly sampler: PianoSampler,
+    private readonly onError?: (error: unknown, at: number, pause: PianoPause) => void) {}
 
   start(timeline: PlaybackTimeline, fromBeat: number, bpm: number, mixer: PianoMixer, sustain = false,
-    loop?: PracticeLoopRange, pausedSustain?: ReadonlyMap<string, PianoVoicePosition>) {
-    return this.schedule(timeline, fromBeat, bpm, mixer, sustain, loop, sustain ? pausedSustain : undefined)
+    loop?: PracticeLoopRange, pause?: PianoPause) {
+    return this.schedule(timeline, fromBeat, bpm, mixer, sustain, loop,
+      sustain ? pause?.voices : writtenPedalHolds(pause?.voices), undefined, pause?.mixer)
   }
 
   reschedule(timeline: PlaybackTimeline, fromBeat: number, bpm: number, mixer: PianoMixer,
-    sustain: boolean, loop: PracticeLoopRange | undefined, at: number) {
-    const voices = this.currentCycleVoices(this.sampler.captureSoundingVoices(at), at)
-    return this.schedule(timeline, fromBeat, bpm, mixer, sustain, loop, voices, at, this.mixer)
+    sustain: boolean, loop: PracticeLoopRange | undefined, at: number, previous = this.capturePause(at)) {
+    return this.schedule(timeline, fromBeat, bpm, mixer, sustain, loop, previous.voices, at, previous.mixer)
   }
 
   private schedule(timeline: PlaybackTimeline, fromBeat: number, bpm: number, mixer: PianoMixer,
@@ -215,8 +228,16 @@ export class PianoTransport {
     return this.origin
   }
 
-  captureManualSustain(): ReadonlyMap<string, PianoVoicePosition> {
-    const now = this.sampler.context.currentTime
+  capturePause(now = this.sampler.context.currentTime): PianoPause {
+    // Even an empty snapshot matters. Only newly audible parts can start
+    // mid-note if a sample was no longer sounding at the pause.
+    // The cursor stays at the requested beat during the audio start lead.
+    const at = Math.max(now, this.origin)
+    const voices = this.currentCycleVoices(this.sampler.captureSoundingVoices(at, 'pause'), at)
+    return { voices, mixer: this.mixer }
+  }
+
+  captureManualSustain(now = this.sampler.context.currentTime): ReadonlyMap<string, PianoVoicePosition> {
     return this.currentCycleVoices(this.sampler.captureManualSustain(now), now)
   }
 
@@ -235,8 +256,11 @@ export class PianoTransport {
     try {
       this.pump(undefined, undefined, lookahead)
     } catch (error) {
+      // Capture the current lap before stop clears the clock and the sounding layers.
+      const at = this.sampler.context.currentTime
+      const snapshot = this.onError && this.capturePause(at)
       this.stop()
-      if (this.onError) this.onError(error)
+      if (this.onError && snapshot) this.onError(error, at, snapshot)
       else throw error
     }
   }
@@ -273,7 +297,7 @@ export class PianoTransport {
   private releaseNote(command: PianoCommand, id: string, at: number, cycle?: number) {
     const resolve = this.scorePedalRelease
     const partId = command.pedalPartId
-    if (partId && resolve) this.sampler.noteOff(id, at, time => resolve(partId, time, cycle))
+    if (partId && resolve) this.sampler.noteOff(id, at, time => resolve(partId, time, cycle), command.keyReleased)
     else this.sampler.noteOff(id, at)
   }
 

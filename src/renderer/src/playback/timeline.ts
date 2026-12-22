@@ -567,7 +567,12 @@ function createPlaybackTempoEvents(
       edge: event.tick === measure.durationTicks ? 'end' : undefined
     }
     return [{ event, measureStart: measure.startBeat, measureIndex: measure.index, playback }]
-  }).sort((a, b) => a.playback.startBeat - b.playback.startBeat)
+  }).sort((a, b) =>
+    a.playback.startBeat - b.playback.startBeat ||
+    // Editing can append a closing mark after the next bar's opening mark.
+    // Play the closing mark first, retaining source order at the same anchor.
+    Number(b.playback.edge === 'end') - Number(a.playback.edge === 'end')
+  )
   if (!scoreRepeatPlaybackPlan) return sourceEvents.map(item => item.playback)
 
   const initialTempo: TempoMarking = score.tempo ?? { bpm: 120, beatUnit: 'quarter' }

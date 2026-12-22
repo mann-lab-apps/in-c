@@ -7,10 +7,12 @@
   .studio-command-bars > .studio-note-toolbar { padding-block: var(--dd-spacing-xs); }
 }
 .app-shell--start:has(.studio-start) { background: Canvas; color-scheme: light dark; }
-.studio-start { width: min(1120px, 100%); display: grid; align-items: center; min-width: 0; background: var(--dd-surface); }
+/* Recent files replace the empty-state artwork and can introduce a scrollbar. */
+:root:has(.app-shell--start .studio-start) { scrollbar-gutter: stable; background: Canvas; }
+.studio-start { width: min(1120px, 100%); display: grid; align-self: start; min-width: 0; background: var(--dd-surface); }
 .studio-start__content { display: grid; gap: var(--dd-spacing-xl); min-width: 0; }
 .studio-start__feedback { min-width: 0; }
-.studio-welcome { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dd-spacing-lg); }
+.studio-welcome { display: flex; align-items: center; flex-wrap: wrap; gap: var(--dd-spacing-lg); min-block-size: 64px; }
 .studio-start .start-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: var(--dd-spacing-md); min-width: 0; }
 .studio-start-action__content { display: grid; align-content: start; justify-items: start; gap: var(--dd-spacing-sm); min-width: 0; text-align: start; }
 .studio-start .recent-files { display: grid; gap: var(--dd-spacing-sm); min-width: 0; }
@@ -42,7 +44,28 @@
 .studio-result { display: grid; gap: var(--dd-spacing-sm); padding: var(--dd-spacing-md) var(--dd-spacing-xl); overflow-wrap: anywhere; }
 .studio-transfer { min-width: 0; }
 .studio-first-use { min-width: 0; }
-.studio-new-score-form { display: grid; gap: var(--dd-spacing-xl); min-width: 0; }
+.studio-first-use .dd-dialog[open],
+.studio-first-use .dd-dialog-body {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+}
+.studio-first-use .studio-new-score-save-notice {
+  flex: none;
+  margin: 0 0 var(--dd-spacing-md);
+  padding: var(--dd-spacing-sm);
+  border-inline-start: 3px solid var(--dd-action);
+}
+.studio-new-score-form {
+  display: grid;
+  gap: var(--dd-spacing-xl);
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior-y: contain;
+  /* Leave room for the focus ring inside the scroll area. */
+  padding: var(--dd-spacing-sm);
+  margin: calc(-1 * var(--dd-spacing-sm));
+}
 .studio-new-score-templates { display: grid; gap: var(--dd-spacing-md); min-width: 0; }
 .studio-new-score-template-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--dd-spacing-sm); min-width: 0; }
 .studio-new-score-template-content { display: grid; justify-items: start; gap: var(--dd-spacing-xs); text-align: start; min-width: 0; }

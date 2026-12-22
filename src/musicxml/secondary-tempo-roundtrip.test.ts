@@ -62,3 +62,43 @@ it('positions the following tempo at its cursor when an authored mark overrides 
   expect(reopened.tempoEvents?.map(({ tick, bpm }) => [tick, bpm])).toEqual([[0,96],[TICKS_PER_QUARTER,60]])
   expect(serializeMidi(reopened)).toEqual(serializeMidi(score))
 })
+
+it.each(['aligned', 'pickup', 'renumbered'] as const)('copies a numbered tempo only to the same musical position (%s)', kind => {
+  const source = createCreditImageFixture('control')
+  const offset = source.indexOf('<part id="P2">')
+  let secondary = source.slice(offset)
+  if (kind === 'pickup') secondary = secondary
+    .replace('<measure number="1">', '<measure number="1" implicit="yes">')
+    .replace('<duration>16</duration><type>whole</type>', '<duration>8</duration><type>half</type>')
+  if (kind === 'renumbered') secondary = secondary
+    .replace('<measure number="2">', '<measure number="9">')
+    .replace('<measure number="1">', '<measure number="2">')
+  const score = parseMusicXml(source.slice(0, offset) + secondary)
+  // A native measure ID can itself be the generic MusicXML reference.
+  score.parts[0].staves[0].measures[1].id = 'measure-2'
+  score.tempoEvents = [{
+    id: 'primary', measureId: 'measure-2', tick: 0, bpm: 145, beatUnit: 'quarter'
+  }]
+  const original = structuredClone(score)
+  const xml = serializeMusicXml(score)
+  const split = xml.indexOf('<part id="P2">')
+  expect(xml.slice(0, split)).toContain('tempo="145"')
+  expect(xml.slice(split).includes('tempo="145"')).toBe(kind === 'aligned')
+  expect(serializeMidi(parseMusicXml(xml))).toEqual(serializeMidi(score))
+  expect(score).toEqual(original)
+})
+
+it('keeps the complete tempo stack on aligned parts when aliases and concrete IDs mix', () => {
+  const score = parseMusicXml(createCreditImageFixture('control'))
+  const [first, second] = score.parts.map(part => part.staves[0].measures[0])
+  first.id = 'primary-one'
+  score.tempoEvents = [
+    { id: 'earlier', measureId: 'measure-1', tick: 0, bpm: 96, beatUnit: 'quarter' },
+    { id: 'latest', measureId: second.id, tick: 0, bpm: 152, beatUnit: 'quarter', transparent: true }
+  ]
+  const xml = serializeMusicXml(score)
+  const parts = xml.split(/<part id="P[12]">/).slice(1)
+  expect(parts.map(part => [...part.matchAll(/<sound tempo="(\d+)"/g)].map(match => match[1])))
+    .toEqual([['96', '152'], ['96', '152']])
+  expect(serializeMidi(parseMusicXml(xml))).toEqual(serializeMidi(score))
+})

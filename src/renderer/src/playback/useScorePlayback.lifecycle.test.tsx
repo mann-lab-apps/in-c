@@ -22,12 +22,14 @@ vi.mock('./piano-sampler', () => ({ PianoSampler: class {
     return this.pending ??= new Promise<void>(resolve => { this.release = () => { this.ready = true; resolve() } })
   }
 } }))
-vi.mock('./piano-transport', () => ({ PianoTransport: class {
+vi.mock('./piano-transport', async importOriginal => ({
+  ...await importOriginal<typeof import('./piano-transport')>(),
+  PianoTransport: class {
   start = vi.fn(() => 0)
   reschedule = vi.fn((_timeline, _beat, _tempo, _mixer, _sustain, _loop, at: number) => at)
   stop = vi.fn()
   finish = vi.fn()
-  captureManualSustain = vi.fn()
+  capturePause = vi.fn()
   constructor() { state.transports.push(this) }
 } }))
 
@@ -96,13 +98,14 @@ it.each([true, false])('piano.lifecycle retains only an eligible manual hold acr
   await ready(result)
   const transport = state.transports[0]
   const held = new Map([['0:0:0', { offsetSeconds: .37, velocity: 80 }]])
-  transport.captureManualSustain.mockReturnValue(held)
+  const mixer = { p: { muted: false, solo: false, volume: .7 } }
+  transport.capturePause.mockReturnValue({ voices: held, mixer })
   act(() => {
     result.current.setSustain(true)
     state.contexts[0].currentTime = .5
     result.current.pause()
   })
-  expect(transport.captureManualSustain).toHaveBeenCalledOnce()
+  expect(transport.capturePause).toHaveBeenCalledOnce()
   let finish!: () => void
   state.resumes.push(() => new Promise<void>(resolve => { finish = resolve }))
   await act(async () => { result.current.play() })
@@ -118,7 +121,7 @@ it.each([true, false])('piano.lifecycle retains only an eligible manual hold acr
     await act(async () => { finish() })
   }
   expect(transport.start).toHaveBeenCalledTimes(2)
-  expect(transport.start.mock.calls.at(-1)?.slice(4)).toEqual([true, undefined, retain ? held : undefined])
+  expect(transport.start.mock.calls.at(-1)?.slice(4)).toEqual([true, undefined, { voices: retain ? held : undefined, mixer }])
   expect(result.current.status).toBe('playing')
 })
 
@@ -136,11 +139,81 @@ it('piano.lifecycle failed mixer restart stops the cursor and permits retry at t
   expect(result.current.audioError).toBe('')
 })
 
+it.each(['resume', 'prepare', 'schedule'] as const)(
+  'retries an interrupted live mixer change with the voices at %s failure', async phase => {
+    const { result, rerender, score } = setup()
+    await ready(result)
+    const transport = state.transports[0], context = state.contexts[0]
+    const held = { voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 108 }]]), mixer: {} }
+    transport.capturePause.mockReturnValue(held)
+    act(() => result.current.setSustain(true))
+    context.currentTime = .5
+    const fault = new Error(phase)
+    if (phase === 'resume') state.resumes.push(() => Promise.reject(fault))
+    if (phase === 'prepare') vi.spyOn(state.samplers[0], 'preparePitches').mockRejectedValueOnce(fault)
+    if (phase === 'schedule') transport.reschedule.mockImplementationOnce(() => { throw fault })
+    const mix = { 'tie-part': { muted: false, solo: false, volume: .6 } }
+    await act(async () => { rerender({ value: score, mix }) })
+    expect(result.current.audioError).toBe(phase)
+    expect(result.current.status).toBe('paused')
+    expect(result.current.positionBeat).toBeCloseTo(1)
+    expect(frames.size).toBe(0)
+    context.currentTime = 2
+    await act(async () => result.current.play())
+    expect(transport.start.mock.calls.at(-1).slice(1)).toEqual([1, 120, mix, true, undefined, held])
+    expect(result.current.audioError).toBe('')
+  })
+
+it('uses the old clock at a delayed tempo failure and the requested tempo on retry', async () => {
+  const { result } = setup()
+  await ready(result)
+  const transport = state.transports[0], context = state.contexts[0]
+  const held = { voices: new Map([['0:0:0', { offsetSeconds: .75, velocity: 108 }]]), mixer: {} }
+  transport.capturePause.mockReturnValue(held)
+  let reject!: (error: Error) => void
+  state.resumes.push(() => new Promise<void>((_, fail) => { reject = fail }))
+  context.currentTime = .5
+  await act(async () => result.current.setTempo(180))
+  context.currentTime = .75
+  await act(async () => reject(new Error('tempo')))
+  expect(result.current.positionBeat).toBeCloseTo(1.5)
+  expect(transport.capturePause).toHaveBeenCalledWith(.75)
+  await act(async () => result.current.play())
+  expect(transport.start.mock.calls.at(-1).slice(1)).toEqual([1.5, 180, {}, false, undefined, held])
+})
+
+it.each(['stop', 'release'] as const)('honors %s between a failed live change and replay', async action => {
+  const { result } = setup()
+  await ready(result)
+  const transport = state.transports[0]
+  act(() => result.current.setSustain(true))
+  const manual = { offsetSeconds: .4, velocity: 96 }
+  const written = { ...manual, writtenHold: true }
+  transport.capturePause.mockReturnValue({ voices: new Map([['manual', manual], ['written', written]]), mixer: {} })
+  state.contexts[0].currentTime = .4
+  state.resumes.push(() => Promise.reject(new Error('device unavailable')))
+  await act(async () => result.current.setTempo(150))
+  expect(result.current.status).toBe('paused')
+  act(() => {
+    if (action === 'stop') result.current.stop()
+    else {
+      result.current.setSustain(false)
+      result.current.setSustain(true)
+    }
+  })
+  await act(async () => result.current.play())
+  const last = transport.start.mock.calls.at(-1)
+  expect(last[1]).toBeCloseTo(action === 'stop' ? 0 : .8)
+  expect(last[6]).toEqual(action === 'stop' ? undefined : { voices: new Map([['written', written]]), mixer: {} })
+})
+
 it('keeps the running audio clock while live tempo and mixer changes wait for audio', async () => {
   const { result, rerender, score } = setup()
   await ready(result)
   const transport = state.transports[0], context = state.contexts[0]
   const mix = { 'tie-part': { muted: false, solo: false, volume: .5 } }
+  const snapshot = { voices: new Map(), mixer: {} }
+  transport.capturePause.mockReturnValue(snapshot)
   let rejectOlder!: (error: Error) => void
   let acceptLatest!: () => void
   state.resumes.push(
@@ -157,7 +230,7 @@ it('keeps the running audio clock while live tempo and mixer changes wait for au
   context.currentTime = .75
   await act(async () => { acceptLatest() })
   expect(transport.reschedule).toHaveBeenCalledOnce()
-  expect(transport.reschedule.mock.calls[0].slice(1)).toEqual([1.5, 180, mix, false, undefined, .75])
+  expect(transport.reschedule.mock.calls[0].slice(1)).toEqual([1.5, 180, mix, false, undefined, .75, snapshot])
   await act(async () => { rejectOlder(new Error('stale tempo device failure')) })
   expect(transport.reschedule).toHaveBeenCalledOnce()
   expect(result.current.status).toBe('playing')
@@ -176,7 +249,7 @@ it('updates a live setting in the initial lookahead without advancing the first 
   await act(async () => { result.current.playFromEvent('missing-event') })
   context.currentTime = .51
   await act(async () => { result.current.setTempo(150) })
-  expect(transport.reschedule.mock.calls[0].slice(1)).toEqual([0, 150, {}, false, undefined, .53])
+  expect(transport.reschedule.mock.calls[0].slice(1)).toEqual([0, 150, {}, false, undefined, .53, undefined])
 })
 
 it('invalidates a live audio settings response when playback reaches the end', async () => {
@@ -294,4 +367,86 @@ it.each([
   act(() => { state.contexts[0].currentTime = 0.20; result.current.pause() })
   expect(result.current.positionBeat).toBeCloseTo(4 + quarterBpm * 0.20 / 60, 10)
   expect(score).toEqual(before)
+})
+
+it.each(['audio device', 'sample preparation', 'first schedule'])(
+  'retains the paused cursor and voices after a failed %s and an explicit retry', async phase => {
+    const { result } = setup()
+    await ready(result)
+    const transport = state.transports[0]
+    const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 88 }]]), mixer: {} }
+    transport.capturePause.mockReturnValue(snapshot)
+    act(() => {
+      result.current.setSustain(true)
+      state.contexts[0].currentTime = .5
+      result.current.pause()
+    })
+    const event = result.current.activeEvent
+    const error = new Error(phase)
+    if (phase === 'audio device') state.resumes.push(() => Promise.reject(error))
+    if (phase === 'sample preparation') vi.spyOn(state.samplers[0], 'preparePitches').mockRejectedValueOnce(error)
+    if (phase === 'first schedule') transport.start.mockImplementationOnce(() => { throw error })
+    await act(async () => { result.current.play() })
+    expect(result.current.audioError).toBe(phase)
+    expect(result.current.status).toBe('paused')
+    expect(result.current.activeEvent).toBe(event)
+    expect(result.current.positionBeat).toBe(1)
+    expect(frames.size).toBe(0)
+    await act(async () => { result.current.play() })
+    expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
+    expect(result.current.status).toBe('playing')
+    expect(result.current.audioError).toBe('')
+  }
+)
+
+it('cancels partially scheduled piano previews without discarding paused playback', async () => {
+  const { result } = setup()
+  await ready(result)
+  const transport = state.transports[0], piano = state.samplers[0]
+  const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 88, writtenHold: true }]]) }
+  transport.capturePause.mockReturnValue(snapshot)
+  act(() => { state.contexts[0].currentTime = .5; result.current.pause() })
+  piano.stopAll.mockClear()
+  piano.noteOff.mockImplementationOnce(() => { throw new Error('preview scheduling') })
+  await act(async () => { await result.current.previewNote() })
+  expect(result.current.audioError).toBe('preview scheduling')
+  expect(result.current.previewing).toBe(false)
+  expect(piano.stopAll.mock.invocationCallOrder.at(-1)).toBeGreaterThan(piano.noteOff.mock.invocationCallOrder[0])
+  expect(result.current.status).toBe('paused')
+  await act(async () => { result.current.play() })
+  expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
+})
+
+it.each(['stop', 'jumpToStart'] as const)('clears the failed resume on explicit %s', async action => {
+  const { result } = setup()
+  await ready(result)
+  const transport = state.transports[0]
+  transport.capturePause.mockReturnValue({ voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 72 }]]) })
+  act(() => { state.contexts[0].currentTime = .5; result.current.pause() })
+  state.resumes.push(() => Promise.reject(new Error('not ready')))
+  await act(async () => { result.current.play() })
+  expect(result.current.status).toBe('paused')
+  act(() => result.current[action]())
+  await act(async () => { result.current.play() })
+  const last = transport.start.mock.calls.at(-1)
+  expect(last[1]).toBe(0)
+  expect(last[6]).toBeUndefined()
+})
+
+it('ignores an older failed resume after another play took ownership', async () => {
+  const { result } = setup()
+  await ready(result)
+  const transport = state.transports[0]
+  const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .5, velocity: 72 }]]) }
+  transport.capturePause.mockReturnValue(snapshot)
+  act(() => { state.contexts[0].currentTime = .5; result.current.pause() })
+  let reject!: (error: Error) => void
+  state.resumes.push(() => new Promise<void>((_, fail) => { reject = fail }))
+  await act(async () => { result.current.play() })
+  await act(async () => { result.current.play() })
+  await act(async () => { reject(new Error('obsolete')) })
+  expect(result.current.audioError).toBe('')
+  expect(result.current.status).toBe('playing')
+  expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
+  expect(frames.size).toBe(1)
 })

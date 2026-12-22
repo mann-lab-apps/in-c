@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { createEventSelection } from './editor-state'
+import { buildPitchStepCommand, buildAccidentalCommand, buildPitchMovementCommand } from './pitch-editing'
 
 import {
   TICKS_PER_QUARTER,
@@ -34,6 +36,160 @@ const target = {
 }
 
 describe('note input state', () => {
+  it.each([0, 1])('tied re-entry preserves the connection at end %i and refuses an unmatched edit', index => {
+    const f = { step: 'F', octave: 4, alter: 1 } as const
+    const score = scoreWithEvents([
+      createNote({ id: 'from', pitch: f, ties: { start: true } }),
+      createNote({ id: 'to', position: createTimePosition(quarter), pitch: f, ties: { stop: true } }),
+      ...quarterRests(2)
+    ])
+    const before = structuredClone(score)
+    const selection = createEventSelection(score, index === 0 ? 'from' : 'to')
+    const state = createNoteInputState({
+      target, tick: index * quarter, duration: createDuration('quarter'), mode: 'note', accidental: 1
+    })
+    expect(buildSequentialInput(score, state, 'G', idSequence())).toBeUndefined()
+    expect(buildSequentialInput(score, { ...state, mode: 'rest' }, undefined, idSequence())).toBeUndefined()
+    expect(buildPitchStepCommand(score, selection, 'G')).toBeUndefined()
+    expect(buildAccidentalCommand(score, selection, 0)).toBeUndefined()
+    expect(buildPitchMovementCommand(score, selection, 'chromatic', 1)).toBeUndefined()
+    const retry = buildSequentialInput(score, state, 'F', idSequence())!
+    const edit = applyScoreCommand(score, retry.command)
+    expect(readEvents(edit.score)).toEqual(readEvents(before))
+    expect(applyScoreCommand(edit.score, edit.undo).score).toEqual(before)
+    expect(score).toEqual(before)
+  })
+
+  it('keeps attachments on both sides of a barline when re-entering the same tied note', () => {
+    const pitch = { step: 'F', octave: 4, alter: 1 } as const
+    const score = scoreWithEvents([
+      createRest({ id: 'pad', duration: createDuration('half', 1) }),
+      createNote({
+        id: 'from', position: createTimePosition(quarter * 3), pitch, ties: { start: true },
+        lyrics: [{ number: 1, text: '노래', syllabic: 'single' }],
+        graceNotes: [{ pitch: { step: 'E', octave: 4 }, slash: true }]
+      })
+    ])
+    score.parts[0].staves[0].measures.push(createMeasure({
+      id: 'measure-2', number: 2, voices: [createVoice({
+        id: 'voice-1',
+        events: [
+          createNote({ id: 'to', pitch, ties: { stop: true }, articulations: ['tenuto'] }),
+          ...quarterRests(1)
+        ]
+      })]
+    }))
+    const before = structuredClone(score)
+    const state = createNoteInputState({
+      target, tick: quarter * 3, duration: createDuration('half'), mode: 'note', accidental: 1
+    })
+    const input = buildSequentialInput(score, state, 'F', idSequence())!
+    const edit = applyScoreCommand(score, input.command)
+    expect(edit.score).toEqual(before)
+    expect(applyScoreCommand(edit.score, edit.undo).score).toEqual(before)
+  })
+
+  it('tied re-entry cannot reduce a whole chord to its unchanged first pitch', () => {
+    const pitch = { step: 'C', octave: 4 } as const
+    const pitches = [pitch, { step: 'E' as const, octave: 4 }]
+    const score = scoreWithEvents([
+      createNote({ id: 'from', pitch, pitches, ties: { start: true } }),
+      createNote({ id: 'to', position: createTimePosition(quarter), pitch, pitches, ties: { stop: true } }),
+      ...quarterRests(2)
+    ])
+    const state = createNoteInputState({ target, tick: 0, mode: 'note', duration: createDuration('quarter') })
+    expect(buildSequentialInput(score, state, 'C', idSequence())).toBeUndefined()
+    expect(buildPitchStepCommand(score, createEventSelection(score, 'from'), 'C')).toBeUndefined()
+  })
+
+  it.each(['note', 'rest', 'chord'] as const)('re-entry on a %s preserves following chord and grace sounds', kind => {
+    const f = { step: 'F', octave: 4 } as const
+    const a = { step: 'A', octave: 4 } as const
+    const natural = { ...f, alter: 0 } as const
+    const pitches = kind === 'chord' ? [natural, { ...a, alter: -1 as const }] : undefined
+    const score = scoreWithEvents([
+      kind === 'rest' ? createRest({ id: 'lead' }) : createNote({ id: 'lead', pitch: natural, pitches }),
+      createNote({
+        id: 'chord', position: createTimePosition(quarter), pitch: f, pitches: [f, a],
+        graceNotes: [{ pitch: f, slash: true }], articulations: ['accent']
+      }),
+      createNote({ id: 'carry', position: createTimePosition(quarter * 2), pitch: f }),
+      createNote({ id: 'explicit', position: createTimePosition(quarter * 3), pitch: natural })
+    ], 1)
+    const before = structuredClone(score)
+    const state = createNoteInputState({
+      target, tick: 0, mode: 'note', duration: createDuration('quarter'),
+      accidental: kind === 'rest' ? 0 : undefined
+    })
+    const input = buildSequentialInput(score, state, kind === 'rest' ? 'F' : 'G', idSequence())!
+    const edit = applyScoreCommand(score, input.command)
+    const events = readEvents(edit.score)
+    const retained = { ...f, alter: kind === 'rest' ? 1 : 0 }
+
+    expect(events[1]).toMatchObject({
+      id: 'chord', pitch: retained, pitches: [retained, kind === 'chord' ? { ...a, alter: -1 } : a],
+      graceNotes: [{ pitch: retained, slash: true }], articulations: ['accent']
+    })
+    expect(events.slice(2)).toEqual(readEvents(before).slice(2))
+    expect(score).toEqual(before)
+    const undo = applyScoreCommand(edit.score, edit.undo)
+    expect(undo.score).toEqual(before)
+    expect(applyScoreCommand(undo.score, undo.undo).score).toEqual(edit.score)
+  })
+
+  it.each([false, true])('tuplet re-entry protects inherited pitches in preview and commit (nested %s)', nested => {
+    const score = scoreWithEvents([
+      createRest({ id: 'lead' }),
+      createNote({ id: 'after', pitch: { step: 'F', octave: 4 }, position: createTimePosition(quarter) }),
+      ...quarterRests(2)
+    ])
+    const voice = score.parts[0].staves[0].measures[0].voices[0]
+    if (nested) {
+      const triplet = { actualNotes: 3, normalNotes: 2 }
+      const rests = [0, 1, 2].map(index => createRest({
+        id: 'outer-' + index,
+        position: createTimePosition(index * quarter / 3),
+        duration: { ...createDuration('eighth'), tuplet: triplet }
+      }))
+      voice.events.splice(0, 1, ...rests)
+      voice.tuplets = [{ ...triplet, id: 'outer', eventIds: rests.map(rest => rest.id) }]
+    }
+    const original = structuredClone(score)
+    const state = createNoteInputState({ target, tick: 0, mode: 'note', duration: createDuration('eighth') })
+    const group = beginTupletInput(state, 'input', 3, 2, score)!
+    const ids = idSequence()
+    const first = buildSequentialInput(score, { ...group, accidental: 1 }, 'F', ids)!
+    const second = buildSequentialInput(score, first.nextState, 'F', ids)!
+    const last = buildSequentialInput(score, second.nextState, 'G', ids)!
+    const edit = applyScoreCommand(score, last.command)
+    for (const result of [createTupletInputPreviewScore(score, second.nextState), edit.score]) {
+      expect(readEvents(result).slice(0, 2)).toMatchObject([1, 1].map(alter => ({ pitch: { alter } })))
+      expect(readEvents(result).find(e => e.id === 'after')).toMatchObject({ pitch: { alter: 0 } })
+    }
+    expect(score).toEqual(original)
+    expect(applyScoreCommand(edit.score, edit.undo).score).toEqual(original)
+  })
+
+  it('same-span re-entry keeps the selected note attachments when replacing a chord', () => {
+    const pitch = { step: 'C', octave: 4 } as const
+    const marks = {
+      lyrics: [{ number: 1, text: '도', syllabic: 'single' as const }],
+      graceNotes: [{ pitch, slash: true }], tremolo: { type: 'single' as const, marks: 2 as const },
+      articulations: ['staccato' as const], ornaments: ['trill' as const]
+    }
+    const score = scoreWithEvents([
+      createNote({ id: 'lead', pitch, pitches: [pitch, { step: 'E', octave: 4 }], ...marks }),
+      ...quarterRests(1)
+    ])
+    const state = createNoteInputState({ target, tick: 0, mode: 'note', duration: createDuration('quarter') })
+    const input = buildSequentialInput(score, state, 'D', idSequence())!
+    const edit = applyScoreCommand(score, input.command)
+    const changed = readEvents(edit.score)[0]
+    expect(changed).toMatchObject({ id: 'lead', pitch: { step: 'D', octave: 4 }, ...marks })
+    expect(changed).not.toHaveProperty('pitches', expect.any(Array))
+    expect(applyScoreCommand(edit.score, edit.undo).score).toEqual(score)
+  })
+
   it.each([
     { source: 'rest', mode: 'note', breathMark: 'breath' },
     { source: 'note', mode: 'rest', breathMark: 'caesura' },
@@ -310,6 +466,45 @@ describe('note input state', () => {
     expect({score,state}).toEqual(original)
   })
 
+  it.each([3, 5])('checks inherited accidentals before staging or committing a %i-note group', count => {
+    const score = createScore()
+    const state = beginTupletInput(createNoteInputState({
+      target, tick: 0, duration: createDuration('eighth'), mode: 'note',
+      lastPitch: { step: 'F', octave: 9 }
+    }), 'upper', count, count === 3 ? 2 : 4)!
+    const ids = idSequence()
+    const first = buildSequentialInput(score, { ...state, accidental: 1 }, 'F', ids)!
+    const second = buildSequentialInput(score, first.nextState, 'F', ids)!
+    const before = structuredClone({ score, second })
+
+    // Both Fs sound sharp. C♭10 would be closer than C♭9, but cannot be saved.
+    expect(buildSequentialInput(score, { ...second.nextState, accidental: -1 }, 'C', ids)).toBeUndefined()
+    expect({ score, second }).toEqual(before)
+    const retry = buildSequentialInput(score, { ...second.nextState, accidental: 0 }, 'F', ids)!
+    const result = retry.pending
+      ? createTupletInputPreviewScore(score, retry.nextState)
+      : applyScoreCommand(score, retry.command).score
+    expect(readEvents(result).slice(0, 3)).toMatchObject([1, 1, 0].map(alter => ({
+      type: 'note', pitch: { step: 'F', octave: 9, alter }
+    })))
+  })
+
+  it('accepts C♭9 after two staged F naturals in G major', () => {
+    const score = scoreWithEvents([createFullMeasureRest({ id: 'span' })], 1)
+    const state = beginTupletInput(createNoteInputState({
+      target, tick: 0, duration: createDuration('eighth'), mode: 'note',
+      lastPitch: { step: 'F', octave: 9, alter: 1 }
+    }), 'natural')!
+    const ids = idSequence()
+    const first = buildSequentialInput(score, { ...state, accidental: 0 }, 'F', ids)!
+    const second = buildSequentialInput(score, first.nextState, 'F', ids)!
+    const third = buildSequentialInput(score, { ...second.nextState, accidental: -1 }, 'C', ids)
+
+    expect(third?.nextState.lastPitch).toEqual({ step: 'C', octave: 9, alter: -1 })
+    const result = applyScoreCommand(score, third!.command)
+    expect(applyScoreCommand(result.score, result.undo).score).toEqual(score)
+  })
+
   it.each(['whole', 'half', 'quarter', 'eighth', '16th'] as const)(
     '[note-input.enter-selected-duration] accepts %s duration for sequential input',
     (value) => {
@@ -430,6 +625,32 @@ describe('note input state', () => {
       tick: 0
     })
     expect(input!.command.type).toBe('voice-events.replace')
+  })
+
+  it.each(['note', 'triplet'])('checks the destination accidental context at a barline for %s input', kind => {
+    const score = twoMeasureScore()
+    const measures = score.parts[0].staves[0].measures
+    measures[0].voices[0].events = [
+      createNote({ id: 'flat', pitch: { step: 'C', octave: 9, alter: -1 }, duration: createDuration('half') }),
+      createNote({
+        id: 'sharp', position: createTimePosition(2 * quarter),
+        pitch: { step: 'F', octave: 9, alter: 1 }, duration: createDuration('half')
+      })
+    ]
+    const state = createNoteInputState({
+      target, tick: 4 * quarter, duration: createDuration('eighth'), mode: 'note'
+    })
+    const start = kind === 'triplet' ? beginTupletInput(state, 'across')! : state
+
+    // Carrying C♭9 into the next bar would incorrectly favour C10 over C♭9.
+    const entry = buildSequentialInput(score, start, 'C', idSequence())!
+    const result = entry.pending
+      ? createTupletInputPreviewScore(score, entry.nextState)
+      : applyScoreCommand(score, entry.command).score
+    expect(result.parts[0].staves[0].measures[1].voices[0].events[0]).toMatchObject({
+      type: 'note', position: { tick: 0 }, pitch: { step: 'C', octave: 9, alter: 0 }
+    })
+    expect(result.parts[0].staves[0].measures[0]).toEqual(measures[0])
   })
 
   it('returns the edited address when an input begins at the previous barline', () => {
@@ -613,6 +834,48 @@ describe('note input state', () => {
     expect(validateMeasureRhythm(measures[0]).isExact).toBe(true)
     expect(validateMeasureRhythm(measures[1]).isExact).toBe(true)
     expect(applyScoreCommand(result.score, result.undo).score).toEqual(score)
+  })
+
+  it.each([
+    { fifths: -2, from: 'B', step: 'E', accidental: undefined, octave: 5, alter: -1 },
+    { fifths: 1, from: 'F', step: 'C', accidental: -1, octave: 5, alter: -1 },
+    // F♯3 and F♯4 are equidistant from C4. Keep the octave chosen for F.
+    { fifths: 1, from: 'C', step: 'F', accidental: undefined, octave: 4, alter: 1 }
+  ] as const)('chooses the nearest sounding octave from $from to $step', ({
+    fifths, from, step, accidental, octave, alter
+  }) => {
+    const score = scoreWithEvents([
+      createNote({ id: 'previous', pitch: { step: from, octave: 4 } }),
+      ...quarterRests(1)
+    ], fifths)
+    const state = createNoteInputState({
+      target, tick: quarter, duration: createDuration('quarter'), mode: 'note', accidental
+    })
+    const input = buildSequentialInput(score, state, step, idSequence())!
+    const result = applyScoreCommand(score, input.command)
+    const pitch = { step, octave, alter }
+
+    expect(readEvents(result.score)[1]).toMatchObject({ type: 'note', pitch })
+    expect(input.nextState.lastPitch).toEqual(pitch)
+    expect(applyScoreCommand(result.score, result.undo).score).toEqual(score)
+  })
+
+  it('checks accidental memory separately for each candidate octave', () => {
+    const score = scoreWithEvents([
+      createNote({ id: 'flat', pitch: { step: 'E', octave: 4, alter: -1 } }),
+      createNote({
+        id: 'reference', position: createTimePosition(quarter),
+        pitch: { step: 'B', octave: 4, alter: -1 }
+      }),
+      ...quarterRests(2)
+    ])
+    const state = createNoteInputState({
+      target, tick: 2 * quarter, duration: createDuration('quarter'), mode: 'note'
+    })
+    const input = buildSequentialInput(score, state, 'E', idSequence())!
+
+    // E♭4 is seven semitones away. The flat on E4 does not apply to E5.
+    expect(input.nextState.lastPitch).toEqual({ step: 'E', octave: 5, alter: 0 })
   })
 
   it('chooses the nearest octave from the preceding note', () => {

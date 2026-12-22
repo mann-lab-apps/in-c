@@ -143,6 +143,23 @@ describe('pitch editing commands', () => {
     expect(applyScoreCommand(result.score, result.undo).score).toEqual(demoScore)
   })
 
+  it('replaces B♭4 with the nearest sounding E♭ in B flat major', () => {
+    const note = createNote({
+      id: 'selected', pitch: { step: 'B', octave: 4 }, duration: createDuration('whole')
+    })
+    const measure = createMeasure({
+      keySignature: { fifths: -2, mode: 'major' }, voices: [createVoice({ events: [note] })]
+    })
+    const score = createScore({ parts: [createPart({ staves: [createStaff({ measures: [measure] })] })] })
+    const command = buildPitchStepCommand(score, { type: 'event', eventId: note.id }, 'E')!
+    const result = applyScoreCommand(score, command)
+
+    expect(locateEvent(result.score, note.id)?.event).toMatchObject({
+      pitch: { step: 'E', octave: 5, alter: -1 }
+    })
+    expect(applyScoreCommand(result.score, result.undo).score).toEqual(score)
+  })
+
   it('[rest-to-note.convert-selected-rest] turns a selected rest into a same-duration note', () => {
     const selection = { type: 'event' as const, eventId: 'rest-half' }
     const command = buildPitchStepCommand(demoScore, selection, 'A')

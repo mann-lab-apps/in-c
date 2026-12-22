@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { deactivateWindow } from './test-window-focus'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -31,6 +32,9 @@ it.each(modifiers.flatMap(modifier => [17, 31].map(draft => ({ modifier, draft }
     for (let n = 0; n < 2; n++) fireEvent.keyDown(field, { key: 's', code: 'KeyS', ...modifier })
     expect(save).not.toHaveBeenCalled(); expect(command).not.toHaveBeenCalled()
     expect(field).toHaveValue(draft); expect(field).toHaveFocus()
+    expect(field).toHaveAccessibleDescription(notice)
+    deactivateWindow(field)
+    expect(command).not.toHaveBeenCalled()
     expect(field).toHaveAccessibleDescription(notice)
     if (draft === 17) expect(field).not.toHaveAttribute('aria-invalid', 'true')
   } finally { dispose() }

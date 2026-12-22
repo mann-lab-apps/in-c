@@ -2,6 +2,7 @@ import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promis
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import type { SavedScoreFileVersion } from '../desktop-save-status'
 import { encodeNativeProject, MAX_PROJECT_BYTES, nativeProjectSchema, scoreSchema, validateNativeProject } from '../project/schema'
 import { LEGACY_TICK_SCALE, rescaleScoreTicks, scoreNeedsExtendedTuplets, scoreNeedsFineTicks } from '../project/tick-resolution'
 import { TICKS_PER_QUARTER } from '../score-core'
@@ -19,6 +20,11 @@ const snapshotSchema = z.strictObject({
   metadata: z.strictObject({ title: z.string().max(8192), updatedAt: z.string().max(64), version: z.string().max(64) })
 })
 export type AutosaveSnapshot = z.infer<typeof snapshotSchema>
+export type RecoveryOwnership = { recoveryId: string; recoveryDocumentId: string }
+type RecoveryMatch = Pick<RecoveryOwnership, 'recoveryId'> | Pick<RecoveryOwnership, 'recoveryDocumentId'>
+export type AutosaveClearRequest =
+  | { expectedRecoveryDocumentId: string; savedFile?: SavedScoreFileVersion }
+  | { expectedRecoveryId: string; savedFile: SavedScoreFileVersion }
 const limit = MAX_PROJECT_BYTES * 2 + 65536
 const temporaryFileName = /^\.autosave-([1-9]\d{0,9})-[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\.tmp$/
 const originFilePattern = /^\.autosave-origin-[\da-f]{64}\.json$/
@@ -88,6 +94,7 @@ async function removeUnusedRecoveryFiles(
 
 export class AutosaveFileStore {
   private pending: Promise<void> = Promise.resolve()
+  private committedRecovery: RecoveryOwnership | undefined
   private readonly musicXmlReplacements = new Map<string, MusicXmlOrigin>()
   private readonly inFlightReplacements = new Set<string>()
   constructor(private readonly path: () => string) {}
@@ -163,7 +170,7 @@ export class AutosaveFileStore {
     return current
   }
 
-  read(): Promise<AutosaveSnapshot | null> {
+  read(trackRecovery = false): Promise<(AutosaveSnapshot & Partial<RecoveryOwnership>) | null> {
     return this.enqueue(async () => {
       try {
         const path = this.path()
@@ -178,7 +185,12 @@ export class AutosaveFileStore {
         delete snapshot.tickRate
         const musicXmlOrigin = await readMusicXmlOrigin(join(dirname(path), originFileName(contents)))
         if (musicXmlOrigin) snapshot.musicXmlOrigin = musicXmlOrigin
-        return snapshot
+        if (!trackRecovery) return snapshot
+        if (!this.committedRecovery) {
+          const recoveryId = randomUUID()
+          this.committedRecovery = { recoveryId, recoveryDocumentId: recoveryId }
+        }
+        return { ...snapshot, ...this.committedRecovery }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
         throw error
@@ -186,7 +198,7 @@ export class AutosaveFileStore {
     })
   }
 
-  write(snapshot: AutosaveSnapshot, allowScoreOnlyFallback = false): Promise<AutosaveSnapshot['metadata']> {
+  write(snapshot: AutosaveSnapshot, allowScoreOnlyFallback = false, ownership?: RecoveryOwnership): Promise<AutosaveSnapshot['metadata']> {
     let wire: AutosaveSnapshot
     try {
       wire = { ...this.validate(snapshot) }
@@ -198,7 +210,7 @@ export class AutosaveFileStore {
     } catch (error) {
       if (!allowScoreOnlyFallback || !snapshot.project) throw error
       // The imported score is still recoverable if its optional project cannot be encoded.
-      return this.write({ score: snapshot.score, metadata: snapshot.metadata, musicXmlOrigin: snapshot.musicXmlOrigin })
+      return this.write({ score: snapshot.score, metadata: snapshot.metadata, musicXmlOrigin: snapshot.musicXmlOrigin }, false, ownership)
     }
     if (!wire.project) {
       const score = scoreSchema.safeParse(wire.score)
@@ -225,15 +237,25 @@ export class AutosaveFileStore {
         await replaceRecoveryFile(join(directory, originFile), JSON.stringify(current))
       }
       await replaceRecoveryFile(path, contents)
+      this.committedRecovery = ownership
       await removeUnusedRecoveryFiles(directory, this.inFlightReplacements, originFile, replacementFile)
       return wire.metadata
     })
   }
 
-  clear(): Promise<void> {
+  clear(expected?: RecoveryMatch, savedFileStillCurrent?: () => Promise<boolean>): Promise<void> {
     return this.enqueue(async () => {
+      const currentDocument = expected && 'recoveryDocumentId' in expected
+      const ownsRecovery = !expected || (currentDocument
+        ? this.committedRecovery?.recoveryDocumentId === expected.recoveryDocumentId
+        : this.committedRecovery?.recoveryId === expected.recoveryId)
+      if (!currentDocument && !ownsRecovery) return
+      // A current save can finish before its first autosave, with another document's recovery on disk.
+      if (savedFileStillCurrent && !await savedFileStillCurrent()) return
+      if (!ownsRecovery) return
       const path = this.path()
       await rm(path, { force: true })
+      this.committedRecovery = undefined
       await removeUnusedRecoveryFiles(dirname(path), this.inFlightReplacements)
     })
   }

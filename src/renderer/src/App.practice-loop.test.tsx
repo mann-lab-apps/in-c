@@ -46,3 +46,25 @@ it('clears old anchors after a real musical edit and does not resurrect them on 
 it('does not persist the rehearsal range across remount',async()=>{
  const {view}=await setup();fireEvent.click(playbackControls().getByRole('button',{name:'연습 루프'}));view.unmount();await setup();expect(playbackControls().getByRole('button',{name:'연습 루프'})).toHaveAttribute('aria-pressed','false');expect(playbackMockState.lastPracticeLoop).toBeUndefined()
 })
+
+it('disables rewind only at a stopped loop start, including a nonzero start', async () => {
+  const { view } = await setup()
+  const { App } = await import('./App')
+  const controls = playbackControls()
+  const loop = controls.getByRole('button', { name: '연습 루프' })
+  const rewind = controls.getByRole('button', { name: '처음으로' })
+  fireEvent.click(loop)
+  expect(playbackMockState.lastPracticeLoop?.startBeat).toBe(1)
+  expect(rewind).toBeEnabled()
+  fireEvent.click(rewind)
+  expect(playbackMockState.jumpToStart).toHaveBeenCalledOnce()
+  playbackMockState.value.positionBeat = 1
+  view.rerender(<App />)
+  expect.soft(rewind).toBeDisabled()
+  playbackMockState.value.status = 'paused'
+  view.rerender(<App />)
+  expect(rewind).toBeEnabled()
+  playbackMockState.value.status = 'stopped'
+  fireEvent.click(loop)
+  expect(rewind).toBeEnabled()
+})

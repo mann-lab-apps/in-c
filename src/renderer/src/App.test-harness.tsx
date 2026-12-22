@@ -721,6 +721,7 @@ vi.mock('./playback/useScorePlayback', async importOriginal => {
 const installPreloadStub = () => {
   window.inC = {
     appName: '띠로리 Studio',
+    verifySavedScoreFile: vi.fn().mockResolvedValue(undefined),
     project: { open: vi.fn().mockResolvedValue(null), save: vi.fn().mockResolvedValue(null), listBackups: vi.fn().mockResolvedValue([]), readBackup: vi.fn() },
     autosave: {
       clear: vi.fn().mockResolvedValue(undefined),

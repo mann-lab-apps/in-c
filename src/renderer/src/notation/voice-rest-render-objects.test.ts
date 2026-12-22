@@ -56,3 +56,25 @@ it.each([['f/4', -1], ['g/5', 1]] as const)('keeps the attached duration dot wit
   expect(newDotStart.x).toBe(oldDotStart.x)
   expect(Dot.getDots(rest)).toHaveLength(1); expect(rest.getTicks().toString()).toBe(ticks)
 })
+
+it('separates a whole rest covering the quarter rest in another voice', () => {
+  const stave = new Stave(0, 0, 400).addClef('treble')
+  const upper = new StaveNote({ keys: ['b/4'], duration: 'qr', stemDirection: 1 })
+  const lower = new StaveNote({ keys: ['d/5'], duration: 'wr', stemDirection: -1 })
+  const voices = [{ voiceId: 'voice-1', notes: [upper] }, { voiceId: 'voice-2', notes: [lower] }]
+  formatNotationVoices(voices.map(({ notes }) =>
+    new Voice({ numBeats: 4, beatValue: 4 }).setMode(Voice.Mode.SOFT).addTickables(notes)
+  ), stave)
+  upper.setStave(stave)
+  lower.setStave(stave)
+  const x = lower.getNoteHeadBeginX()
+  const duration = lower.getTicks().toString()
+  const top = upper.getKeyLine(0)
+  const bottom = lower.getKeyLine(0)
+  expect(clearSameStaffRestHeadCollisions(voices, stave)).toBe(1)
+  expect(upper.getKeyLine(0)).toBe(top)
+  expect(lower.getKeyLine(0)).toBeLessThan(bottom)
+  expect(lower.getNoteHeadBeginX()).toBe(x)
+  expect(lower.getTicks().toString()).toBe(duration)
+  expect(clearSameStaffRestHeadCollisions(voices, stave)).toBe(0)
+})

@@ -23,7 +23,7 @@ class InvalidRecentIndexError extends Error {
   }
 }
 
-async function assertRecentRegistrationTarget(file: RecentScoreFile, expectedRevision?: string): Promise<void> {
+export async function assertSavedScoreFile(file: Pick<RecentScoreFile, 'filePath' | 'format'>, expectedRevision?: string): Promise<void> {
   const { filePath, format } = file
   try {
     if (!(await stat(filePath)).isFile()) throw new Error(`${invalidRecentRegistrationTargetMessage} ${filePath}`)
@@ -53,7 +53,7 @@ export class RecentFileStore {
     return this.enqueue(async () => {
       const rows = [next, ...(await this.read()).filter(row => row.filePath !== next.filePath)].slice(0, 5)
       if (requireExistingFile === true || expectedRevision !== undefined) {
-        await assertRecentRegistrationTarget(next, expectedRevision)
+        await assertSavedScoreFile(next, expectedRevision)
       }
       await this.write(rows)
       return rows

@@ -83,3 +83,38 @@ it('retains the native boundary rejecting unsupported internal zero measure numb
   const { score } = setup();score.parts[0].staves[0].measures[0].number = 0
   expect(() => createNativeProject(score)).toThrow()
 })
+
+it.each(['concrete', 'alias'] as const)('does not rebind a foreign %s tempo by number on unequal grids', kind => {
+  const { score, target, projected } = setup()
+  const first = target.staves[0].measures[0]
+  first.timing = { type: 'pickup', durationTicks: TICKS_PER_QUARTER }
+  first.voices[0].events[0].duration = { value: 'quarter', dots: 0 }
+  const primary = score.parts[0].staves[0].measures[1]
+  if (kind === 'concrete') primary.id = 'measure-2'
+  const foreign = { ...score.tempoEvents![0], measureId: 'measure-2' }
+  const local = { ...foreign, id: 'local', measureId: first.id, bpm: 99 }
+  score.tempoEvents = [local, foreign]
+  const before = structuredClone(score)
+  const second = target.staves[0].measures[1]
+  for (const measureId of [foreign.measureId, second.id]) {
+    const part = { ...projected, tempoEvents: [local, { ...foreign, measureId }] }
+    const result = preparePartTempoExport(score, part)
+    expect(result.tempoEvents).toEqual([local])
+    expect(createPlaybackTimeline(result).tempoEvents.map(e => [e.startBeat, e.quarterBpm])).toEqual([[0, 99]])
+    expect(part.tempoEvents).toHaveLength(2)
+  }
+  expect(score).toEqual(before)
+})
+
+it('keeps a concrete secondary anchor even when it looks like a primary alias', () => {
+  const { score, target, projected } = setup()
+  const first = target.staves[0].measures[0]
+  first.timing = { type: 'pickup', durationTicks: TICKS_PER_QUARTER }
+  first.voices[0].events[0].duration = { value: 'quarter', dots: 0 }
+  first.id = 'measure-2'
+  first.number = 9
+  score.tempoEvents![0].measureId = first.id
+  const result = preparePartTempoExport(score, projected)
+  expect(result.tempoEvents).toEqual(score.tempoEvents)
+  expect(createPlaybackTimeline(result).tempoEvents[0].startBeat).toBe(0)
+})

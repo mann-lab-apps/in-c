@@ -1,5 +1,5 @@
 import {
-  Dot, Formatter, Fraction, GraceNoteGroup, Modifier, Stave, StaveNote,
+  BoundingBox, Dot, Formatter, Fraction, GraceNoteGroup, Modifier, Stave, StaveNote,
   type GraceNote, type ModifierContext, type Note, type Voice
 } from 'vexflow'
 import { readScoreVoiceNumber } from '../../../score-core/voice-order'
@@ -18,6 +18,16 @@ export class StaffGraceNoteGroup extends GraceNoteGroup {
     this.layoutAnchor = anchor
     this.precedingWidth = precedingWidth
     this.closingWidth = closingWidth
+  }
+
+  override getBoundingBox(): BoundingBox {
+    // VexFlow merges each modifier into the host's transparent pointer rect.
+    // The default group box starts at the SVG origin, covering earlier notes.
+    const [first, ...remaining] = this.getGraceNotes()
+    if (!this.isRendered() || !first) return super.getBoundingBox()
+    const bounds = BoundingBox.copy(first.getBoundingBox())
+    for (const grace of remaining) bounds.mergeWith(grace.getBoundingBox())
+    return bounds
   }
 
   override getWidth(): number {

@@ -100,13 +100,21 @@ export function buildTieCommand(
   eventId: string,
   enabled: boolean
 ): ScoreCommand | undefined {
+  return buildTieCommandResult(score, eventId, enabled).command
+}
+
+export function buildTieCommandResult(
+  score: Score,
+  eventId: string,
+  enabled: boolean
+): { command?: ScoreCommand; blockedByAlternatingTremolo?: true } {
   const events = flattenVoiceEvents(score)
   const endpoints = enabled
     ? resolveTieCreationEndpoints(events, eventId)
     : resolveTieRemovalEndpoints(events, eventId)
 
   if (!endpoints) {
-    return undefined
+    return {}
   }
 
   const { from, to } = endpoints
@@ -118,7 +126,12 @@ export function buildTieCommand(
       ? !isAdjacentEqualPitch(from, to) || !sameWholeChordPitches(from, to)
       : !from.event.ties?.start || !to.event.ties?.stop)
   ) {
-    return undefined
+    return {}
+  }
+
+  if (enabled && [from, to].some(({ voice, event }) => voice.tremoloPairs?.some(pair =>
+    pair.startEventId === event.id || pair.endEventId === event.id))) {
+    return { blockedByAlternatingTremolo: true }
   }
 
   const fromNote = from.event
@@ -127,7 +140,7 @@ export function buildTieCommand(
   const nextTo = withTieFlag(toNote, 'stop', enabled)
 
   if (sameVoiceAddress(from.address, to.address)) {
-    return {
+    const command: ScoreCommand = {
       type: 'voice-events.replace',
       target: from.address,
       events: sortVoiceEvents(
@@ -141,15 +154,17 @@ export function buildTieCommand(
       ),
       editedEventId: fromNote.id
     }
+    return { command }
   }
 
-  return {
+  const command: ScoreCommand = {
     type: 'score.batch',
     commands: [
       replaceNoteCommand(from, nextFrom),
       replaceNoteCommand(to, nextTo)
     ]
   }
+  return { command }
 }
 
 function resolveTieCreationEndpoints(
@@ -268,9 +283,17 @@ function isAdjacentEqualPitch(
   )
 }
 
+type PitchLocation = Pick<EventLocation, 'event' | 'measure' | 'voice'>
+
+// Editing an existing endpoint must preserve every chord member, even when
+// importing legacy projects permits a tie on the primary pitch alone.
+export function preservesTiePitches(from: PitchLocation, to: PitchLocation): boolean {
+  return sameWholeChordPitches(from, to) || sameEnharmonicSinglePitch(from, to)
+}
+
 // Imported single notes can sustain one sounding pitch across a spelling
 // change. Tie creation still uses the editor's existing written-pitch rule.
-function sameEnharmonicSinglePitch(from: EventLocation, to: EventLocation): boolean {
+function sameEnharmonicSinglePitch(from: PitchLocation, to: PitchLocation): boolean {
   if (
     from.event.type !== 'note' || to.event.type !== 'note' ||
     (from.event.pitches?.length ?? 0) > 1 || (to.event.pitches?.length ?? 0) > 1
@@ -286,9 +309,9 @@ function sameEnharmonicSinglePitch(from: EventLocation, to: EventLocation): bool
     transpositionSemitones(from.measure) === transpositionSemitones(to.measure)
 }
 
-function sameWholeChordPitches(from: EventLocation, to: EventLocation): boolean {
+function sameWholeChordPitches(from: PitchLocation, to: PitchLocation): boolean {
   if (from.event.type !== 'note' || to.event.type !== 'note') return false
-  const keys = (note: Note, location: EventLocation): string[] =>
+  const keys = (note: Note, location: PitchLocation): string[] =>
     (note.pitches?.length ? note.pitches : [note.pitch]).map(pitch => {
       const resolved = resolveNotePitch(location.measure, location.voice, { ...note, pitch })
       return `${resolved.step}/${resolved.octave}/${resolved.alter}`

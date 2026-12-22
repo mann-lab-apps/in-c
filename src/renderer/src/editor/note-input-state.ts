@@ -13,10 +13,11 @@ import {
   createVoice,
   decomposeDurationTicks,
   durationToTicks,
-  effectiveAlterAt,
+  findTremoloPairForEvent,
   isFlatCompoundTupletMember,
   measureDurationTicks,
-  nearestPitch,
+  nearestPitchAt,
+  preserveFollowingPitchSounds,
   resolveNotePitch,
   sortVoiceEvents,
   type Duration,
@@ -92,6 +93,19 @@ export function currentCompoundInputRest(score: Score, state: NoteInputState | u
   if (!state || state.tupletInput) return undefined
   const voice = locateInputVoice(score, state.target)?.voice
   return voice && compoundTupletRest(voice, voice.events.find(event => event.position.tick === state.tick))
+}
+
+export function hasTieAtInput(score: Score, state: NoteInputState): boolean {
+  const voice = locateInputVoice(score, state.target)?.voice
+  const event = voice?.events.find(candidate => candidate.position.tick === state.tick)
+  return event?.type === 'note' && Boolean(event.ties?.start || event.ties?.stop)
+}
+
+export function currentInputTremoloPair(score: Score, state: NoteInputState | undefined) {
+  if (!state) return undefined
+  const voice = locateInputVoice(score, state.target)?.voice
+  const event = voice?.events.find(candidate => candidate.position.tick === state.tick)
+  return event && findTremoloPairForEvent(voice, event.id)
 }
 
 export function beginTupletInput(
@@ -246,7 +260,10 @@ function planNestedTuplet(
     ? { ...group, eventIds: group.eventIds.flatMap(id => id === rest.id ? eventIds : [id]) }
     : group)
   tuplets.push({ id: groupId, parentId: target.parentId, actualNotes: input.actualNotes, normalNotes: input.normalNotes, eventIds })
-  return { events: sortVoiceEvents(events), tuplets, lastPitch, lastEventId: eventIds.at(-1)!, nextTick: state.tick + stepTicks * input.actualNotes }
+  return {
+    events: preserveFollowingPitchSounds(location.measure, location.voice, sortVoiceEvents(events), state.tick),
+    tuplets, lastPitch, lastEventId: eventIds.at(-1)!, nextTick: state.tick + stepTicks * input.actualNotes
+  }
 }
 
 export function createTupletInputPreviewScore(
@@ -378,7 +395,7 @@ export function createTupletInputPreviewScore(
   }
 
   return replaceWorkingVoiceContent(score, state.target, {
-    events: sortVoiceEvents([...workingEvents]),
+    events: preserveFollowingPitchSounds(location.measure, location.voice, workingEvents, state.tick),
     tuplets: [
       ...(location.voice.tuplets ?? []),
       {
@@ -391,11 +408,19 @@ export function createTupletInputPreviewScore(
   })
 }
 
+// A note crossing a barline is re-entered one segment at a time.
+function sameSpanNoteAttachments(event: VoiceEvent, duration: Duration) {
+  if (event.type !== 'note' || durationToTicks(event.duration) !== durationToTicks(duration)) return undefined
+  const { lyrics, articulations, graceNotes, ornaments, tremolo } = event
+  return { lyrics, articulations, graceNotes, ornaments, tremolo }
+}
+
 export function buildSequentialInput(
   score: Score,
   state: NoteInputState,
   step: PitchStep | undefined,
-  createId: (kind: 'event' | 'measure') => string
+  createId: (kind: 'event' | 'measure') => string,
+  onTremoloConflict?: () => void
 ): SequentialInputResult | undefined {
   // Keep normal entry and pending tuplet previews inside the native project's
   // existing pitch contract (-1..9). Reject, rather than silently changing pitch
@@ -403,23 +428,43 @@ export function buildSequentialInput(
   const location = locateInputVoice(score, state.target)
   if (!location) return undefined
   const event = location.voice.events.find(candidate => candidate.position.tick === state.tick)
+  const measureTicks = measureDurationTicks(location.measure)
+  // Enter the destination bar before checking its key and accidental history.
+  if (!event && state.tick === measureTicks && location.voice.events.length > 0) {
+    if (state.mode === 'note' && !step) return undefined
+    return buildSequentialInputAfterMeasureEnd(score, state, step, createId, location, onTremoloConflict)
+  }
+
   const inputRest = state.tupletInput ? undefined : compoundTupletRest(location.voice, event)
   const duration = inputRest?.duration ?? state.duration
+  // Preview and commit add members one at a time. Range validation needs the
+  // same accidental history without modifying the score or allocating real IDs.
+  const staged = state.tupletInput?.members ?? []
+  const stagedVoice = staged.length ? {
+    ...location.voice,
+    events: location.voice.events.filter(item => item.position.tick < state.tick)
+  } : undefined
+  const pitchLocation = stagedVoice ? { ...location, voice: stagedVoice } : location
   let reference = state.lastPitch
   let pitchTick = state.tick
-  for (const member of [...(state.tupletInput?.members ?? []), {
-    mode: state.mode, step, accidental: state.accidental, duration
-  }]) {
+  const newMember = { mode: state.mode, step, accidental: state.accidental, duration }
+  for (const member of [...staged, newMember]) {
     if (member.mode === 'note' && member.step) {
-      reference = createInputPitch(location, member.step, pitchTick, member.accidental, reference)
+      reference = createInputPitch(pitchLocation, member.step, pitchTick, member.accidental, reference)
       if (!isPersistablePitch(reference)) return undefined
+      if (stagedVoice && member !== newMember) {
+        stagedVoice.events.push(createNote({
+          id: `pending-${pitchTick}`, position: createTimePosition(pitchTick),
+          duration: member.duration, pitch: reference
+        }))
+      }
     }
     pitchTick += durationToTicks(member.duration)
   }
   if (location.voice.events.length === 0) {
     if (state.tick !== 0 || state.tupletInput || state.duration.tuplet ||
       (state.mode === 'note' && !step) ||
-      (state.mode === 'rest' && durationToTicks(state.duration) > measureDurationTicks(location.measure))) return undefined
+      (state.mode === 'rest' && durationToTicks(state.duration) > measureTicks)) return undefined
 
     // Explicit entry into an authored empty voice uses the normal rhythm planner
     // for duration/remainder/caret rules. Only the user's resulting events enter
@@ -432,7 +477,7 @@ export function buildSequentialInput(
     // is a private clone; the resulting inserts target only the requested voice.
     const planningMeasure = locateInputVoice(working, state.target)!.measure
     planningMeasure.voices = planningMeasure.voices.filter(voice => voice.events.length > 0)
-    const planned = buildSequentialInput(working, state, step, createId)
+    const planned = buildSequentialInput(working, state, step, createId, onTremoloConflict)
     if (!planned) return undefined
     const commands = planned.command.type === 'score.batch' ? planned.command.commands : [planned.command]
     const preserveAppendVoices = (command: ScoreCommand): ScoreCommand => {
@@ -460,18 +505,6 @@ export function buildSequentialInput(
     return buildTupletSequentialInput(score, state, step, createId)
   }
 
-  const measureTicks = measureDurationTicks(location.measure)
-
-  if (!event && state.tick === measureTicks) {
-    return buildSequentialInputAfterMeasureEnd(
-      score,
-      state,
-      step,
-      createId,
-      location
-    )
-  }
-
   if (!event || (state.mode === 'note' && !step)) {
     return undefined
   }
@@ -494,7 +527,8 @@ export function buildSequentialInput(
           step!,
           createId,
           location,
-          event.id
+          event.id,
+          onTremoloConflict
         )
       : undefined
   }
@@ -515,6 +549,7 @@ export function buildSequentialInput(
         position: event.position,
         duration,
         pitch,
+        ...sameSpanNoteAttachments(event, duration),
         fermata: inputRest?.fermata,
         breathMark: inputRest?.breathMark
       })
@@ -527,7 +562,8 @@ export function buildSequentialInput(
     target: state.target,
     eventId: event.id,
     event: replacement,
-    createId: () => createId('event')
+    createId: () => createId('event'),
+    onTremoloConflict
   })
 
   if (!editCommand) {
@@ -614,16 +650,6 @@ function buildTupletSequentialInput(
   const event = location?.voice.events.find(
     (candidate) => candidate.position.tick === state.tick
   )
-
-  if (!event && state.tick === measureDurationTicks(location.measure)) {
-    return buildSequentialInputAfterMeasureEnd(
-      score,
-      state,
-      step,
-      createId,
-      location
-    )
-  }
 
   const groupEffectiveTicks = tupletInputEffectiveTicks(tupletInput)
   const groupEndTick = state.tick + groupEffectiveTicks
@@ -759,7 +785,7 @@ function buildTupletSequentialInput(
   const contentCommand: ScoreCommand = {
     type: 'voice-content.replace',
     target: state.target,
-    events: finalLocation.voice.events,
+    events: preserveFollowingPitchSounds(location.measure, location.voice, finalLocation.voice.events, state.tick),
     tuplets: [
       ...(location.voice.tuplets ?? []),
       {
@@ -913,7 +939,8 @@ function buildSequentialInputAfterMeasureEnd(
   state: NoteInputState,
   step: PitchStep | undefined,
   createId: (kind: 'event' | 'measure') => string,
-  location: NonNullable<ReturnType<typeof locateInputVoice>>
+  location: NonNullable<ReturnType<typeof locateInputVoice>>,
+  onTremoloConflict?: () => void
 ): SequentialInputResult | undefined {
   const next = ensureNextInputMeasure(score, state.target, location, createId)
 
@@ -933,7 +960,7 @@ function buildSequentialInputAfterMeasureEnd(
     },
     tick: 0
   }
-  const input = buildSequentialInput(workingScore, nextState, step, createId)
+  const input = buildSequentialInput(workingScore, nextState, step, createId, onTremoloConflict)
 
   if (!input) {
     return undefined
@@ -982,7 +1009,8 @@ function buildTiedSequentialInput(
   step: PitchStep,
   createId: (kind: 'event' | 'measure') => string,
   initialLocation: NonNullable<ReturnType<typeof locateInputVoice>>,
-  firstEventId: string
+  firstEventId: string,
+  onTremoloConflict?: () => void
 ): SequentialInputResult | undefined {
   const pitch = createInputPitch(
     initialLocation,
@@ -1060,6 +1088,7 @@ function buildTiedSequentialInput(
         position: event.position,
         duration,
         pitch,
+        ...sameSpanNoteAttachments(event, duration),
         ties:
           hasPrevious || hasNext
             ? {
@@ -1075,7 +1104,8 @@ function buildTiedSequentialInput(
         },
         eventId: event.id,
         event: note,
-        createId: () => createId('event')
+        createId: () => createId('event'),
+        onTremoloConflict
       })
 
       if (!command) {
@@ -1260,25 +1290,14 @@ function createInputPitch(
   referencePitch?: Pitch
 ): Pitch {
   const reference = referencePitch ?? findPreviousPitch(location, tick)
-  const octave = nearestPitch({
-    step,
-    alter: 0,
-    reference
-  }).octave
-  const alter = effectiveAlterAt({
+  return nearestPitchAt({
     measure: location.measure,
     voice: location.voice,
     step,
-    octave,
     tick,
-    override: accidental
+    override: accidental,
+    reference
   })
-
-  return {
-    step,
-    octave,
-    alter
-  }
 }
 
 function findPreviousPitch(

@@ -14,6 +14,20 @@ export function attachManualSpanPointerDrag(container: HTMLElement, options: { r
   const marked = groups().map(node => ({ node, before: node.getAttribute('data-span-draggable') }))
   for (const { node } of marked) node.setAttribute('data-span-draggable', 'true')
   let cancelCurrent: (() => void) | undefined, disposeClick: (() => void) | undefined
+  const suppressOwnClick = (last?: { x: number; y: number }) => {
+    disposeClick?.()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const click = (next: MouseEvent) => {
+      const group = next.target instanceof Element ? next.target.closest<SVGElement>('.notation-span-target') : null
+      const matchesPosition = !last || (Math.abs(next.clientX - last.x) <= 3 && Math.abs(next.clientY - last.y) <= 3)
+      if (next.detail > 0 && group?.dataset.spanId === reference.id && group.dataset.spanKind === reference.kind && matchesPosition) {
+        next.preventDefault(); next.stopImmediatePropagation(); disposeClick?.()
+      }
+    }
+    disposeClick = () => { view.removeEventListener('click', click, true); clearTimeout(timer); disposeClick = undefined }
+    view.addEventListener('click', click, true)
+    if (last) timer = setTimeout(() => disposeClick?.(), 500)
+  }
   const pointerDown = (event: PointerEvent) => {
     cancelCurrent?.(); disposeClick?.()
     if (event.button !== 0 || event.isPrimary === false || event.pointerType && event.pointerType !== 'mouse' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
@@ -25,25 +39,21 @@ export function attachManualSpanPointerDrag(container: HTMLElement, options: { r
     if (!svg || nodes.some(node => node.parentNode !== svg || node.ownerSVGElement !== svg)) return
     let matrix: DOMMatrix, inverse: DOMMatrix
     try { matrix = svg.getScreenCTM()!; inverse = matrix.inverse(); if (!finiteMatrix(matrix) || !finiteMatrix(inverse)) return } catch { return }
-    const transaction = begin(reference, engraving)
+    const initial = { x: event.clientX, y: event.clientY }, pointerId = event.pointerId
+    const transaction = begin(reference, engraving, () => {
+      // The editor has just revealed a draft. Native focus and the matching
+      // click must not close its workspace or take focus back to the score.
+      event.preventDefault(); event.stopPropagation()
+      // End this suppression on the next pointer press, even after a long hold.
+      suppressOwnClick()
+    })
     if (!transaction) return
     event.preventDefault(); event.stopPropagation(); target.focus({ preventScroll: true })
-    const initial = { x: event.clientX, y: event.clientY }, pointerId = event.pointerId
     const original = nodes.map(node => ({ node, transform: node.getAttribute('transform') }))
     let moved = false, ended = false, last = initial
     let plan: ReturnType<typeof planManualSpanTranslation> = { status: 'no-change' }
     const connected = () => container.isConnected && target.isConnected && nodes.every(node => node.isConnected)
     const restore = () => { for (const { node, transform } of original) { if (transform === null) node.removeAttribute('transform'); else node.setAttribute('transform', transform); node.removeAttribute('data-span-dragging'); node.removeAttribute('data-span-drag-invalid') } }
-    const suppressOwnClick = () => {
-      disposeClick?.()
-      let timer: ReturnType<typeof setTimeout>
-      const click = (next: MouseEvent) => {
-        const group = next.target instanceof Element ? next.target.closest<SVGElement>('.notation-span-target') : null
-        if (next.detail > 0 && group?.dataset.spanId === reference.id && group.dataset.spanKind === reference.kind && Math.abs(next.clientX - last.x) <= 3 && Math.abs(next.clientY - last.y) <= 3) { next.preventDefault(); next.stopImmediatePropagation(); disposeClick?.() }
-      }
-      disposeClick = () => { view.removeEventListener('click', click, true); clearTimeout(timer); disposeClick = undefined }
-      view.addEventListener('click', click, true); timer = setTimeout(() => disposeClick?.(), 500)
-    }
     const finish = (commit: boolean) => {
       if (ended) return
       ended = true; cancelCurrent = undefined
@@ -53,7 +63,7 @@ export function attachManualSpanPointerDrag(container: HTMLElement, options: { r
       view.removeEventListener('wheel', wheel, true); view.removeEventListener('scroll', cancel, true); view.removeEventListener('resize', cancel)
       target.removeEventListener('lostpointercapture', lostCapture); restore()
       try { if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId) } catch { /* Detached capture is already cancelled. */ }
-      if (moved) suppressOwnClick()
+      if (moved) suppressOwnClick(last)
       if (commit && moved && connected()) {
         if (plan.status === 'valid') transaction.commit(plan.engraving)
         else if (plan.status === 'out-of-range') transaction.reject('range')

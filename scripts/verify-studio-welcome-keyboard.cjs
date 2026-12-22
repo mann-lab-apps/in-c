@@ -14,10 +14,22 @@ ipcMain.handle('project:save', (_e, v) => { projectSaves++; const f = path.join(
 ipcMain.handle('musicxml:save', () => { xmlSaves++; throw Error('Unexpected hidden welcome save') })
 ipcMain.handle('musicxml:open', xmlResult); ipcMain.handle('recent-musicxml:open', xmlResult)
 ipcMain.handle('project:list-backups', () => [])
-ipcMain.handle('recent-musicxml:list', () => [{ ...result(xml), ...(systemWelcome ? {fileName:'아주 긴 한글 제목과 합주 편집 검증을 위한 최근 악보 파일 이름 MusicXML Sketch.musicxml'} : {}), openedAt: '2026-10-26T00:00:00Z' }]); ipcMain.handle('recent-musicxml:add', () => [])
+let pendingRecents
+ipcMain.handle('recent-musicxml:list', async () => {
+  const initial = pendingRecents
+  if (initial) await initial.promise
+  const file = { ...result(xml), ...(systemWelcome ? {fileName:'아주 긴 한글 제목과 합주 편집 검증을 위한 최근 악보 파일 이름 MusicXML Sketch.musicxml'} : {}), openedAt: '2026-10-26T00:00:00Z' }
+  // Include a list tall enough to exercise the scrollbar while checking the action positions.
+  return initial ? [file, ...[1, 2].map(i => ({ ...file, ...result(path.join(out, `score-${i}.musicxml`)) }))] : [file]
+})
+ipcMain.handle('recent-musicxml:add', () => [])
 for (const c of ['autosave:read', 'autosave:write', 'autosave:clear']) ipcMain.handle(c, () => null)
 const run = (fn, arg) => win.webContents.executeJavaScript(`(${fn})(${JSON.stringify(arg) ?? ''})`)
 const settle = () => run(() => document.fonts.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))))
+const welcomeActions = () => run(() => [...document.querySelectorAll('.start-actions button')].map(button => {
+  const { x, y, width, height } = button.getBoundingClientRect()
+  return { label: button.getAttribute('aria-label'), x, y, width, height }
+}))
 const wait = async fn => { const t = Date.now(); while (!await run(fn)) { assert.ok(Date.now() - t < 10000, step); await settle() } }
 const key = async (keyCode, modifiers = []) => { win.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers }); if (keyCode === 'Enter') win.webContents.sendInputEvent({ type: 'char', keyCode: '\r', modifiers }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers }); await settle() }
 const state = () => run(() => ({ welcome: Boolean(document.querySelector('.start-screen')), wizard: Boolean(document.querySelector('dialog[open]')), backup: Boolean(document.querySelector('.studio-backups dialog[open]')), document: document.querySelector('.studio-document')?.textContent, history: document.querySelector('.editor-status')?.textContent.match(/\d+회 수정/)?.[0], inputActive: document.querySelector('.studio-input-context')?.dataset.inputActive, trace: [...globalThis.__welcomeKeyTrace], overflow: document.documentElement.scrollWidth > innerWidth }))
@@ -33,13 +45,28 @@ app.whenReady().then(async () => {
  try {
   for (const width of (process.argv.includes('--probe-only') ? [960] : [960, 1400])) for (const action of cases) {
    step = `${width}:${action}`; scene = path.join(out, `${width}-${action.replaceAll(' ', '-')}`); fs.mkdirSync(scene, { recursive: true }); projectSaves = 0; xmlSaves = 0
-   win.setContentSize(width, 800); await win.loadFile(path.resolve('out/renderer/index.html')); app.focus({ steal: true }); win.focus(); await settle(); await wait(() => Boolean(document.querySelector('.recent-files__list .dd-item-title')))
+   if (action === '새 악보 만들기') pendingRecents = Promise.withResolvers()
+   win.setContentSize(width, 800); await win.loadFile(path.resolve('out/renderer/index.html')); app.focus({ steal: true }); win.focus()
+   await wait(() => Boolean(document.querySelector('.start-actions button')))
+   await settle()
+   const before = pendingRecents && await welcomeActions()
+   pendingRecents?.resolve()
+   pendingRecents = undefined
+   await wait(() => Boolean(document.querySelector('.recent-files__list .dd-item-title')))
+   if (before) {
+     await settle()
+     assert.deepEqual(await welcomeActions(), before, 'Loading recent scores must preserve start button positions')
+   }
    if(systemWelcome && action==='새 악보 만들기') await inspectWelcome(width)
    await run(() => { globalThis.__welcomeKeyTrace = []; window.addEventListener('keydown', e => globalThis.__welcomeKeyTrace.push({ key: e.key, code: e.code, prevented: e.defaultPrevented, target: document.activeElement?.getAttribute('aria-label') || document.activeElement?.textContent.slice(0, 70) })) })
    const tabs = await tabTo(action === 'Enter new score' ? '새 악보 만들기' : action)
    await run(() => { globalThis.__welcomeReturnTarget = document.activeElement })
    fs.writeFileSync(path.join(scene, 'focused.png'), (await win.webContents.capturePage()).toPNG())
-   await key(action === 'Enter new score' ? 'Enter' : 'Space'); const after = await state(); fs.writeFileSync(path.join(scene, 'activation.json'), JSON.stringify(after, null, 2)); fs.writeFileSync(path.join(scene, 'activated.png'), (await win.webContents.capturePage()).toPNG())
+   await key(action === 'Enter new score' ? 'Enter' : 'Space')
+   if (['프로젝트 열기', 'MusicXML 가져오기', 'recent'].includes(action)) {
+     await wait(() => Boolean(document.querySelector('.studio-document') && document.querySelector('.editor-status')))
+   }
+   const after = await state(); fs.writeFileSync(path.join(scene, 'activation.json'), JSON.stringify(after, null, 2)); fs.writeFileSync(path.join(scene, 'activated.png'), (await win.webContents.capturePage()).toPNG())
    assert.equal(after.overflow, false); assert.equal(projectSaves, 0); assert.equal(xmlSaves, 0)
    if (action === '새 악보 만들기' || action === 'Enter new score') {
     assert.equal(after.wizard, true, 'Native Space/Enter on visible welcome new-score button must open the actual wizard')

@@ -73,3 +73,36 @@ it('keeps composition and text/button ownership out of global playback',async()=
   expect(playbackMockState.pause).not.toHaveBeenCalled()
   expect(playbackMockState.lastScore).toEqual(project.score)
 })
+
+it.each(['수동 서스테인 페달', '자연스러운 연주 (시험)', '피아노 음색 들어보기', '음원 정보'])(
+  'piano-focus returns from %s to the paused note before Space resumes',
+  async label => {
+    await setup('note', 'paused')
+    const before = snapshot()
+    const preview = screen.getByTestId('notation-preview')
+    // The preview mock has no focusable notation nodes.
+    const entry = preview.dataset.allEventPitches!.split(',').find(value => value.split(':')[4] === before.selected)!
+    const [partId, staffId, measureId, voiceId, eventId] = entry.split(':')
+    const target = document.createElement('button')
+    target.className = 'notation-event is-selected'
+    Object.assign(target.dataset, {partId, staffId, measureId, voiceId, eventId})
+    target.tabIndex = 0
+    target.scrollIntoView = vi.fn()
+    preview.append(target)
+    const control = label === '음원 정보' ? screen.getByText(label, {selector:'summary'})
+      : screen.getByRole(label === '피아노 음색 들어보기' ? 'button' : 'checkbox', {name:label})
+    control.focus()
+    for (const guard of [{isComposing:true}, {keyCode:229}, {ctrlKey:true}, {metaKey:true}, {altKey:true}]) {
+      fireEvent.keyDown(control, {key:'F6', code:'F6', ...guard})
+      expect(control).toHaveFocus()
+    }
+    fireEvent.keyDown(control, {key:' ', code:'Space'})
+    expect(playbackMockState.play).not.toHaveBeenCalled()
+    fireEvent.keyDown(control, {key:'F6', code:'F6'})
+    expect(target).toHaveFocus()
+    fireEvent.keyDown(target, {key:' ', code:'Space'})
+    expect(playbackMockState.play).toHaveBeenCalledOnce()
+    expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
+    expect(snapshot()).toEqual(before)
+  }
+)

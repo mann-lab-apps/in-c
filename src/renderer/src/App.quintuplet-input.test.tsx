@@ -1,13 +1,21 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import {act,fireEvent,render,screen,within,waitFor} from '@testing-library/react'
-import {it,expect,vi} from 'vitest'
+import {beforeAll,it,expect,vi} from 'vitest'
 import {createScore,createPart,createStaff,createMeasure,createVoice,createFullMeasureRest,validateMeasureRhythm} from '../../score-core'
 import {createNativeProject,encodeNativeProject,decodeNativeProject} from '../../project/schema'
 import {serializeMusicXml,parseMusicXml} from '../../musicxml'
 import {serializeMidi} from './midi/serialize-midi'
 import {registerAppTestHooks,playbackMockState,openStudioWorkspace} from './App.test-harness'
 registerAppTestHooks()
+
+// jsdom lacks the scrolling API used when the pending input cursor moves.
+beforeAll(() => {
+  if (typeof Element.prototype.scrollIntoView === 'function') return
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  return () => { Reflect.deleteProperty(Element.prototype, 'scrollIntoView') }
+})
+
 async function setup(){
  window.history.replaceState({},'', '/?fixture=release-test')
  const project=createNativeProject(createScore({parts:[createPart({staves:[createStaff({measures:[createMeasure({voices:[createVoice({events:[createFullMeasureRest({id:'five-target'})]})]})]})]})]}))

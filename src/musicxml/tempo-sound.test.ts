@@ -28,6 +28,19 @@ function replaceSound(xml:string,index:number,quarter:number){
   return xml.replace(/<sound tempo="[^"]+"\s*\/>/g,value=>current++===index?`<sound tempo="${quarter}"/>`:value)
 }
 
+// Keep the legacy offset inputs independent of the writer's cursor positioning.
+const positionedInput = `<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Solo</part-name></score-part></part-list>
+  <part id="P1"><measure number="1">
+    <attributes><divisions>${LEGACY_TICKS_PER_QUARTER}</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>120</per-minute></metronome></direction-type>
+      <sound tempo="120"/></direction>
+    <direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type>
+      <offset sound="yes">${LEGACY_TICKS_PER_QUARTER}</offset><sound tempo="96"/></direction>
+    ${['C','D','E','F'].map(step => `<note><pitch><step>${step}</step><octave>4</octave></pitch><duration>${LEGACY_TICKS_PER_QUARTER}</duration><type>quarter</type></note>`).join('')}
+  </measure></part>
+</score-partwise>`
+
 describe('MusicXML tempo sound units',()=>{
   it('reports a whole-beat offset difference even when the source units are small decimals', () => {
     const { score } = fixture({ ...cases[0], scope: 'position' })
@@ -56,12 +69,14 @@ describe('MusicXML tempo sound units',()=>{
 
   it.each(['sound','legacy','offset-default','offset-no','override','matched','normal'] as const)('reports unsupported independent tempo semantics for %s without changing the imported model',async kind=>{
     const entry=kind==='sound'?{beatUnit:'half',dots:0,bpm:96,quarter:192,scope:'position'} as const:kind==='legacy'?{beatUnit:'half',dots:1,bpm:96,quarter:288,scope:'position'} as const:{beatUnit:'quarter',dots:0,bpm:96,quarter:96,scope:'position'} as const
-    const {score,index}=fixture(entry);let xml=serializeMusicXml(score)
+    const {score,index}=fixture(entry)
+    let xml = kind === 'sound' || kind === 'legacy' ? serializeMusicXml(score) : positionedInput
     if(kind==='sound'||kind==='legacy')xml=replaceSound(xml,index,kind==='sound'?90:96)
     if(kind==='offset-default'||kind==='matched')xml=xml.replace('<offset sound="yes">','<offset>')
     if(kind==='offset-no')xml=xml.replace('<offset sound="yes">','<offset sound="no">')
     if(kind==='override'||kind==='matched')xml=xml.replace('<sound tempo="96"/>',`<sound tempo="96"><offset>${LEGACY_TICKS_PER_QUARTER*(kind==='override'?2:1)}</offset></sound>`)
     const baseline=parseMusicXml(xml),{score:imported,report}=parseMusicXmlWithReport(xml),unsupported=kind!=='normal'&&kind!=='matched'
+    expect(imported.tempoEvents?.[0].tick).toBe(TICKS_PER_QUARTER)
     expect(imported).toEqual(baseline);expect(serializeMidi(imported)).toEqual(serializeMidi(baseline))
     expect(report.warnings).toHaveLength(unsupported?1:0)
     if(unsupported){

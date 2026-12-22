@@ -35,12 +35,14 @@ import {
   decomposeDurationTicks,
   durationToTicks,
   effectiveAlterAt,
+  findTremoloPairForEvent,
   isCompoundTripletRatio,
   isFlatCompoundTupletMember,
   measureDurationTicks,
   pitchToMidi,
   preserveFollowingPitchSounds,
   resolveTremoloPairs,
+  sameTremoloDuration,
   sameVoiceEvents,
   sortVoiceEvents,
   validateMeasureRhythm,
@@ -97,9 +99,10 @@ interface RangeEditResult {
   blockedByOctaveEndpoint?: boolean
   blockedBySpanAnchor?: boolean
   blockedByLinkedNote?: boolean
+  blockedByOpenTremolo?: boolean
   convertedNoteCount?: number
   deleteBlockedBy?: 'filter-mismatch' | 'tuplet-rest' | 'noncontiguous-range' | 'unchanged-rest'
-  pasteBlockedBy?: 'filtered-measure-range' | 'filtered-measure-start' | 'destination-tie' | 'pasted-tie' | 'tremolo-tie' |
+  pasteBlockedBy?: 'filtered-measure-range' | 'filtered-measure-start' | 'destination-tie' | 'destination-tremolo' | 'pasted-tie' | 'tremolo-tie' |
     'octave-staff-tie' | 'octave-staff-pitch' | 'cut-octave-pitch' | 'cut-transposition' | 'tuplet-boundary' |
     'crossbar-selection' | 'partial-rest-duration' | 'rest-length' | 'measure-run-target'
   mismatchedMeasureIndex?: number
@@ -1262,6 +1265,7 @@ function pasteMeasureRange(
   if (endTick - startTick !== clipboard.durationTicks) {
     return {}
   }
+  if (hasOpenTremoloPair(range)) return { pasteBlockedBy: 'destination-tremolo' }
 
   const selectedIds = new Set(range.events.map((event) => event.id))
   const remainingEvents = range.voice.events.filter((event) => !selectedIds.has(event.id))
@@ -1455,6 +1459,7 @@ function replaceRangeWithRests(
   } = {}
 ): RangeEditResult {
   if (!range) return {}
+  if (hasOpenTremoloPair(range)) return { blockedByOpenTremolo: true }
   const tupletEvents = range.events.filter(event => event.duration.tuplet)
   const notes = range.events.filter(event => event.type === 'note')
   const movingMarks = eventMarks === 'move'
@@ -1688,6 +1693,17 @@ export function isNestedOrCompoundTupletMember(location: EventLocation): boolean
   return isNestedTupletMember(location) || (ratio !== undefined && isCompoundTripletRatio(ratio))
 }
 
+export function findAlternatingTremoloAt(location: EventLocation | undefined): TremoloPair | undefined {
+  if (!location) return undefined
+  const voice = location.measure.voices.find(candidate => candidate.id === location.address.voiceId)
+  return findTremoloPairForEvent(voice, location.event.id)
+}
+
+export function durationChangeTouchesTremolo(location: EventLocation | undefined, duration: Duration): boolean {
+  if (!location || sameTremoloDuration(location.event.duration, duration)) return false
+  return Boolean(findAlternatingTremoloAt(location))
+}
+
 export function buildDurationCommand(
   score: Score,
   selection: EditorSelection,
@@ -1700,7 +1716,7 @@ export function buildDurationCommand(
 
   const location = locateEvent(score, selection.eventId, selection.address)
 
-  if (!location) {
+  if (!location || durationChangeTouchesTremolo(location, duration)) {
     return undefined
   }
 
@@ -2138,7 +2154,7 @@ export function buildTupletGroupCommandResult(
   createId: () => string,
   actualNotes = 3,
   normalNotes = 2
-): { command?: ScoreCommand; blockedByRestNotation?: boolean; blockedBySpanAnchor?: boolean } {
+): { command?: ScoreCommand; blockedByRestNotation?: boolean; blockedBySpanAnchor?: boolean; blockedByTremoloPair?: boolean } {
   const command = buildTupletGroupCandidate(
     score, selection, createId, actualNotes, normalNotes
   )
@@ -2158,6 +2174,10 @@ export function buildTupletGroupCommandResult(
     if ([...(score.hairpins ?? []), ...(score.slurs ?? []), ...(score.octaveShifts ?? [])]
       .some(span => removedIds.has(span.startEventId) || (span.endEventId !== undefined && removedIds.has(span.endEventId)))) {
       return { blockedBySpanAnchor: true }
+    }
+    if (voice?.tremoloPairs?.length) {
+      const nextPairs = new Set(resolveTremoloPairs({ ...voice, events: command.events, tuplets: command.tuplets }))
+      if (resolveTremoloPairs(voice).some(pair => !nextPairs.has(pair))) return { blockedByTremoloPair: true }
     }
   }
   return { command }
@@ -2506,6 +2526,7 @@ export function buildFilteredDeleteResult(
     const location = locateEvent(score, selection.eventId, selection.address)
     if (!location) return {}
     const { event, address } = location
+    if (findAlternatingTremoloAt(location)) return { blockedByOpenTremolo: true }
     if (event.type === 'rest' && event.duration.tuplet) return { deleteBlockedBy: 'tuplet-rest' }
     return { command: buildRhythmDeleteCommand(score, address, event.id) }
   }
@@ -2562,6 +2583,7 @@ function buildRangeDeleteResult(
     if (range.events.every(event => event.type === 'rest')) return { deleteBlockedBy: 'tuplet-rest' }
     return replaceRangeWithRests(score, range)
   }
+  if (hasOpenTremoloPair(range)) return { blockedByOpenTremolo: true }
   if (!isSimpleRange(range.events)) return {}
   if (!isContiguousRange(range.events)) return { deleteBlockedBy: 'noncontiguous-range' }
 

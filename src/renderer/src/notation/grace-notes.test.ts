@@ -1,5 +1,5 @@
-import { expect, it } from 'vitest'
-import { Accidental, GraceNote, GraceNoteGroup, Modifier, Stave, StaveNote, Voice } from 'vexflow'
+import { expect, it, vi } from 'vitest'
+import { Accidental, BoundingBox, GraceNote, GraceNoteGroup, Modifier, Stave, StaveNote, Voice } from 'vexflow'
 import { musicXmlOrderFixture } from '../../../testing/musicxml-order-fixture'
 import { createStaveNote } from './NotationPreview'
 import { formatNotationVoices } from './format-voices'
@@ -8,6 +8,26 @@ import { formatSharedRhythm } from './shared-rhythm-layout'
 import { createNativeProject, encodeNativeProject } from '../../../project/schema'
 import { serializeMidi } from '../midi/serialize-midi'
 import { createDuration, createMeasure, createNote, createRest, createTimePosition, createVoice, TICKS_PER_QUARTER } from '../../../score-core'
+
+it.each([false, true])('keeps a rendered grace pointer box off earlier notes (after %s)', after => {
+  const event = createNote({
+    id: 'host', pitch: { step: 'C', octave: 4 },
+    graceNotes: [
+      { pitch: { step: 'D', octave: 4 }, after: after || undefined },
+      { pitch: { step: 'E', octave: 4 }, after: after || undefined }
+    ]
+  })
+  const voice = createVoice({ events: [event] })
+  const host = createStaveNote(event, createMeasure({ voices: [voice] }), voice, new Set())
+  const group = host.getModifiers().find((m): m is GraceNoteGroup => m instanceof GraceNoteGroup)!
+  const [first, second] = group.getGraceNotes()
+  const firstBox = new BoundingBox(400, 150, 10, 20)
+  vi.spyOn(first, 'getBoundingBox').mockReturnValue(firstBox)
+  vi.spyOn(second, 'getBoundingBox').mockReturnValue(new BoundingBox(412, 144, 9, 25))
+  group.setRendered()
+  expect(group.getBoundingBox()).toEqual(new BoundingBox(400, 144, 21, 26))
+  expect(firstBox).toEqual(new BoundingBox(400, 150, 10, 20))
+})
 
 it.each([0, 1])('attaches real zero-rhythm grace glyphs on staff %i without changing the source or host duration', index => {
   const score=musicXmlOrderFixture('lower-grace'),measure=score.parts[0].staves[index].measures[0],voice=measure.voices[0]

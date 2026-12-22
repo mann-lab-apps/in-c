@@ -653,11 +653,21 @@ export function resolveScoreStructurePreset(
   )
 }
 
+const pickupUnits = [1, 2, 4, 8, 16, 32, 64]
+export const pickupUnitOptions = pickupUnits.map(unit => ({
+  value: String(unit),
+  label: unit === 1 ? '온음표' : `${unit}분음표`
+}))
+
+export function parsePickupCount(text: string): number | undefined {
+  const count = Number(text)
+  return Number.isInteger(count) && count >= 1 && count <= 128 ? count : undefined
+}
+
 // Authoring adapter only: existing timing ticks remain the native representation.
 export function parsePickupDuration(countText: string, unitText: string, nominal: TimeSignature): number | undefined {
-  const count = Number(countText), unit = Number(unitText)
-  if (!countText.trim() || !Number.isInteger(count) || count < 1 || count > 128 ||
-      ![1, 2, 4, 8, 16, 32, 64].includes(unit)) return undefined
+  const count = parsePickupCount(countText), unit = Number(unitText)
+  if (count === undefined || !pickupUnits.includes(unit)) return undefined
   const ticks = timeSignatureDurationTicks({beats: count, beatType: unit})
   return ticks < timeSignatureDurationTicks(nominal) ? ticks : undefined
 }

@@ -9,6 +9,7 @@ import {
   TICKS_PER_QUARTER,
   applyScoreCommand,
   buildTieCommand,
+  buildTieCommandResult,
   collectTiePairs,
   createMeasure,
   createNote,
@@ -22,6 +23,29 @@ import {
 } from './index'
 
 const quarter = TICKS_PER_QUARTER
+
+it('protects the normally preferred previous tie endpoint and still permits the next tie from its other end', () => {
+  const score = tiedFixture(false)
+  const measure = score.parts[0].staves[0].measures[0]
+  measure.timeSignature.beats = 4
+  const notes = ['paired-first', 'paired-stop', 'between', 'next'].map((id,index) => createNote({
+    id, position: createTimePosition(index * quarter), pitch: { step:index === 0 ? 'D' : 'F', octave:4 }
+  }))
+  const voice = measure.voices[0]
+  voice.events = notes
+  voice.tremoloPairs = [{ startEventId:notes[0].id, endEventId:notes[1].id, marks:2 }]
+  expect(buildTieCommandResult(score, notes[2].id, true)).toEqual({ blockedByAlternatingTremolo:true })
+  expect(buildTieCommand(score, notes[2].id, true)).toBeUndefined()
+
+  const allowed = applyScoreCommand(score, buildTieCommand(score, notes[3].id, true)!)
+  expect(collectTiePairs(allowed.score)).toEqual([{fromEventId:notes[2].id,toEventId:notes[3].id}])
+  const changedVoice = allowed.score.parts[0].staves[0].measures[0].voices[0]
+  expect(changedVoice.tremoloPairs).toEqual(voice.tremoloPairs)
+  expect(applyScoreCommand(allowed.score, allowed.undo).score).toEqual(score)
+
+  const remove = applyScoreCommand(allowed.score, buildTieCommand(allowed.score, notes[3].id, false)!)
+  expect(remove.score).toEqual(score)
+})
 
 describe('score-core ties', () => {
   it.each(['same-gap', 'same-overlap', 'boundary-gap', 'boundary-offset'] as const)(

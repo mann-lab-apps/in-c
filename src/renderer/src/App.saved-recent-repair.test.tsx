@@ -13,8 +13,12 @@ import { createPracticeLoopFixture } from '../../testing/practice-loop-fixture'
 import { concertPartFixture } from '../../testing/concert-part-fixture'
 import { createVoiceMoveFixture } from '../../testing/voice-move-fixture'
 import { singleHarmonyFixture } from '../../testing/single-harmony-fixture'
-import { createNote, TICKS_PER_QUARTER } from '../../score-core'
-import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { applyScoreCommand, createNote, createRest, TICKS_PER_QUARTER } from '../../score-core'
+import { buildTupletGroupCommandResult } from './editor/editor-state'
+import {
+  chooseSpanEndpoint, chooseSpanReference, expectSpanEndpoint, openNotationSettings, openStudioWorkspace,
+  playbackMockState, registerAppTestHooks
+} from './App.test-harness'
 
 vi.mock('./image-export/raster', () => ({
   rasterizePngPages: async () => ({ pages: [{ pageNumber: 1, bytes: new Uint8Array([137, 80, 78, 71]) }], totalPages: 1 })
@@ -104,6 +108,543 @@ it.each([
   expect(playbackMockState.lastScore).toEqual(moved)
   expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
   expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['native', 'duration', 'Escape'],
+  ['xml', 'dot', 'Enter']
+] as const)('keeps the %s score and registration when a pending tempo blocks %s', async (format, operation, resolution) => {
+  const { file, registration, save } = await openRecoveredAndSave(format, createVoiceMoveFixture(true))
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  fireEvent.click(screen.getByRole('button', { name: 'moving 선택' }))
+  fireEvent.click(screen.getByRole('button', { name: '도구' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: '선택 음표 성부 이동' }))
+  fireEvent.click(screen.getByRole('button', { name: '선택 음표를 성부로 옮기기' }))
+  const moved = playbackMockState.lastScore!
+  const preview = screen.getByTestId('notation-preview')
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const invoke = () => {
+    if (operation === 'duration') {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      canvas.focus()
+      fireEvent.keyDown(canvas, { key: '4', code: 'Digit4' })
+    } else {
+      const button = screen.getByRole('button', { name: '점 추가' })
+      button.focus()
+      fireEvent.click(button)
+    }
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(moved)
+  expect(status).toHaveTextContent(guidance)
+  expect(preview).toHaveAttribute('data-selected-event-id', 'moving')
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  expect(status).not.toHaveTextContent(guidance)
+  const beforeEdit = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  expect(status).toHaveTextContent(registered)
+  const measure = edited.parts[0].staves[0].measures[0]
+  expect(measure.voices[0]).toEqual(beforeEdit.parts[0].staves[0].measures[0].voices[0])
+  expect(edited.parts[0].staves[0].measures.slice(1)).toEqual(beforeEdit.parts[0].staves[0].measures.slice(1))
+  expect(edited.parts[1]).toEqual(beforeEdit.parts[1])
+  expect(measure.voices[1].events.find(event => event.id === 'moving')?.duration).toMatchObject(
+    operation === 'duration' ? { value: 'eighth', dots: 0 } : { value: 'quarter', dots: 1 }
+  )
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(beforeEdit)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['native', 'pitch movement', 'Escape'],
+  ['xml', 'chord accidental', 'Enter'],
+  ['native', 'enharmonic respelling', 'Escape'],
+  ['xml', 'pitch letter', 'Enter'],
+  ['native', 'add chord member', 'Escape']
+] as const)('keeps the %s score and registration when a position tempo draft blocks %s', async (format, operation, resolution) => {
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const source = voices[0].events[1]
+  if (source.type !== 'note') throw new Error('Expected the moving note fixture')
+  if (operation === 'chord accidental') {
+    const primary = { ...source.pitch, alter: 0 as const }
+    voices[0].events[1] = createRest({ id: 'chord-origin-rest', position: source.position })
+    voices[1].events = [
+      createRest({ id: 'chord-leading-rest' }),
+      { ...source, pitch: primary, pitches: [primary, { step: 'A', octave: 4 }] },
+      createRest({ id: 'chord-tail-rest', position: { tick: 2 * TICKS_PER_QUARTER }, duration: { value: 'half', dots: 0 } })
+    ]
+  }
+  const { file, registration, save } = await openRecoveredAndSave(format, fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  fireEvent.click(screen.getByRole('button', { name: 'moving 선택' }))
+  if (operation !== 'chord accidental') {
+    fireEvent.click(screen.getByRole('button', { name: '도구' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '선택 음표 성부 이동' }))
+    fireEvent.click(screen.getByRole('button', { name: '선택 음표를 성부로 옮기기' }))
+  }
+  const moved = playbackMockState.lastScore!
+  const preview = screen.getByTestId('notation-preview')
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const shortcuts = {
+    'pitch movement': { key: 'ArrowUp', code: 'ArrowUp' },
+    'enharmonic respelling': { key: 'j', code: 'KeyJ' },
+    'pitch letter': { key: 'g', code: 'KeyG' },
+    'add chord member': { key: 'G', code: 'KeyG', shiftKey: true }
+  }
+  const invoke = () => {
+    if (operation !== 'chord accidental') {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      canvas.focus()
+      fireEvent.keyDown(canvas, shortcuts[operation])
+    } else {
+      const button = screen.getByRole('button', { name: '플랫' })
+      button.focus()
+      fireEvent.click(button)
+    }
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(moved)
+  expect(status).toHaveTextContent(guidance)
+  expect(preview).toHaveAttribute('data-selected-event-id', 'moving')
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  expect(status).not.toHaveTextContent(guidance)
+  const beforeEdit = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  expect(status).toHaveTextContent(registered)
+  const measure = edited.parts[0].staves[0].measures[0]
+  expect(measure.voices[0]).toEqual(beforeEdit.parts[0].staves[0].measures[0].voices[0])
+  expect(edited.parts[0].staves[0].measures.slice(1)).toEqual(beforeEdit.parts[0].staves[0].measures.slice(1))
+  expect(edited.parts[1]).toEqual(beforeEdit.parts[1])
+  const note = measure.voices[1].events.find(event => event.id === 'moving')
+  const expected = {
+    'pitch movement': { pitch: { step: 'F', octave: 4, alter: 2 } },
+    'chord accidental': { pitches: [{ step: 'F', octave: 4, alter: -1 }, { step: 'A', octave: 4, alter: -1 }] },
+    'enharmonic respelling': { pitch: { step: 'G', octave: 4, alter: -1 } },
+    'pitch letter': { pitch: { step: 'G', octave: 4, alter: 0 } },
+    'add chord member': { pitches: [{ step: 'F', octave: 4, alter: 1 }, { step: 'G', octave: 4 }] }
+  }
+  expect(note).toMatchObject(expected[operation])
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(beforeEdit)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['native', 'add tie', 'Escape'],
+  ['xml', 'convert grace note', 'Enter'],
+  ['xml', 'remove tie', 'Escape'],
+  ['native', 'attach grace note', 'Enter'],
+  ['native', 'remove grace note', 'Escape']
+] as const)('keeps the %s score and registration when a position tempo draft blocks %s', async (format, operation, resolution) => {
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const source = createNote({ id: 'source-marking-note', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'F', octave: 4, alter: 0 } })
+  const host = createNote({ id: 'host-marking-note', position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: operation === 'convert grace note' ? 'G' : 'F', octave: 4, alter: 0 } })
+  if (operation === 'remove tie') {
+    source.ties = { start: true }
+    host.ties = { stop: true }
+  }
+  if (operation === 'remove grace note') source.graceNotes = [{ pitch: { step: 'E', octave: 4 }, slash: true }]
+  const selectionId = operation === 'remove tie' ? host.id : source.id
+  voices[1].events = [
+    createRest({ id: 'marking-leading-rest' }), source, host,
+    createRest({ id: 'marking-tail-rest', position: { tick: 3 * TICKS_PER_QUARTER } })
+  ]
+  const { file, registration, save } = await openRecoveredAndSave(format, fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  fireEvent.click(screen.getByRole('button', { name: `${selectionId} 선택` }))
+  const before = playbackMockState.lastScore!
+  const preview = screen.getByTestId('notation-preview')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const invoke = () => {
+    if (operation === 'add tie') {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      canvas.focus()
+      fireEvent.keyDown(canvas, { key: 't', code: 'KeyT' })
+    } else {
+      const buttons = {
+        'convert grace note': '꾸밈음으로 변환, 단축키 Alt+Shift+G',
+        'remove tie': '타이 해제, 단축키 T',
+        'attach grace note': '꾸밈음 추가, 단축키 Alt+G',
+        'remove grace note': '꾸밈음 제거, 단축키 Alt+G'
+      }
+      const button = screen.getByRole('button', { name: buttons[operation] })
+      expect(button).toBeEnabled()
+      button.focus()
+      fireEvent.click(button)
+    }
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(preview).toHaveAttribute('data-selected-event-id', selectionId)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  expect(status).toHaveTextContent(registered)
+  const oldMeasure = ready.parts[0].staves[0].measures[0]
+  const changedMeasure = edited.parts[0].staves[0].measures[0]
+  const editedSource = changedMeasure.voices[1].events.find(event => event.id === source.id)
+  const editedHost = changedMeasure.voices[1].events.find(event => event.id === host.id)
+  expect(changedMeasure.voices[0]).toEqual(oldMeasure.voices[0])
+  expect(edited.parts[0].staves[0].measures.slice(1)).toEqual(ready.parts[0].staves[0].measures.slice(1))
+  expect(edited.parts[1]).toEqual(ready.parts[1])
+  if (operation === 'add tie') {
+    expect(editedSource).toMatchObject({ ties: { start: true } })
+    expect(editedHost).toMatchObject({ ties: { stop: true } })
+  } else if (operation === 'remove tie') {
+    expect(editedSource).toMatchObject({ ties: undefined })
+    expect(editedHost).toMatchObject({ ties: undefined })
+  } else if (operation === 'attach grace note') {
+    expect(editedSource).toMatchObject({ graceNotes: [{ pitch: { step: 'E', octave: 4 }, slash: true }] })
+    expect(editedHost).toEqual(oldMeasure.voices[1].events.find(event => event.id === host.id))
+  } else if (operation === 'remove grace note') {
+    expect(editedSource).toMatchObject({ graceNotes: undefined })
+    expect(editedHost).toEqual(oldMeasure.voices[1].events.find(event => event.id === host.id))
+  } else {
+    expect(editedSource).toBeUndefined()
+    expect(editedHost).toMatchObject({ position: source.position, graceNotes: [{ pitch: source.pitch, slash: true }] })
+    expect(preview).toHaveAttribute('data-selected-event-id', host.id)
+    expect(edited.tempoEvents).toEqual(ready.tempoEvents)
+  }
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  expect(preview).toHaveAttribute('data-selected-event-id', selectionId)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['native', 'apply triplet', 'Escape'],
+  ['xml', 'start quintuplet', 'Enter'],
+  ['native', 'remove triplet', 'Escape'],
+  ['xml', 'finish quintuplet with note', 'Enter'],
+  ['native', 'finish quintuplet with rest', 'Escape']
+] as const)('keeps the %s score and registration when a position tempo draft blocks %s', async (format, operation, resolution) => {
+  const editsTriplet = operation === 'apply triplet' || operation === 'remove triplet'
+  const finishes = operation === 'finish quintuplet with note' || operation === 'finish quintuplet with rest'
+  let fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const eighth = { value: 'eighth', dots: 0 } as const
+  const prefix = createRest({ id: 'tuplet-prefix' })
+  const source = editsTriplet
+    ? createNote({ id: 'tuplet-source', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 }, duration: eighth })
+    : createRest({ id: 'tuplet-source', position: { tick: TICKS_PER_QUARTER } })
+  voices[1].events = editsTriplet
+    ? [prefix, source,
+        createNote({ id: 'tuplet-second', position: { tick: 1.5 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 }, duration: eighth }),
+        createRest({ id: 'tuplet-tail', position: { tick: 2 * TICKS_PER_QUARTER }, duration: { value: 'half', dots: 0 } })]
+    : [prefix, source,
+        createRest({ id: 'tuplet-tail', position: { tick: 2 * TICKS_PER_QUARTER }, duration: { value: 'half', dots: 0 } })]
+  if (operation === 'remove triplet') {
+    const { command } = buildTupletGroupCommandResult(fixture, { type: 'event', eventId: source.id }, () => 'triplet-filled-rest')
+    if (!command) throw new Error('The triplet fixture must be a valid group')
+    fixture = applyScoreCommand(fixture, command).score
+  }
+  const { file, registration, save } = await openRecoveredAndSave(format, fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  fireEvent.click(screen.getByRole('button', { name: `${source.id} 선택` }))
+  const preview = screen.getByTestId('notation-preview')
+  const editorStatus = document.querySelector('.editor-status')
+  const quintupletMenu = () => {
+    fireEvent.click(screen.getByRole('button', { name: '추가' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '다섯잇단음표 입력(5:4)' }))
+  }
+  const typeScoreKey = (key: string) => {
+    const canvas = screen.getByLabelText('악보 캔버스')
+    canvas.focus()
+    fireEvent.keyDown(canvas, { key, code: `Key${key.toUpperCase()}` })
+  }
+  if (finishes) {
+    quintupletMenu()
+    for (const key of ['c', 'd', 'e', 'f']) typeScoreKey(key)
+    expect(editorStatus).toHaveTextContent('다섯잇단음표 4/5')
+  }
+  const before = playbackMockState.lastScore!
+  const selectionBefore = preview.getAttribute('data-selected-event-id')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  const invoke = () => {
+    if (editsTriplet) {
+      const label = operation === 'remove triplet' ? /셋잇단음표 해제/ : /셋잇단음표 적용 또는 입력 준비/
+      fireEvent.click(screen.getByRole('button', { name: label }))
+    } else if (finishes) {
+      typeScoreKey(operation === 'finish quintuplet with rest' ? 'r' : 'g')
+    } else quintupletMenu()
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(editorStatus).not.toHaveTextContent('다섯잇단음표 0/5')
+  if (finishes) expect(editorStatus).toHaveTextContent('다섯잇단음표 4/5')
+  expect(preview.getAttribute('data-selected-event-id')).toBe(selectionBefore)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  expect(status).toHaveTextContent(registered)
+  if (operation === 'start quintuplet') {
+    expect(editorStatus).toHaveTextContent('다섯잇단음표 0/5')
+    expect(playbackMockState.lastScore).toEqual(ready)
+    for (const key of ['c', 'd', 'e', 'f']) {
+      fireEvent.keyDown(window, { key, code: `Key${key.toUpperCase()}` })
+      expect(playbackMockState.lastScore).toEqual(ready)
+    }
+    expect(editorStatus).toHaveTextContent('다섯잇단음표 4/5')
+    fireEvent.keyDown(window, { key: 'g', code: 'KeyG' })
+  }
+  expect(status).toHaveTextContent(registered)
+  const edited = playbackMockState.lastScore!
+  const measure = edited.parts[0].staves[0].measures[0]
+  const group = editsTriplet ? { actualNotes: 3, normalNotes: 2 } : { actualNotes: 5, normalNotes: 4 }
+  if (operation === 'remove triplet') expect(measure.voices[1].tuplets ?? []).toEqual([])
+  else expect(measure.voices[1].tuplets).toEqual([expect.objectContaining(group)])
+  if (operation === 'finish quintuplet with rest') {
+    const lastId = measure.voices[1].tuplets?.[0].eventIds.at(-1)
+    expect(measure.voices[1].events.find(event => event.id === lastId)).toMatchObject({ type: 'rest' })
+  }
+  expect(measure.voices[0]).toEqual(ready.parts[0].staves[0].measures[0].voices[0])
+  expect(edited.parts[0].staves[0].measures.slice(1)).toEqual(ready.parts[0].staves[0].measures.slice(1))
+  expect(edited.parts[1]).toEqual(ready.parts[1])
+  expect(edited.tempoEvents).toEqual(ready.tempoEvents)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  if (!editsTriplet) expect(editorStatus).toHaveTextContent('다섯잇단음표 4/5')
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['native', 'add range slur', 'Escape'],
+  ['xml', 'add range hairpin', 'Enter'],
+  ['native', 'start slur anchor', 'Escape'],
+  ['xml', 'remove range slur', 'Enter'],
+  ['native', 'switch range hairpin', 'Escape'],
+  ['xml', 'remove range hairpin', 'Enter']
+] as const)('keeps the %s score and registration when a position tempo draft blocks %s', async (format, operation, resolution) => {
+  const editsSlur = operation.includes('slur')
+  const startsSlur = operation === 'start slur anchor'
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const startEventId = 'draft-span-start'
+  const endEventId = 'draft-span-end'
+  voices[1].events = [
+    createRest({ id: 'draft-span-prefix' }),
+    createNote({ id: startEventId, position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } }),
+    createNote({ id: endEventId, position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } }),
+    createRest({ id: 'draft-span-tail', position: { tick: 3 * TICKS_PER_QUARTER } })
+  ]
+  const spanEndpoints = { startEventId, endEventId }
+  const existingHairpin = { ...spanEndpoints, id: 'placed-hairpin', type: 'crescendo', endAnchor: 'release', engraving: { placement: 'above', offsetY: 1.25 } } as const
+  if (operation === 'remove range slur') fixture.slurs?.push({ ...spanEndpoints, id: 'placed-slur', number: 2, engraving: { height: 2 } })
+  if (operation === 'switch range hairpin' || operation === 'remove range hairpin') fixture.hairpins = [existingHairpin]
+  const { file, registration, save } = await openRecoveredAndSave(format, fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const select = (eventId: string, shiftKey = false) => fireEvent.click(screen.getByRole('button', { name: `${eventId} 선택` }), { shiftKey })
+  select(startEventId)
+  if (!startsSlur) select(endEventId, true)
+  const preview = screen.getByTestId('notation-preview')
+  const selectedRange = preview.getAttribute('data-selected-event-ids')
+  if (!startsSlur) expect(selectedRange).toBe(`${startEventId},${endEventId}`)
+  const before = playbackMockState.lastScore!
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const canvas = screen.getByLabelText('악보 캔버스')
+  const invoke = () => {
+    if (editsSlur) {
+      canvas.focus()
+      fireEvent.keyDown(canvas, { key: 's', code: 'KeyS' })
+    } else {
+      openNotationSettings('range')
+      const button = screen.getByRole('button', { name: operation === 'switch range hairpin' ? '디미누엔도 헤어핀' : '크레셴도 헤어핀' })
+      expect(button).toBeEnabled()
+      fireEvent.click(button)
+    }
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(preview.getAttribute('data-selected-event-ids')).toBe(selectedRange)
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  if (startsSlur) {
+    expect(status).toHaveTextContent('슬러 시작점을 선택했습니다.')
+    expect(playbackMockState.lastScore).toEqual(ready)
+    fireEvent.keyDown(canvas, { key: 'ArrowRight', code: 'ArrowRight' })
+    expect(preview.getAttribute('data-selected-event-ids')).toBe(`${startEventId},${endEventId}`)
+    invoke()
+  }
+  const edited = playbackMockState.lastScore!
+  expect(status).toHaveTextContent(registered)
+  if (editsSlur) {
+    const expected = operation === 'remove range slur'
+      ? ready.slurs?.filter(slur => slur.id !== 'placed-slur')
+      : [...(ready.slurs ?? []), expect.objectContaining(spanEndpoints)]
+    expect(edited.slurs).toEqual(expected)
+    expect({ ...edited, slurs: ready.slurs }).toEqual(ready)
+  } else {
+    const expected = operation === 'remove range hairpin' ? undefined : operation === 'switch range hairpin'
+      ? [{ ...existingHairpin, type: 'diminuendo' }]
+      : [expect.objectContaining({ ...spanEndpoints, type: 'crescendo' })]
+    expect(edited.hairpins).toEqual(expected)
+    expect({ ...edited, hairpins: ready.hairpins }).toEqual(ready)
+  }
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('retains a finished registration when a confirmed duration edit overwrites a following note', async () => {
+  const { file, registration, score } = await openRecoveredAndSave('native', createVoiceMoveFixture())
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  add.mockResolvedValueOnce([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  await waitFor(() => expect(status).toHaveTextContent(registered))
+
+  const preview = screen.getByTestId('notation-preview')
+  fireEvent.click(within(preview).getByRole('button', { name: 'moving 선택' }))
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const stretch = () => {
+    const canvas = screen.getByLabelText('악보 캔버스')
+    canvas.focus()
+    fireEvent.keyDown(canvas, { key: '6', code: 'Digit6' })
+  }
+
+  stretch()
+  expect(screen.queryByRole('dialog', { name: '뒤 음표를 덮어쓸까요?' })).not.toBeInTheDocument()
+  expect(playbackMockState.lastScore).toEqual(score)
+  await waitFor(() => expect(tempo).toHaveFocus())
+  fireEvent.keyDown(tempo, { key: 'Escape' })
+
+  stretch()
+  const warning = screen.getByRole('dialog', { name: '뒤 음표를 덮어쓸까요?' })
+  fireEvent.click(within(warning).getByRole('button', { name: '덮어쓰고 음가 늘리기' }))
+  expect(playbackMockState.lastScore?.parts[0].staves[0].measures[0].voices[0].events)
+    .toContainEqual(expect.objectContaining({ id: 'moving', duration: { value: 'half', dots: 0 } }))
+  expect(status).toHaveTextContent('뒤 음표 1개를 덮어쓰고')
+  expect(status).toHaveTextContent(registered)
+  expect(playbackMockState.lastScore?.parts[1]).toEqual(score.parts[1])
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(score)
 })
 
 it.each([
@@ -1243,3 +1784,1037 @@ it.each([
   expect(playbackMockState.lastScore).toEqual(pasted)
   expect(save).toHaveBeenCalledTimes(1)
 })
+
+it.each([
+  ['native', 'apply octave mark', 'Escape'],
+  ['xml', 'move selected endpoint', 'Enter'],
+  ['native', 'switch octave mark', 'Enter'],
+  ['xml', 'remove octave mark', 'Escape'],
+  ['native', 'delete selected span by button', 'Escape'],
+  ['xml', 'delete selected span by key', 'Enter']
+] as const)('keeps the %s score and registration when a position tempo draft blocks %s', async (format, operation, resolution) => {
+  const editsOctave = operation.includes('octave')
+  const editsEndpoint = operation === 'move selected endpoint'
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const startEventId = 'octave-draft-start'
+  const endEventId = 'octave-draft-end'
+  const nextEventId = 'octave-draft-next'
+  voices[1].events = [
+    createRest({ id: 'octave-draft-prefix' }),
+    createNote({ id: startEventId, position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } }),
+    createNote({ id: endEventId, position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } }),
+    createNote({ id: nextEventId, position: { tick: 3 * TICKS_PER_QUARTER }, pitch: { step: 'F', octave: 4 } })
+  ]
+  const endpoints = { startEventId, endEventId }
+  const placedHairpin = { ...endpoints, id: 'octave-test-hairpin', type: 'crescendo', engraving: { placement: 'above', offsetY: 1.25 } } as const
+  if (!editsOctave) fixture.hairpins = [placedHairpin]
+  if (editsOctave && operation !== 'apply octave mark') {
+    fixture.octaveShifts = [{ ...endpoints, id: 'existing-octave', type: '8va' }]
+  }
+
+  const { file, registration, save } = await openRecoveredAndSave(format, fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const preview = screen.getByTestId('notation-preview')
+  fireEvent.click(within(preview).getByRole('button', { name: startEventId + ' 선택' }))
+  if (editsOctave) {
+    fireEvent.click(within(preview).getByRole('button', { name: endEventId + ' 선택' }), { shiftKey: true })
+    expect(preview).toHaveAttribute('data-selected-event-ids', startEventId + ',' + endEventId)
+  } else {
+    openStudioWorkspace('표기 객체')
+    chooseSpanReference('hairpin:' + placedHairpin.id)
+    expectSpanEndpoint('표기 끝점', endEventId)
+  }
+  const selected = preview.getAttribute('data-selected-event-ids')
+  const before = playbackMockState.lastScore!
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  tempo.focus()
+  fireEvent.change(tempo, { target: { value: '39' } })
+
+  const invoke = () => {
+    if (editsOctave) {
+      openNotationSettings('range')
+      fireEvent.click(screen.getByRole('button', { name: operation === 'switch octave mark' ? '8vb' : '8va' }))
+    } else if (editsEndpoint) {
+      chooseSpanEndpoint('표기 끝점', nextEventId)
+    } else if (operation === 'delete selected span by button') {
+      fireEvent.click(screen.getByRole('button', { name: '선택 표기 삭제' }))
+    } else {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      canvas.focus()
+      fireEvent.keyDown(canvas, { key: 'Delete', code: 'Delete' })
+    }
+  }
+
+  invoke()
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(preview.getAttribute('data-selected-event-ids')).toBe(selected)
+  if (!editsOctave) expectSpanEndpoint('표기 끝점', endEventId)
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+  expect(status).toHaveTextContent(guidance)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+
+  const edited = playbackMockState.lastScore!
+  expect(status).toHaveTextContent(registered)
+  if (editsOctave) {
+    const expected = operation === 'remove octave mark' ? undefined :
+      [expect.objectContaining({ ...endpoints, type: operation === 'switch octave mark' ? '8vb' : '8va' })]
+    expect(edited.octaveShifts).toEqual(expected)
+    expect({ ...edited, octaveShifts: ready.octaveShifts }).toEqual(ready)
+  } else {
+    expect(edited.hairpins).toEqual(editsEndpoint ? [{ ...placedHairpin, endEventId: nextEventId }] : undefined)
+    expect({ ...edited, hairpins: ready.hairpins }).toEqual(ready)
+  }
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['placement', 'Escape', { placement: 'below', offsetX: 0, offsetY: 1.25, height: 2 }],
+  ['reset', 'Enter', undefined],
+  ['numeric input', 'Enter', { placement: 'above', offsetX: 0, offsetY: 2.5, height: 2 }],
+  ['keyboard nudge', 'Escape', { placement: 'above', offsetX: 0, offsetY: 1, height: 2 }]
+] as const)('protects the position tempo draft and recent registration during manual span %s', async (operation, resolution, expected) => {
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const startEventId = 'placement-draft-start'
+  const endEventId = 'placement-draft-end'
+  voices[1].events = [
+    createRest({ id: 'placement-draft-prefix' }),
+    createNote({ id: startEventId, position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } }),
+    createNote({ id: endEventId, position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } }),
+    createRest({ id: 'placement-draft-tail', position: { tick: 3 * TICKS_PER_QUARTER } })
+  ]
+  const span = {
+    id: 'manually-placed-hairpin', startEventId, endEventId, type: 'crescendo',
+    engraving: { placement: 'above', offsetX: 0, offsetY: 1.25, height: 2 }
+  } as const
+  fixture.hairpins = [span]
+  const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const preview = screen.getByTestId('notation-preview')
+  fireEvent.click(within(preview).getByRole('button', { name: startEventId + ' 선택' }))
+  chooseSpanReference('hairpin:' + span.id)
+  fireEvent.click(screen.getByRole('button', { name: '배치 · 형상' }))
+  const offset = screen.getByRole('spinbutton', { name: '표기 세로 이동' })
+
+  // The preview test double does not paint SVG; set up only the real key target.
+  const node = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+  node.classList.add('notation-span-target')
+  node.dataset.spanKind = 'hairpin'
+  node.dataset.spanId = span.id
+  node.setAttribute('tabindex', '0')
+  preview.append(node)
+  const invoke = () => {
+    if (operation === 'placement') {
+      fireEvent.click(screen.getByRole('combobox', { name: '표기 배치' }))
+      fireEvent.click(screen.getByRole('option', { name: '보표 아래' }))
+    } else if (operation === 'reset') {
+      fireEvent.click(screen.getByRole('button', { name: '표기 자동 배치 복원' }))
+    } else if (operation === 'numeric input') {
+      act(() => offset.focus())
+      fireEvent.keyDown(offset, { key: 'Enter' })
+    } else {
+      act(() => node.focus())
+      fireEvent.keyDown(node, { key: 'ArrowUp', code: 'ArrowUp' })
+    }
+  }
+
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  act(() => tempo.focus())
+  fireEvent.change(tempo, { target: { value: '39' } })
+  if (operation === 'numeric input') {
+    act(() => offset.focus())
+    fireEvent.change(offset, { target: { value: '2.5' } })
+  }
+  const before = playbackMockState.lastScore!
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByLabelText('선택 표기 ID')).toHaveTextContent(span.id)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  expect(tempo).toHaveValue(39)
+  expect(offset).toHaveValue(operation === 'numeric input' ? 2.5 : 1.25)
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  expect(edited.hairpins).toEqual([{ ...span, engraving: expected }])
+  expect({ ...edited, hairpins: ready.hairpins }).toEqual(ready)
+  expect(status).toHaveTextContent(registered)
+
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['accent toggle', '악센트', 'Escape'],
+  ['rest fermata', '페르마타', 'Enter'],
+  ['breath replacement', '중지표', 'Escape'],
+  ['ornament toggle', '트릴', 'Enter'],
+  ['selected mark delete', '스타카토', 'Escape']
+] as const)('protects an unresolved position tempo during %s on voice two', async (operation, label, resolution) => {
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const rest = createRest({ id: 'mark-draft-rest' })
+  const note = createNote({
+    id: 'mark-draft-note', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 },
+    articulations: ['staccato', 'accent'], ornaments: ['mordent'], breathMark: 'breath'
+  })
+  voices[1].events = [rest, note,
+    createNote({ id: 'mark-draft-neighbor', position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } }),
+    createRest({ id: 'mark-draft-tail', position: { tick: 3 * TICKS_PER_QUARTER } })
+  ]
+  const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const preview = screen.getByTestId('notation-preview')
+  const target = operation === 'rest fermata' ? rest : note
+  fireEvent.click(within(preview).getByRole('button', { name: target.id + ' 선택' }))
+  const mark = operation === 'selected mark delete'
+    ? within(preview).getByRole('button', { name: label + ' 선택' })
+    : undefined
+  if (mark) fireEvent.click(mark)
+  expect(preview).toHaveAttribute('data-selected-event-id', target.id)
+  expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  act(() => tempo.focus())
+  fireEvent.change(tempo, { target: { value: '39' } })
+  const invoke = () => {
+    if (mark) {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      act(() => canvas.focus())
+      fireEvent.keyDown(canvas, { key: 'Delete', code: 'Delete' })
+    } else {
+      const dock = screen.getByRole('complementary', { name: '속성 도크' })
+      fireEvent.click(within(dock).getByRole('button', { name: label }))
+    }
+  }
+  const before = playbackMockState.lastScore!
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(preview).toHaveAttribute('data-selected-event-id', target.id)
+  if (mark) expect(mark).toHaveAttribute('aria-pressed', 'true')
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  const expected = structuredClone(ready)
+  const events = expected.parts[0].staves[0].measures[0].voices[1].events
+  const event = events.find(event => event.id === target.id)!
+  if (operation === 'rest fermata') event.fermata = true
+  else if (operation === 'breath replacement') event.breathMark = 'caesura'
+  else if (event.type === 'note') {
+    if (operation === 'accent toggle') event.articulations = ['staccato']
+    else if (operation === 'ornament toggle') event.ornaments = ['mordent', 'trill']
+    else event.articulations = ['accent']
+  }
+  expect(edited).toEqual(expected)
+  expect(status).toHaveTextContent(registered)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['single add', '2줄', 'Escape'],
+  ['single change', '3줄', 'Enter'],
+  ['single remove', '없음', 'Escape'],
+  ['range add', '', 'Enter'],
+  ['range remove', '', 'Escape'],
+  ['endpoint change', '3줄', 'Escape'],
+  ['endpoint remove', '없음', 'Enter']
+] as const)('protects a pending tempo and recent registration during tremolo %s', async (operation, label, resolution) => {
+  const fixture = createVoiceMoveFixture(true)
+  const { voices } = fixture.parts[0].staves[0].measures[0]
+  const single = operation.startsWith('single')
+  const range = operation.startsWith('range')
+  const startEventId = 'tremolo-draft-start'
+  const endEventId = 'tremolo-draft-end'
+  voices[1].events = [
+    createRest({ id: 'tremolo-draft-lead' }),
+    createNote({
+      id: startEventId, position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 },
+      tremolo: single && operation !== 'single add' ? { type: 'single', marks: 1 } : undefined
+    }),
+    createNote({ id: endEventId, position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } }),
+    createRest({ id: 'tremolo-draft-tail', position: { tick: 3 * TICKS_PER_QUARTER } })
+  ]
+  if (!single && operation !== 'range add') {
+    voices[1].tremoloPairs = [{ startEventId, endEventId, marks: 2 }]
+  }
+  const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const preview = screen.getByTestId('notation-preview')
+  const choose = (id: string, shiftKey = false) =>
+    fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+  choose(operation.startsWith('endpoint') ? endEventId : startEventId)
+  if (range) choose(endEventId, true)
+  else {
+    openStudioWorkspace('음표')
+    expect(preview.getAttribute('data-selected-event-address')).toContain('voice-2')
+  }
+  const selectionAttributes = ['data-selected-event-id', 'data-selected-event-ids'] as const
+  const selection = selectionAttributes.map(name => preview.getAttribute(name))
+  const before = playbackMockState.lastScore!
+  openStudioWorkspace('악보')
+  const tempo = screen.getByRole('spinbutton', { name: '위치별 빠르기 BPM' })
+  act(() => tempo.focus())
+  fireEvent.change(tempo, { target: { value: '39' } })
+
+  const invoke = () => {
+    if (range) {
+      openNotationSettings('range')
+      fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+    } else {
+      const combo = screen.getByRole('combobox', { name: single ? '트레몰로' : '교대 트레몰로' })
+      fireEvent.click(combo)
+      fireEvent.click(screen.getByRole('option', { name: label }))
+    }
+  }
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const guidance = '미확정 입력을 확정하거나 취소한 뒤 다시 시도해 주세요.'
+  const registered = '저장한 파일을 최근 악보에 등록했습니다.'
+  invoke()
+  expect(playbackMockState.lastScore).toEqual(before)
+  expect(selectionAttributes.map(name => preview.getAttribute(name))).toEqual(selection)
+  expect(status).toHaveTextContent(guidance)
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await waitFor(() => expect(tempo).toHaveFocus())
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent(registered)
+
+  if (resolution === 'Enter') fireEvent.change(tempo, { target: { value: '96' } })
+  fireEvent.keyDown(tempo, { key: resolution })
+  const ready = playbackMockState.lastScore!
+  invoke()
+  const edited = playbackMockState.lastScore!
+  const expected = structuredClone(ready)
+  const voice = expected.parts[0].staves[0].measures[0].voices[1]
+  if (single) {
+    const note = voice.events[1]
+    if (note.type !== 'note') throw Error('Expected the selected note')
+    note.tremolo = operation === 'single remove' ? undefined : { type: 'single', marks: operation === 'single add' ? 2 : 3 }
+  } else {
+    voice.tremoloPairs = operation.endsWith('remove') ? undefined :
+      [{ startEventId, endEventId, marks: range ? 2 : 3 }]
+  }
+  expect(edited).toEqual(expected)
+  expect(status).toHaveTextContent(registered)
+  expect(selectionAttributes.map(name => preview.getAttribute(name))).toEqual(selection)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each(['attach first', 'attach second', 'convert endpoint', 'convert before pair'] as const)(
+  'preserves the existing tremolo and recent registration when trying to %s',
+  async operation => {
+    const fixture = createVoiceMoveFixture(true)
+    const { voices } = fixture.parts[0].staves[0].measures[0]
+    const lead = createNote({ id: 'grace-pair-lead', pitch: { step: 'E', octave: 4 } })
+    const first = createNote({ id: 'grace-pair-first', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'F', octave: 4, alter: 1 } })
+    const second = createNote({ id: 'grace-pair-second', position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'G', octave: 4 } })
+    const pair = { startEventId: first.id, endEventId: second.id, marks: 2 } as const
+    voices[1].events = [lead, first, second, createRest({ id: 'grace-pair-tail', position: { tick: 3 * TICKS_PER_QUARTER } })]
+    voices[1].tremoloPairs = [pair]
+    const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+    const add = vi.mocked(window.inC.recentMusicXml.add)
+    let finishRegistration!: () => void
+    add.mockImplementationOnce(() => new Promise(resolve => {
+      finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+    }))
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+    const preview = screen.getByTestId('notation-preview')
+    const chosen = operation === 'convert before pair' ? lead : operation === 'attach second' ? second : first
+    const choose = (id: string, shiftKey = false) =>
+      fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+    const useGrace = () => {
+      const canvas = screen.getByLabelText('악보 캔버스')
+      act(() => canvas.focus())
+      fireEvent.keyDown(canvas, { key: 'g', code: 'KeyG', altKey: true, shiftKey: operation.startsWith('convert') })
+    }
+    choose(chosen.id)
+    const before = playbackMockState.lastScore!
+    const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+    useGrace()
+    expect(playbackMockState.lastScore).toEqual(before)
+    expect(preview).toHaveAttribute('data-selected-event-id', chosen.id)
+    expect(status).toHaveTextContent('교대 트레몰로를 먼저 해제')
+    expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+    await act(async () => finishRegistration())
+    expect(status).toHaveTextContent('저장한 파일을 최근 악보에 등록했습니다.')
+
+    choose(first.id)
+    choose(second.id, true)
+    openNotationSettings('range')
+    fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+    choose(chosen.id)
+    const ready = playbackMockState.lastScore!
+    expect(ready.parts[0].staves[0].measures[0].voices[1].tremoloPairs).toBeUndefined()
+    useGrace()
+    const edited = playbackMockState.lastScore!
+    const result = edited.parts[0].staves[0].measures[0].voices
+    expect(result[0]).toEqual(ready.parts[0].staves[0].measures[0].voices[0])
+    expect(edited.parts[1]).toEqual(ready.parts[1])
+    const converted = operation.startsWith('convert')
+    if (converted) {
+      const host = operation === 'convert before pair' ? first : second
+      expect(result[1].events.find(event => event.id === chosen.id)).toBeUndefined()
+      expect(result[1].events.find(event => event.id === host.id)).toMatchObject({
+        position: chosen.position, graceNotes: [{ pitch: chosen.pitch, slash: true }]
+      })
+      expect(preview).toHaveAttribute('data-selected-event-id', host.id)
+    } else {
+      expect(result[1].events.find(event => event.id === chosen.id)).toMatchObject({
+        position: chosen.position, duration: chosen.duration, graceNotes: [{ slash: true }]
+      })
+    }
+    expect(status).toHaveTextContent('저장한 파일을 최근 악보에 등록했습니다.')
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(ready)
+    fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+    expect(playbackMockState.lastScore).toEqual(edited)
+    expect(save).toHaveBeenCalledTimes(1)
+  }
+)
+
+it.each([
+  { mark: 'trill', method: 'button', endpoint: 'first', label: '트릴', category: '장식음' },
+  { mark: 'fermata', method: 'button', endpoint: 'second', label: '페르마타', category: '정지 기호' },
+  { mark: 'trill', method: 'drag', endpoint: 'second', label: '트릴', category: '장식음' },
+  { mark: 'fermata', method: 'drag', endpoint: 'first', label: '페르마타', category: '정지 기호' }
+] as const)('protects the alternating tremolo during $mark $method on the $endpoint endpoint', async ({
+  mark, method, endpoint, label, category
+}) => {
+  const fixture = createVoiceMoveFixture(true)
+  const measure = fixture.parts[0].staves[0].measures[0]
+  const voice = measure.voices[1]
+  const first = createNote({ id: 'mark-pair-first', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } })
+  const second = createNote({ id: 'mark-pair-second', position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'F', octave: 4 } })
+  const plain = createNote({ id: 'mark-pair-neighbor', position: { tick: 3 * TICKS_PER_QUARTER }, pitch: { step: 'E', octave: 4 } })
+  voice.events = [createRest({ id: 'mark-pair-head' }), first, second, plain]
+  voice.tremoloPairs = [{ startEventId: first.id, endEventId: second.id, marks: 2 }]
+  const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+  const preview = screen.getByTestId('notation-preview')
+  const target = endpoint === 'first' ? first : second
+  const choose = (id: string, shiftKey = false) =>
+    fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+  const invoke = (id: string) => {
+    if (method === 'button') {
+      fireEvent.click(within(screen.getByRole('complementary', { name: '속성 도크' })).getByRole('button', { name: label }))
+      return
+    }
+    fireEvent.click(screen.getByRole('button', { name: '추가' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: '표기 팔레트 열기' }))
+    const group = screen.getByRole('button', { name: category })
+    if (group.getAttribute('aria-expanded') !== 'true') fireEvent.click(group)
+    const tile = screen.getByRole('button', { name: label + ' 적용 또는 해제' })
+    const node = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+    node.classList.add('notation-event', 'vf-stavenote')
+    node.dataset.eventId = id
+    node.dataset.measureId = measure.id
+    preview.append(node)
+    const values = new Map<string, string>()
+    const dataTransfer = {
+      effectAllowed: 'none', dropEffect: 'none',
+      setData: (type: string, value: string) => values.set(type, value),
+      getData: (type: string) => values.get(type) ?? '',
+      get types() { return Array.from(values.keys()) }
+    }
+    expect(tile).toHaveAttribute('draggable', 'true')
+    fireEvent.dragStart(tile, { dataTransfer })
+    fireEvent.dragOver(node, { dataTransfer })
+    const guidance = screen.getByLabelText(category + ' 끌기 안내').textContent
+    fireEvent.drop(node, { dataTransfer })
+    node.remove()
+    return guidance
+  }
+
+  const startingSelection = method === 'button' ? target : plain
+  choose(startingSelection.id)
+  const original = playbackMockState.lastScore!
+  const blockedHint = invoke(target.id)
+  expect(playbackMockState.lastScore).toEqual(original)
+  expect(preview).toHaveAttribute('data-selected-event-id', startingSelection.id)
+  expect(status).toHaveTextContent('교대 트레몰로를 먼저 해제')
+  if (method === 'drag') expect(blockedHint).toContain('교대 트레몰로를 먼저 해제')
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument()
+  await act(async () => finishRegistration())
+  expect(status).toHaveTextContent('저장한 파일을 최근 악보에 등록했습니다.')
+
+  if (method === 'drag') {
+    choose(target.id)
+    invoke(plain.id)
+    const neighborEdited = playbackMockState.lastScore!
+    const expected = structuredClone(original)
+    const expectedVoice = expected.parts[0].staves[0].measures[0].voices[1]
+    const neighbor = expectedVoice.events.find(event => event.id === plain.id)
+    if (neighbor?.type !== 'note') throw Error('Expected the neighboring note')
+    if (mark === 'fermata') neighbor.fermata = true
+    else neighbor.ornaments = ['trill']
+    expect(neighborEdited).toEqual(expected)
+    expect(preview).toHaveAttribute('data-selected-event-id', plain.id)
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(original)
+  }
+
+  choose(first.id)
+  choose(second.id, true)
+  openNotationSettings('range')
+  fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+  choose(startingSelection.id)
+  const ready = playbackMockState.lastScore!
+  const expected = structuredClone(ready)
+  const expectedVoice = expected.parts[0].staves[0].measures[0].voices[1]
+  expect(expectedVoice.tremoloPairs).toBeUndefined()
+  const note = expectedVoice.events.find(event => event.id === target.id)
+  if (note?.type !== 'note') throw Error('Expected the target note')
+  if (mark === 'fermata') note.fermata = true
+  else note.ornaments = ['trill']
+  invoke(target.id)
+  expect(playbackMockState.lastScore).toEqual(expected)
+  expect(preview).toHaveAttribute('data-selected-event-id', target.id)
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(expected)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  { selection: 'endpoint', via: 'keyboard', crossbar: false },
+  { selection: 'neighbor', via: 'button', crossbar: false },
+  { selection: 'neighbor', via: 'keyboard', crossbar: true }
+] as const)('protects a paired tremolo when tying from $selection with $via across bar=$crossbar', async ({
+  selection, via, crossbar
+}) => {
+  const fixture = createVoiceMoveFixture(true)
+  const measures = fixture.parts[0].staves[0].measures
+  const inBar = measures[0].voices[1]
+  const first = createNote({ id:'tie-tremolo-first', position:{tick:(crossbar ? 2 : 1)*TICKS_PER_QUARTER}, pitch:{step:'D',octave:4} })
+  const second = createNote({ id:'tie-tremolo-second', position:{tick:(crossbar ? 3 : 2)*TICKS_PER_QUARTER}, pitch:{step:'F',octave:4} })
+  const neighbor = createNote({ id:'tie-tremolo-neighbor', position:{tick:crossbar ? 0 : 3*TICKS_PER_QUARTER}, pitch:{step:'F',octave:4} })
+  inBar.events = crossbar
+    ? [createRest({id:'tie-pair-head',duration:{value:'half',dots:0}}),first,second]
+    : [createRest({id:'tie-pair-head'}),first,second,neighbor]
+  if (crossbar) {
+    const nextVoice = measures[1].voices.find(voice => voice.id === inBar.id)
+    const events = [neighbor, createRest({id:'tie-pair-next-tail',position:{tick:TICKS_PER_QUARTER},duration:{value:'half',dots:1}})]
+    if (nextVoice) nextVoice.events = events
+    else measures[1].voices.push({id:inBar.id,events})
+  }
+  inBar.tremoloPairs = [{startEventId:first.id,endEventId:second.id,marks:2}]
+
+  const {file,registration,save} = await openRecoveredAndSave('native',fixture)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{...file,openedAt:'2026-12-18T00:00:00Z'}])
+  }))
+  fireEvent.click(screen.getByRole('button',{name:action}))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+  const preview = screen.getByTestId('notation-preview')
+  const chosen = selection === 'endpoint' ? second : neighbor
+  const choose = (id:string, shiftKey=false) =>
+    fireEvent.click(within(preview).getByRole('button',{name:id+' 선택'}),{shiftKey})
+  choose(chosen.id)
+  const original = playbackMockState.lastScore!
+  const status = screen.getByRole('status',{name:'편집 및 파일 상태'})
+  const control = () => screen.getByRole('button',{name:'타이 추가, 단축키 T'})
+  const pressTie = () => fireEvent.keyDown(window,{key:'t',code:'KeyT'})
+  if (crossbar) {
+    openStudioWorkspace('악보')
+    const tempo = screen.getByRole('spinbutton',{name:'위치별 빠르기 BPM'})
+    act(() => tempo.focus())
+    fireEvent.change(tempo,{target:{value:'39'}})
+    pressTie()
+    expect(status).toHaveTextContent('미확정 입력을 확정하거나 취소')
+    expect(playbackMockState.lastScore).toEqual(original)
+    expect(tempo).toHaveValue(39)
+    await waitFor(() => expect(tempo).toHaveFocus())
+    fireEvent.keyDown(tempo,{key:'Escape',code:'Escape'})
+  }
+  if (via === 'button') fireEvent.click(control())
+  else pressTie()
+  expect(playbackMockState.lastScore).toEqual(original)
+  expect(control()).toBeDisabled()
+  if (via === 'button') pressTie()
+  expect(status).toHaveTextContent('교대 트레몰로를 먼저 해제')
+  expect(preview).toHaveAttribute('data-selected-event-id',chosen.id)
+  expect(screen.getByRole('button',{name:action+' · 처리 중'})).toHaveAttribute('aria-busy','true')
+  await act(async () => finishRegistration())
+
+  choose(first.id)
+  choose(second.id,true)
+  openNotationSettings('range')
+  fireEvent.click(screen.getByRole('button',{name:'교대 트레몰로'}))
+  choose(chosen.id)
+  const ready = playbackMockState.lastScore!
+  expect(ready.parts[0].staves[0].measures[0].voices[1].tremoloPairs).toBeUndefined()
+  expect(control()).toBeEnabled()
+  if (via === 'button') fireEvent.click(control())
+  else pressTie()
+  const edited = playbackMockState.lastScore!
+  const expected = structuredClone(ready)
+  const bars = expected.parts[0].staves[0].measures
+  const from = bars[0].voices[1].events.find(event=>event.id===second.id)
+  const to = bars[crossbar ? 1 : 0].voices[1].events.find(event=>event.id===neighbor.id)
+  if (from?.type !== 'note' || to?.type !== 'note') throw Error('Expected both tie endpoints')
+  from.ties = {start:true}
+  to.ties = {stop:true}
+  expect(edited).toEqual(expected)
+  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true})
+  expect(playbackMockState.lastScore).toEqual(ready)
+  fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true})
+  expect(playbackMockState.lastScore).toEqual(expected)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it.each(['shorten', 'add dot', 'remove dot', 'overlap'] as const)(
+  'protects the alternating tremolo during a %s duration edit', async operation => {
+    const score = createVoiceMoveFixture(true)
+    const voice = score.parts[0].staves[0].measures[0].voices[1]
+    const dotPair = operation === 'remove dot'
+    const lead = createNote({id:'duration-tremolo-lead',pitch:{step:'C',octave:4}})
+    const first = createNote({
+      id:'duration-tremolo-first',position:{tick:dotPair ? 0 : TICKS_PER_QUARTER},
+      pitch:{step:'D',octave:4},duration:{value:'quarter',dots:dotPair ? 1 : 0}
+    })
+    const second = createNote({
+      id:'duration-tremolo-second',position:{tick:(dotPair ? 1.5 : 2)*TICKS_PER_QUARTER},
+      pitch:{step:'G',octave:4},duration:first.duration
+    })
+    const tail = createRest({id:'duration-tremolo-tail',position:{tick:3*TICKS_PER_QUARTER}})
+    voice.events = dotPair ? [first,second,tail] : [lead,first,second,tail]
+    voice.tremoloPairs = [{startEventId:first.id,endEventId:second.id,marks:2}]
+
+    const {file,registration,save} = await openRecoveredAndSave('native',score)
+    const add = vi.mocked(window.inC.recentMusicXml.add)
+    let finishRegistration!: () => void
+    add.mockImplementationOnce(() => new Promise(resolve => {
+      finishRegistration = () => resolve([{...file,openedAt:'2026-12-18T00:00:00Z'}])
+    }))
+    fireEvent.click(screen.getByRole('button',{name:action}))
+    await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+    const preview = screen.getByTestId('notation-preview')
+    const chosen = operation === 'overlap' ? lead : operation === 'add dot' ? second : first
+    const choose = (id:string,shiftKey=false) =>
+      fireEvent.click(within(preview).getByRole('button',{name:id+' 선택'}),{shiftKey})
+    const buttonName = {
+      shorten:'8분음표, 단축키 4', 'add dot':'점 추가', 'remove dot':'점 줄이기', overlap:'2분음표, 단축키 6'
+    }[operation]
+    const overwriteName = '뒤 음표를 덮어쓸까요?'
+    const edit = () => fireEvent.click(screen.getByRole('button',{name:buttonName}))
+    const acceptOverwrite = (dialog:HTMLElement) =>
+      fireEvent.click(within(dialog).getByRole('button',{name:'덮어쓰고 음가 늘리기'}))
+    choose(chosen.id)
+    const original = playbackMockState.lastScore!
+    const status = screen.getByRole('status',{name:'편집 및 파일 상태'})
+    edit()
+    const firstDialog = screen.queryByRole('dialog',{name:overwriteName})
+    if (firstDialog) acceptOverwrite(firstDialog)
+    expect(playbackMockState.lastScore).toEqual(original)
+    expect(firstDialog).toBeNull()
+    if (operation.includes('dot')) {
+      expect(screen.getByRole('button',{name:buttonName})).toBeDisabled()
+      const key = operation === 'add dot' ? '.' : ','
+      fireEvent.keyDown(window,{key,code:operation === 'add dot' ? 'Period' : 'Comma'})
+    }
+    expect(status).toHaveTextContent('교대 트레몰로를 먼저 해제')
+    expect(preview).toHaveAttribute('data-selected-event-id',chosen.id)
+    expect(screen.getByRole('button',{name:action+' · 처리 중'})).toHaveAttribute('aria-busy','true')
+    await act(async () => finishRegistration())
+
+    choose(first.id)
+    choose(second.id,true)
+    openNotationSettings('range')
+    fireEvent.click(screen.getByRole('button',{name:'교대 트레몰로'}))
+    choose(chosen.id)
+    const ready = playbackMockState.lastScore!
+    expect(ready.parts[0].staves[0].measures[0].voices[1].tremoloPairs).toBeUndefined()
+    edit()
+    if (operation === 'overlap') acceptOverwrite(screen.getByRole('dialog',{name:overwriteName}))
+    const changed = playbackMockState.lastScore!
+    const voices = changed.parts[0].staves[0].measures[0].voices
+    expect(voices[0]).toEqual(ready.parts[0].staves[0].measures[0].voices[0])
+    expect(voices[1].events.find(event=>event.id===chosen.id)).toMatchObject({
+      duration:{value:operation==='shorten'?'eighth':operation==='overlap'?'half':'quarter',dots:operation==='add dot'?1:0}
+    })
+    if (operation === 'overlap') expect(voices[1].events.find(event=>event.id===first.id)).toBeUndefined()
+    const peer = chosen.id===second.id ? first : second
+    expect(voices[1].events.find(event=>event.id===peer.id)).toMatchObject({position:peer.position,pitch:peer.pitch})
+    expect(changed.parts[1]).toEqual(ready.parts[1])
+    fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true})
+    expect(playbackMockState.lastScore).toEqual(ready)
+    fireEvent.keyDown(window,{key:'Z',code:'KeyZ',ctrlKey:true,shiftKey:true})
+    expect(playbackMockState.lastScore).toEqual(changed)
+    expect(save).toHaveBeenCalledTimes(1)
+  }
+)
+
+it.each([
+  { operation: 'rest', range: false },
+  { operation: 'delete', range: false },
+  { operation: 'rest', range: true },
+  { operation: 'delete', range: true }
+] as const)('protects one selected tremolo endpoint during $operation (range $range)', async ({ operation, range }) => {
+  const score = createVoiceMoveFixture(true)
+  const voice = score.parts[0].staves[0].measures[0].voices[1]
+  const lead = createNote({ id: 'partial-lead', pitch: { step: 'C', octave: 4 } })
+  const start = createNote({ id: 'partial-start', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } })
+  const stop = createNote({ id: 'partial-stop', position: { tick: 2 * TICKS_PER_QUARTER }, pitch: { step: 'G', octave: 4 } })
+  const tail = createRest({ id: 'partial-tail', position: { tick: 3 * TICKS_PER_QUARTER } })
+  voice.events = [lead, start, stop, tail]
+  voice.tremoloPairs = [{ startEventId: start.id, endEventId: stop.id, marks: 2 }]
+
+  const { file, registration, save } = await openRecoveredAndSave('native', score)
+  const add = vi.mocked(window.inC.recentMusicXml.add)
+  let finishRegistration!: () => void
+  add.mockImplementationOnce(() => new Promise(resolve => {
+    finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+  }))
+  fireEvent.click(screen.getByRole('button', { name: action }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+
+  const preview = screen.getByTestId('notation-preview')
+  const select = (id: string, shiftKey = false) =>
+    fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+  const choose = () => {
+    if (range) {
+      select(lead.id)
+      select(start.id, true)
+    } else {
+      select(operation === 'rest' ? start.id : stop.id)
+    }
+  }
+  const stateAttribute = range ? 'data-selected-event-ids' : 'data-selected-event-id'
+  const edit = () => fireEvent.keyDown(window, operation === 'rest'
+    ? { key: '0', code: 'Digit0' }
+    : { key: 'Delete', code: 'Delete' })
+  choose()
+  const selected = preview.getAttribute(stateAttribute)
+  const protectedScore = playbackMockState.lastScore!
+  edit()
+  expect(playbackMockState.lastScore).toEqual(protectedScore)
+  expect(preview).toHaveAttribute(stateAttribute, selected)
+  expect(screen.getByRole('status', { name: '편집 및 파일 상태' })).toHaveTextContent('교대 트레몰로를 먼저 해제')
+  if (operation === 'rest') expect(screen.getByRole('button', { name: '쉼표로 변환' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+  await act(async () => finishRegistration())
+
+  select(start.id)
+  select(stop.id, true)
+  openNotationSettings('range')
+  fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+  choose()
+  const detached = playbackMockState.lastScore!
+  expect(detached.parts[0].staves[0].measures[0].voices[1].tremoloPairs).toBeUndefined()
+  if (operation === 'rest') {
+    const toolbar = screen.getByRole('button', { name: '쉼표로 변환' })
+    expect(toolbar).toBeEnabled()
+    fireEvent.click(toolbar)
+  } else {
+    edit()
+  }
+  const edited = playbackMockState.lastScore!
+  const voices = edited.parts[0].staves[0].measures[0].voices
+  expect(voices[0]).toEqual(detached.parts[0].staves[0].measures[0].voices[0])
+  expect(edited.parts[1]).toEqual(detached.parts[1])
+  const peer = !range && operation === 'delete' ? start : stop
+  const left = range ? lead : operation === 'rest' ? start : stop
+  expect(voices[1].events.find(event => event.id === peer.id)).toMatchObject({
+    type: 'note', pitch: peer.pitch, duration: peer.duration, position: peer.position
+  })
+  expect(voices[1].events.find(event => event.id === left.id)).toMatchObject({
+    type: 'rest', position: left.position, duration: { value: operation === 'delete' ? 'half' : 'quarter', dots: 0 }
+  })
+  if (range && operation === 'rest') {
+    expect(voices[1].events.find(event => event.id === start.id)).toMatchObject({
+      type: 'rest', position: start.position, duration: start.duration
+    })
+  }
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(detached)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+  expect(save).toHaveBeenCalledTimes(1)
+})
+
+it('protects an alternating tremolo from rest entry at the input caret', async () => {
+  const score = createVoiceMoveFixture(true)
+  const voice = score.parts[0].staves[0].measures[0].voices[1]
+  const start = createNote({ id: 'entry-start', pitch: { step: 'F', octave: 4 } })
+  const stop = createNote({ id: 'entry-stop', position: { tick: TICKS_PER_QUARTER }, pitch: { step: 'D', octave: 4 } })
+  voice.events = [
+    start, stop,
+    createRest({ id: 'entry-tail', position: { tick: 2 * TICKS_PER_QUARTER }, duration: { value: 'half', dots: 0 } })
+  ]
+  voice.tremoloPairs = [{ startEventId: start.id, endEventId: stop.id, marks: 2 }]
+
+  await openRecoveredAndSave('native', score)
+  const preview = screen.getByTestId('notation-preview')
+  const press = (key: string, code: string) => fireEvent.keyDown(window, { key, code })
+  const select = (id: string, shiftKey = false) =>
+    fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+  const prepare = () => {
+    select(start.id)
+    press('n', 'KeyN')
+    press('5', 'Digit5')
+    expect(preview).toHaveAttribute('data-input-tick', '0')
+  }
+  prepare()
+  const original = playbackMockState.lastScore!
+  press('0', 'Digit0')
+  expect(playbackMockState.lastScore).toEqual(original)
+  expect(preview).toHaveAttribute('data-input-tick', '0')
+  expect(screen.getByRole('status', { name: '편집 및 파일 상태' })).toHaveTextContent('교대 트레몰로를 먼저 해제')
+  expect(screen.getByRole('button', { name: '쉼표 넣기' })).toBeDisabled()
+
+  press('Escape', 'Escape')
+  select(start.id)
+  select(stop.id, true)
+  openNotationSettings('range')
+  fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+  const detached = playbackMockState.lastScore!
+  prepare()
+  const rest = screen.getByRole('button', { name: '쉼표 넣기' })
+  expect(rest).toBeEnabled()
+  fireEvent.click(rest)
+  const edited = playbackMockState.lastScore!
+  const voices = edited.parts[0].staves[0].measures[0].voices
+  expect(voices[1].events.slice(0, 2)).toMatchObject([
+    { id: start.id, type: 'rest', duration: start.duration },
+    { id: stop.id, type: 'note', pitch: stop.pitch, position: stop.position }
+  ])
+  expect(voices[0]).toEqual(detached.parts[0].staves[0].measures[0].voices[0])
+  expect(preview).toHaveAttribute('data-input-tick', String(TICKS_PER_QUARTER))
+  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+  expect(playbackMockState.lastScore).toEqual(detached)
+  fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+  expect(playbackMockState.lastScore).toEqual(edited)
+})
+
+it.each(['shorten', 'dot', 'tie from end', 'tie into start'] as const)(
+  'protects the alternating tremolo during note entry with %s', async operation => {
+    const score = createVoiceMoveFixture(true)
+    const measures = score.parts[0].staves[0].measures
+    const quarter = TICKS_PER_QUARTER
+    const tied = operation.startsWith('tie')
+    const into = operation === 'tie into start'
+    const offset = operation === 'tie from end' ? 2 * quarter : 0
+    const start = createNote({ id: 'note-entry-start', position: { tick: offset }, pitch: { step: 'G', octave: 4 } })
+    const stop = createNote({ id: 'note-entry-stop', position: { tick: offset + quarter }, pitch: { step: 'D', octave: 4 } })
+    const lead = createNote({ id: 'note-entry-leading', position: { tick: 3 * quarter }, pitch: { step: 'F', octave: 4 } })
+    const rest = (id: string, tick: number, full = false) =>
+      createRest({ id, position: { tick }, duration: { value: full ? 'whole' : 'half', dots: 0 } })
+    const pair = {
+      id: 'voice-2',
+      events: offset ? [rest('note-entry-lead-rest', 0), start, stop] : [start, stop, rest('note-entry-tail', 2 * quarter)],
+      tremoloPairs: [{ startEventId: start.id, endEventId: stop.id, marks: 2 as const }]
+    }
+    measures[0].voices[1] = into ? {
+      id: 'voice-2',
+      events: [rest('note-entry-leading-half', 0),
+        createRest({ id: 'note-entry-leading-quarter', position: { tick: 2 * quarter } }), lead]
+    } : pair
+    if (tied) measures[1].voices[1] = into ? pair : { id: 'voice-2', events: [rest('note-entry-next', 0, true)] }
+
+    const { save } = await openRecoveredAndSave('native', score)
+    const preview = screen.getByTestId('notation-preview')
+    const select = (id: string, shiftKey = false) =>
+      fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+    const press = (key: string, code: string) => fireEvent.keyDown(window, { key, code })
+    const chosen = into ? lead : operation === 'shorten' ? start : stop
+    const prepare = () => {
+      select(chosen.id)
+      press('n', 'KeyN')
+      const digit = tied ? '6' : operation === 'shorten' ? '4' : '5'
+      press(digit, 'Digit' + digit)
+      if (operation === 'dot') press('.', 'Period')
+      expect(preview).toHaveAttribute('data-input-tick', String(chosen.position.tick))
+    }
+    prepare()
+    const original = playbackMockState.lastScore!
+    press('a', 'KeyA')
+    expect(playbackMockState.lastScore).toEqual(original)
+    expect(preview).toHaveAttribute('data-input-tick', String(chosen.position.tick))
+    expect(screen.getByRole('status', { name: '편집 및 파일 상태' })).toHaveTextContent('교대 트레몰로를 먼저 해제')
+
+    press('Escape', 'Escape')
+    select(start.id)
+    select(stop.id, true)
+    openNotationSettings('range')
+    fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+    const detached = playbackMockState.lastScore!
+    expect(detached.parts[0].staves[0].measures[into ? 1 : 0].voices[1].tremoloPairs).toBeUndefined()
+    prepare()
+    press('a', 'KeyA')
+    const edited = playbackMockState.lastScore!
+    const bars = edited.parts[0].staves[0].measures
+    expect(edited.parts[1]).toEqual(detached.parts[1])
+    for (const [index, bar] of bars.entries()) expect(bar.voices[0]).toEqual(detached.parts[0].staves[0].measures[index].voices[0])
+    expect(bars[0].voices[1].events.find(event => event.id === chosen.id)).toMatchObject({
+      type: 'note',
+      pitch: { step: 'A' },
+      duration: { value: operation === 'shorten' ? 'eighth' : 'quarter', dots: operation === 'dot' ? 1 : 0 },
+      ...(tied ? { ties: { start: true } } : {})
+    })
+    if (tied) expect(bars[1].voices[1].events[0]).toMatchObject({
+      type: 'note', pitch: { step: 'A' }, position: { tick: 0 }, ties: { stop: true }
+    })
+    const untouched = chosen.id === start.id ? stop : into ? stop : start
+    expect(bars[into ? 1 : 0].voices[1].events.find(event => event.id === untouched.id)).toMatchObject({
+      type: 'note', pitch: untouched.pitch, position: untouched.position, duration: untouched.duration
+    })
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(detached)
+    fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+    expect(playbackMockState.lastScore).toEqual(edited)
+    expect(save).toHaveBeenCalledTimes(1)
+  }
+)
+
+it.each(['first endpoint', 'last endpoint'] as const)(
+  'protects a partially included alternating tremolo on applying a triplet from the %s edge', async edge => {
+    const fixture = createVoiceMoveFixture(true)
+    const quarter = TICKS_PER_QUARTER
+    const voice = fixture.parts[0].staves[0].measures[0].voices[1]
+    const lead = createNote({ id: 'triplet-boundary-lead', pitch: { step: 'E', octave: 4 } })
+    const first = createNote({ id: 'triplet-boundary-first', position: { tick: quarter }, pitch: { step: 'D', octave: 4 } })
+    const last = createNote({ id: 'triplet-boundary-last', position: { tick: 2 * quarter }, pitch: { step: 'F', octave: 4 } })
+    const tail = createNote({ id: 'triplet-boundary-tail', position: { tick: 3 * quarter }, pitch: { step: 'G', octave: 4 } })
+    voice.events = [lead, first, last, tail]
+    voice.tremoloPairs = [{ startEventId: first.id, endEventId: last.id, marks: 2 }]
+
+    const { file, registration, save } = await openRecoveredAndSave('native', fixture)
+    const add = vi.mocked(window.inC.recentMusicXml.add)
+    let finishRegistration!: () => void
+    add.mockImplementationOnce(() => new Promise(resolve => {
+      finishRegistration = () => resolve([{ ...file, openedAt: '2026-12-18T00:00:00Z' }])
+    }))
+    fireEvent.click(screen.getByRole('button', { name: action }))
+    await waitFor(() => expect(add).toHaveBeenCalledWith(registration))
+
+    const preview = screen.getByTestId('notation-preview')
+    const select = (id: string, shiftKey = false) =>
+      fireEvent.click(within(preview).getByRole('button', { name: id + ' 선택' }), { shiftKey })
+    const start = edge === 'first endpoint' ? lead : last
+    const viaKey = edge === 'last endpoint'
+    const applyTriplet = () => {
+      if (viaKey) fireEvent.keyDown(window, { key: '3', code: 'Digit3', ctrlKey: true })
+      else fireEvent.click(screen.getByRole('button', { name: /셋잇단음표 적용 또는 입력 준비/ }))
+    }
+    select(start.id)
+    const before = playbackMockState.lastScore!
+    applyTriplet()
+    expect(playbackMockState.lastScore).toEqual(before)
+    expect(preview).toHaveAttribute('data-selected-event-id', start.id)
+    const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
+    expect(status).toHaveTextContent('교대 트레몰로를 먼저 해제')
+    expect(document.querySelector('.studio-input-context')).toHaveAttribute('data-input-active', 'false')
+    expect(screen.getByRole('button', { name: action + ' · 처리 중' })).toHaveAttribute('aria-busy', 'true')
+    await act(async () => finishRegistration())
+
+    select(first.id)
+    select(last.id, true)
+    openNotationSettings('range')
+    fireEvent.click(screen.getByRole('button', { name: '교대 트레몰로' }))
+    const detached = playbackMockState.lastScore!
+    select(start.id)
+    applyTriplet()
+    const grouped = playbackMockState.lastScore!
+    const voices = grouped.parts[0].staves[0].measures[0].voices
+    const member = edge === 'first endpoint' ? first : tail
+    const untouched = edge === 'first endpoint' ? last : first
+    expect(voices[1].tuplets).toEqual([expect.objectContaining({
+      actualNotes: 3, normalNotes: 2,
+      eventIds: [start.id, member.id, expect.any(String)]
+    })])
+    expect(voices[1].events.find(event => event.id === untouched.id)).toMatchObject({
+      position: untouched.position, pitch: untouched.pitch, duration: untouched.duration
+    })
+    expect(voices[0]).toEqual(detached.parts[0].staves[0].measures[0].voices[0])
+    expect(grouped.parts[1]).toEqual(detached.parts[1])
+    fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
+    expect(playbackMockState.lastScore).toEqual(detached)
+    fireEvent.keyDown(window, { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true })
+    expect(playbackMockState.lastScore).toEqual(grouped)
+    expect(save).toHaveBeenCalledTimes(1)
+  }
+)

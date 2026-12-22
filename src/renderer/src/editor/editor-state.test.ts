@@ -33,8 +33,10 @@ import {
   buildRangeClipboard,
   buildRangePasteCommand,
   buildRangeRestCommand,
+  buildRangeRestResult,
   buildRestEntryCommand,
   buildTupletGroupCommand,
+  buildTupletGroupCommandResult,
   createEventSelection,
   createRangeSelection,
   getAdjacentEventId,
@@ -130,6 +132,77 @@ describe('editor state', () => {
     expect(restored.score).toEqual(score)
     expect(applyScoreCommand(restored.score, restored.undo).score).toEqual(edited)
   })
+
+  it.each(['rest', 'delete', 'notes-only delete'] as const)(
+    'keeps a neighboring tremolo when a complete pair is selected for %s', operation => {
+      const quarter = TICKS_PER_QUARTER
+      const events = (['D', 'G', 'E', 'A'] as const).map((step, index) =>
+        createNote({ id: step, position: createTimePosition(index * quarter), pitch: { step, octave: 4 } }))
+      const first = { startEventId: 'D', endEventId: 'G', marks: 2 as const }
+      const second = { startEventId: 'E', endEventId: 'A', marks: 3 as const }
+      const voice = { ...createVoice({ events }), tremoloPairs: [first, second] }
+      const measure = createMeasure({ voices: [voice] })
+      const score = createScore({ parts: [createPart({ staves: [createStaff({ measures: [measure] })] })] })
+      const plan = (selection: ReturnType<typeof createRangeSelection>) => {
+        if (!selection) throw new Error('Expected a range')
+        return operation === 'rest' ? buildRangeRestResult(score, selection)
+          : buildFilteredDeleteResult(score, selection, { eventTypes: operation === 'delete' ? 'notes-and-rests' : 'notes' })
+      }
+      expect(plan(createRangeSelection(score, 'D', 'E'))).toEqual({ blockedByOpenTremolo: true })
+      const { command } = plan(createRangeSelection(score, 'G', 'D'))
+      const changed = applyScoreCommand(score, command!)
+      const bar = changed.score.parts[0].staves[0].measures[0]
+      const edited = bar.voices[0]
+      expect(edited.tremoloPairs).toEqual([second])
+      expect(edited.events.slice(-2)).toEqual(events.slice(-2))
+      const rests = edited.events.filter(event => event.type === 'rest')
+      expect(rests.map(event => event.duration.value)).toEqual(operation === 'delete' ? ['half'] : ['quarter', 'quarter'])
+      expect(validateMeasureRhythm(bar).isExact).toBe(true)
+      const restored = applyScoreCommand(changed.score, changed.undo)
+      expect(restored.score).toEqual(score)
+      expect(applyScoreCommand(restored.score, restored.undo).score).toEqual(changed.score)
+    }
+  )
+
+  it.each(['room to expand', 'no room to expand'] as const)(
+    'keeps both alternating tremolo endpoints through triplet application and removal with %s', tail => {
+      const quarter = TICKS_PER_QUARTER
+      const lead = createNote({ id: 'tuplet-pair-lead', pitch: { step: 'E', octave: 4 } })
+      const first = createNote({ id: 'tuplet-pair-first', position: createTimePosition(quarter), pitch: { step: 'D', octave: 4 } })
+      const second = createNote({ id: 'tuplet-pair-second', position: createTimePosition(2 * quarter), pitch: { step: 'F', octave: 4 } })
+      const rest = { id: 'tuplet-pair-tail', position: createTimePosition(3 * quarter) }
+      const after = tail === 'room to expand' ? createRest(rest) : createNote({ ...rest, pitch: { step: 'G', octave: 4 } })
+      const pair = { startEventId: first.id, endEventId: second.id, marks: 2 as const }
+      const voice = { ...createVoice({ events: [lead, first, second, after] }), tremoloPairs: [pair] }
+      const measure = createMeasure({ voices: [voice] })
+      const score = createScore({ parts: [createPart({ staves: [createStaff({ measures: [measure] })] })] })
+      let next = 0
+      const allocate = () => 'whole-tremolo-tuplet-' + ++next
+      expect(buildTupletGroupCommandResult(score, createEventSelection(score, lead.id)!, allocate)).toEqual({
+        blockedByTremoloPair: true
+      })
+      const apply = buildTupletGroupCommand(score, createEventSelection(score, first.id)!, allocate)
+      expect(apply).toBeDefined()
+      const grouped = applyScoreCommand(score, apply!)
+      const groupedVoice = grouped.score.parts[0].staves[0].measures[0].voices[0]
+      expect(groupedVoice.tremoloPairs).toEqual([pair])
+      expect(groupedVoice.tuplets?.[0].eventIds.slice(0, 2)).toEqual([first.id, second.id])
+      expect(groupedVoice.events[2].position.tick).toBe(quarter + 2 * quarter / 3)
+
+      const remove = buildTupletGroupCommand(grouped.score, createEventSelection(grouped.score, second.id)!, allocate)
+      expect(remove).toBeDefined()
+      const ungrouped = applyScoreCommand(grouped.score, remove!)
+      const result = ungrouped.score.parts[0].staves[0].measures[0]
+      expect(result.voices[0].tremoloPairs).toEqual([pair])
+      expect(result.voices[0].tuplets ?? []).toEqual([])
+      expect(result.voices[0].events.slice(0, 3)).toEqual([lead, first, second])
+      if (after.type === 'note') expect(result.voices[0].events.at(-1)).toEqual(after)
+      expect(validateMeasureRhythm(result).isExact).toBe(true)
+      const undone = applyScoreCommand(ungrouped.score, ungrouped.undo)
+      expect(undone.score).toEqual(grouped.score)
+      expect(applyScoreCommand(undone.score, undone.undo).score).toEqual(ungrouped.score)
+    }
+  )
 
   it('locates selected events and measures', () => {
     expect(locateEvent(demoScore, 'note-g4')).toMatchObject({

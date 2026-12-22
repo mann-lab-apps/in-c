@@ -58,3 +58,46 @@ it.each((['primary', 'alias', 'selected'] as const).flatMap(anchor => (['midi', 
   const saved = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents)
   expect(saved.score).toEqual(score);expect(saved.view).toEqual(project.view)
 })
+
+it.each(['MIDI', 'MusicXML'])('reports omitted foreign tempos for a shorter part in %s', async format => {
+  window.history.replaceState({}, '', '/?fixture=release-test')
+  const { score } = createTempoRoundtripFixture('position', 60)
+  const part = score.parts[1]
+  const first = part.staves[0].measures[0]
+  first.timeSignature = { beats: 3, beatType: 4 }
+  first.voices[0].events[0].duration = { value: 'half', dots: 1 }
+  const mark = score.tempoEvents![0]
+  mark.measureId = 'measure-2'
+  const local = { ...mark, id: 'my-tempo', measureId: first.id, bpm: 96 }
+  score.tempoEvents!.push(local)
+  const project = createNativeProject(score)
+  project.view = { mode: 'part', partId: part.id }
+  const original = encodeNativeProject(project)
+  vi.mocked(window.inC.project.open).mockResolvedValueOnce({
+    filePath: '/fixture/short.chromatics', fileName: 'short.chromatics', contents: original
+  })
+  const { App } = await import('./App')
+  render(<App />)
+  openStudioWorkspace('파일')
+  fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 열기' }))
+  await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
+  openStudioWorkspace('내보내기')
+  if (format === 'MIDI') vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'short.mid' })
+  else vi.mocked(window.inC.musicXml.exportCopy).mockResolvedValueOnce({ fileName: 'short.musicxml', filePath: '/fixture/short.musicxml' })
+  const tools = within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
+  fireEvent.click(tools.getByRole('button', { name: format + ' 내보내기' }))
+  if (format === 'MIDI') {
+    await waitFor(() => expect(window.inC.midi.save).toHaveBeenCalledOnce())
+    const events = readTestMidiEvents(Uint8Array.from(vi.mocked(window.inC.midi.save).mock.calls[0][0].contents))
+    const tempos = events.filter(e => e.status === 255 && e.data[0] === 81)
+    expect(tempos.map(e => [e.tick, (e.data[1] << 16) | (e.data[2] << 8) | e.data[3]])).toEqual([[0, 625000]])
+  } else {
+    await waitFor(() => expect(window.inC.musicXml.exportCopy).toHaveBeenCalledOnce())
+    const copy = parseMusicXml(vi.mocked(window.inC.musicXml.exportCopy).mock.calls[0][0].contents)
+    expect(copy.tempoEvents?.map(e => e.bpm)).toEqual([96])
+  }
+  await waitFor(() => expect(document.querySelector('.studio-status__result')).toHaveTextContent('short.'))
+  expect(document.querySelector('.studio-status__result')).toHaveTextContent('다른 파트의 위치별 빠르기')
+  expect(playbackMockState.lastScore).toEqual(score)
+  expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
+})

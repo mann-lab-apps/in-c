@@ -33,21 +33,28 @@ export function clearSameStaffRestHeadCollisions(voices: readonly { voiceId: str
       height: metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent }
     return valid(bounds) ? [bounds] : []
   })
-  const heads = notes.filter(({ note }) => !note.isRest()).map(({ note, voiceId }) => ({ voiceId, bounds: ink(note) }))
+  // Pitched heads stay fixed. Once a visible rest has been placed, keep
+  // its ink clear for hit testing in each of the remaining voices.
+  const placed = notes.filter(({ note }) => !note.isRest()).map(({ note, voiceId }) => ({ voiceId, bounds: ink(note) }))
   const spacing = stave.getSpacingBetweenLines(), padding = spacing / 2
   let moved = 0
   for (const { note, voiceId } of notes) {
     if (!note.isRest()) continue
-    const obstacles = heads.filter(head => head.voiceId !== voiceId).flatMap(head => head.bounds)
+    const obstacles = placed.filter(head => head.voiceId !== voiceId).flatMap(head => head.bounds)
     const direction = note.getStemDirection() > 0 ? -1 : 1
-    for (let pass = 0; pass < 3; pass++) {
-      const bounds = ink(note)[0]
-      if (!bounds) break
+    let bounds = ink(note)[0]
+    for (let pass = 0; bounds && pass < 3; pass++) {
       const shift = resolveRestHeadShift(bounds, obstacles, direction, padding)
       if (Math.abs(shift) < .001) break
-      note.setKeyLine(0, note.getKeyLine(0) - shift / spacing)
+      // Whole and half rests must stay on a staff line.
+      const spaces = note.getDuration() === 'w' || note.getDuration() === 'h'
+        ? direction * Math.ceil(Math.abs(shift) / spacing)
+        : shift / spacing
+      note.setKeyLine(0, note.getKeyLine(0) - spaces)
+      bounds = ink(note)[0]
       if (pass === 0) moved++
     }
+    if (bounds) placed.push({ voiceId, bounds: [bounds] })
   }
   return moved
 }

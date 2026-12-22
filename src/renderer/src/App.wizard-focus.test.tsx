@@ -84,4 +84,46 @@ describe('deferred new-score focus ownership', () => {
     } finally { request.mockRestore(); cancel.mockRestore() }
   })
 
+  it.each(['menu', 'toolbar', 'reopened-menu', 'later-focus'] as const)(
+    'respects %s after dialog focus restoration in an existing score', async origin => {
+      window.history.replaceState({}, '', '/?fixture=release-test')
+      const { App } = await import('./App')
+      render(<App />)
+      const nav = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
+      const menu = nav.getByRole('button', { name: '파일' })
+      let trigger = menu
+      if (origin === 'toolbar') {
+        openStudioWorkspace('파일')
+        trigger = screen.getByRole('button', { name: '새 악보 만들기' })
+        trigger.focus()
+        fireEvent.click(trigger)
+      } else {
+        fireEvent.click(menu)
+        fireEvent.click(nav.getByRole('menuitem', { name: '새 악보 만들기' }))
+      }
+      const form = screen.getByRole('form', { name: '새 악보 만들기' })
+      const count = within(form).getByRole('spinbutton', { name: '마디 수' })
+      count.focus()
+      const frames: FrameRequestCallback[] = []
+      const request = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => frames.push(cb))
+      try {
+        fireEvent.submit(form)
+        // Reproduce the browser dialog restoring its connected launcher before
+        // the editor's first frame. jsdom only toggles the open attribute.
+        trigger.focus()
+        const input = screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' })
+        const newer = screen.getByRole('button', { name: '악보 정보' })
+        if (origin === 'reopened-menu') fireEvent.click(menu)
+        if (origin === 'later-focus') newer.focus()
+        await act(async () => { for (const callback of frames.splice(0)) callback(performance.now()) })
+        if (origin === 'reopened-menu') {
+          expect(nav.getByRole('menuitem', { name: '새 악보 만들기' })).toHaveFocus()
+        } else {
+          expect(origin === 'later-focus' ? newer : input).toHaveFocus()
+        }
+      } finally {
+        request.mockRestore()
+      }
+    }
+  )
 })

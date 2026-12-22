@@ -19,8 +19,10 @@ function sourceXml(divisions:number,placement:'offset'|'cursor',secondDivisions?
 }
 
 describe('MusicXML tempo direction positions',()=>{
-  it('writes shared positioned tempo offsets as playback-active MusicXML positions',()=>{
-    const score=parseMusicXml(sourceXml(1,'offset')),before=structuredClone(score),xml=serializeMusicXml(score),root=new XMLParser({ignoreAttributes:false}).parse(xml)['score-partwise']
+  it('writes unshared tempo offsets as playback-active MusicXML positions',()=>{
+    const score=parseMusicXml(sourceXml(1,'offset'))
+    delete score.tempo
+    const before=structuredClone(score),xml=serializeMusicXml(score),root=new XMLParser({ignoreAttributes:false}).parse(xml)['score-partwise']
     type Direction={offset?:number|{'#text':number;'@_sound'?:string}}
     const measures=root.part.measure as {direction:Direction|Direction[]}[]
     const positioned=measures.flatMap(measure=>Array.isArray(measure.direction)?measure.direction:[measure.direction]).filter(direction=>direction.offset!==undefined)
@@ -28,6 +30,29 @@ describe('MusicXML tempo direction positions',()=>{
     expect(positioned.map(item=>typeof item.offset==='object'?item.offset['@_sound']:undefined)).toEqual(['yes','yes'])
     expect(positioned.map(item=>Number(typeof item.offset==='object'?item.offset['#text']:item.offset))).toEqual([LEGACY_TICKS_PER_QUARTER,LEGACY_TICKS_PER_QUARTER*2])
     expect(serializeMidi(parseMusicXml(xml))).toEqual(serializeMidi(score));expect(score).toEqual(before)
+  })
+
+  it.each([false, true])('separates the opening tempo from one later change (hidden=%s)', hidden => {
+    const score = parseMusicXml(sourceXml(1, 'offset'))
+    const first = score.tempoEvents![0]
+    if (hidden) Object.assign(first, {
+      tick: 4 * TICKS_PER_QUARTER, bpm: 152, beatUnit: 'eighth', dots: 1, transparent: true
+    })
+    const before = structuredClone(score)
+    const xml = serializeMusicXml(score)
+    const start = xml.split('</measure>')[0]
+    expect(start).toMatch(/<sound tempo="120"\/>[\s\S]*<forward>/)
+    expect(start).toContain(`<sound tempo="${hidden ? 114 : 80}"/>`)
+    expect(start).not.toContain('<offset')
+    const ticks = (hidden ? 4 : 1) * LEGACY_TICKS_PER_QUARTER
+    for (const tag of ['forward', 'backup']) {
+      expect(start).toMatch(new RegExp(`<${tag}>\\s*<duration>${ticks}</duration>`))
+    }
+    const reopened = parseMusicXml(xml)
+    expect(reopened.tempoEvents?.map(t => [t.tick, t.bpm, !!t.transparent]))
+      .toEqual(score.tempoEvents?.map(t => [t.tick, t.bpm, !!t.transparent]))
+    expect(serializeMidi(reopened)).toEqual(serializeMidi(score))
+    expect(score).toEqual(before)
   })
 
   it('keeps the earlier Studio offset-only import contract without moving native anchors',()=>{

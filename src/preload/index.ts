@@ -1,9 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { studioDisplayName } from '../desktop-identity'
+import type { SavedScoreFileVersion } from '../desktop-save-status'
 import type { NativeProject } from '../project/schema'
 import type { NativeBackupEntry } from '../project/backups'
 import type { PngExportInput, PngExportResult } from '../image-export/png'
-import type { MusicXmlOrigin } from '../main/autosave-files'
+import type { AutosaveClearRequest, MusicXmlOrigin, RecoveryOwnership } from '../main/autosave-files'
 import type { RecentFileInput, RecentIndexRepair, RecentSaveReceipt } from '../main/recent-files'
 export type { MusicXmlOrigin }
 
@@ -42,6 +43,8 @@ type MusicXmlFile = ScoreFile & { origin?: MusicXmlOrigin }
 
 const api = {
   appName: studioDisplayName,
+  verifySavedScoreFile: (file: SavedScoreFileVersion) =>
+    ipcRenderer.invoke('score-file:verify-save', file) as Promise<void>,
   png: {
     save: (input: PngExportInput) => ipcRenderer.invoke('png:save', input) as Promise<PngExportResult | null>
   },
@@ -95,16 +98,17 @@ const api = {
           updatedAt: string
           version: string
         }
-      } | null>,
+      } & Partial<RecoveryOwnership> | null>,
     write: (input: {
-      score: unknown; title: string; project?: NativeProject; allowScoreOnlyFallback?: boolean; musicXmlOrigin?: MusicXmlOrigin
-    }) =>
+      score: unknown; title: string; project?: NativeProject; allowScoreOnlyFallback?: boolean
+      musicXmlOrigin?: MusicXmlOrigin
+    } & Partial<RecoveryOwnership>) =>
       ipcRenderer.invoke(writeAutosaveChannel, input) as Promise<{
         title: string
         updatedAt: string
         version: string
       }>,
-    clear: () => ipcRenderer.invoke(clearAutosaveChannel) as Promise<void>
+    clear: (input?: AutosaveClearRequest) => ipcRenderer.invoke(clearAutosaveChannel, input) as Promise<void>
   },
   recentMusicXml: {
     list: () =>

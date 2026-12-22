@@ -25,3 +25,20 @@ export function tempoEventsForMusicXml(score: Score): NonNullable<Score['tempoEv
   })
   return projected.some((event, index) => event !== events[index]) ? projected : events
 }
+
+// An initial direction normally supplies the global rate. When only a local
+// marking exists here, preserve that distinction with MusicXML 4.0's optional
+// direction ID. The metronome and sound remain usable without this hint.
+const localOpeningPrefix = 'ddirori-studio-tempo-event-'
+const localOpeningPattern = new RegExp(`^${localOpeningPrefix}[1-9][0-9]*$`)
+
+export function localOpeningTempoId(parts: Score['parts']): string {
+  const ids = new Set(parts.map(part => part.id))
+  let index = 1
+  while (ids.has(localOpeningPrefix + index)) index++
+  return localOpeningPrefix + index
+}
+
+export function isLocalOpeningTempo(id: string | undefined): boolean {
+  return id !== undefined && localOpeningPattern.test(id)
+}

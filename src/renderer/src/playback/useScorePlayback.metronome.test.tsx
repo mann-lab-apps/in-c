@@ -10,7 +10,8 @@ vi.mock('./piano-sampler',()=>({PianoSampler:class {
   constructor(){owned.pianos.push(this)}
 }}))
 vi.mock('./piano-transport',()=>({PianoTransport:class{
-  stop=vi.fn();finish=vi.fn();start=vi.fn(()=>owned.contexts.at(-1).currentTime+.03)
+  reschedule = vi.fn((...args: unknown[]) => args[6])
+  capturePause=vi.fn();stop=vi.fn();finish=vi.fn();start=vi.fn(()=>owned.contexts.at(-1).currentTime+.03)
   constructor(){owned.transports.push(this)}
 }}))
 let frames:Map<number,FrameRequestCallback>
@@ -88,6 +89,9 @@ it.each(['start','toggle','pump'])('owns click-source failure during %s and perm
  if(phase==='start')owned.clickErrors.push(new Error(raw))
  const {result,rerender,score}=setup(phase!=='toggle'),before=structuredClone(score);await play(result)
  const c=owned.contexts[0]
+ const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .17, velocity: 88 }]]) }
+ const transport = owned.transports[0]
+ transport.capturePause.mockReturnValue(snapshot)
  if(phase!=='start'){
   owned.clickErrors.push(new Error(raw))
   act(()=>{c.currentTime=phase==='pump'?.8:.2;if(phase==='toggle')rerender({enabled:true});else vi.advanceTimersByTime(20)})
@@ -96,4 +100,41 @@ it.each(['start','toggle','pump'])('owns click-source failure during %s and perm
  expect(result.current.audioErrorDetails?.message).toBe(raw);expect(frames.size).toBe(0);expect(vi.getTimerCount()).toBe(0)
  for(const n of c.nodes)expect(n.stop.mock.calls.at(-1)[0]).toBe(c.currentTime)
  expect(score).toEqual(before);await play(result);expect(result.current.status).toBe('playing');expect(result.current.audioError).toBe('');expect(result.current.audioErrorDetails).toBeUndefined();expect(owned.contexts).toHaveLength(1);expect(owned.pianos).toHaveLength(1)
+ expect(transport.start.mock.calls.at(-1)[6]).toBe(phase === 'start' ? undefined : snapshot)
+})
+
+it('retains a paused voice if the first click on resume fails', async () => {
+  const { result } = setup(true)
+  await play(result)
+  const transport = owned.transports[0]
+  const snapshot = { voices: new Map([['0:0:0', { offsetSeconds: .4, velocity: 88 }]]) }
+  transport.capturePause.mockReturnValue(snapshot)
+  act(() => { owned.contexts[0].currentTime = .43; result.current.pause() })
+  const beat = result.current.positionBeat
+  owned.clickErrors.push(new Error('retry click'))
+  await play(result)
+  expect(result.current.audioErrorDetails?.message).toBe('retry click')
+  expect(result.current.status).toBe('paused')
+  expect(result.current.positionBeat).toBe(beat)
+  expect(vi.getTimerCount()).toBe(0)
+  await play(result)
+  expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
+  expect(result.current.audioErrorDetails).toBeUndefined()
+})
+
+it('keeps the pre-change voices when a new tempo starts but its first click fails', async () => {
+  const { result } = setup(true)
+  await play(result)
+  const transport = owned.transports[0]
+  const held = { voices: new Map([['0:0:0', { offsetSeconds: .4, velocity: 88 }]]) }
+  transport.capturePause.mockReturnValue(held)
+  owned.contexts[0].currentTime = .43
+  owned.clickErrors.push(new Error('tempo click'))
+  await act(async () => result.current.setTempo(150))
+  expect(result.current.audioErrorDetails?.message).toBe('tempo click')
+  expect(result.current.status).toBe('paused')
+  expect(result.current.positionBeat).toBeCloseTo(.8)
+  await play(result)
+  expect(transport.start.mock.calls.at(-1)[6]).toBe(held)
+  expect(transport.start.mock.calls.at(-1)[2]).toBe(150)
 })

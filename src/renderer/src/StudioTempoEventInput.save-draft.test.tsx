@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
+import { deactivateWindow } from './test-window-focus'
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -31,6 +32,9 @@ it.each(tempoSaveDraftKinds.flatMap(kind => modifiers.map(modifier => ({ kind, m
   expect(field).toHaveAccessibleDescription(expect.stringContaining('같은 위치의 지정 2개'))
   if (data.blocked) {
     expect(save).not.toHaveBeenCalled(); expect(field).toHaveAccessibleDescription(expect.stringContaining(guidance))
+    deactivateWindow(field)
+    expect(command).not.toHaveBeenCalled()
+    expect(field).toHaveAccessibleDescription(expect.stringContaining(guidance))
     if (kind === 'clamp-low') {
       fireEvent.keyDown(field, { key: 'Enter' }); fireEvent.blur(field)
       expect(command).not.toHaveBeenCalled(); expect(field).toHaveValue(0); expect(field).toHaveAttribute('aria-invalid', 'true')

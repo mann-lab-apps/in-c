@@ -3,7 +3,7 @@ import { createNativeProject, decodeNativeProject, encodeNativeProject, validate
 import { applyScoreCommand, createMeasure, createNote, createVoice, TICKS_PER_QUARTER } from '../score-core'
 import { parseMusicXml, serializeMusicXml } from './index'
 import { expandScoreRepeatsForMusicXml } from './expand-repeats'
-import { buildRangeClipboard, buildRangePasteCommand, createRangeSelection, planSelectedTremoloPair } from '../renderer/src/editor/editor-state'
+import { buildRangeClipboard, buildRangePasteCommand, buildRangePasteResult, createEventSelection, createRangeSelection, planSelectedTremoloPair } from '../renderer/src/editor/editor-state'
 import { readTestMidiEvents } from '../testing/midi-events'
 import { serializeMidiWithReport } from '../renderer/src/midi/serialize-midi'
 import { createLoopPianoCommands, createPianoCommands } from '../renderer/src/playback/piano-transport'
@@ -268,4 +268,154 @@ it('does not link equal-duration endpoints from different tuplet groups', () => 
   expect(createNativeProject(score).version).toBe(5)
   const selection = createRangeSelection(score, left[1].id, right[0].id)!
   expect(planSelectedTremoloPair(score, selection)).toBeUndefined()
+})
+
+it.each([0, 1])('blocks replacing endpoint %s without its pair and allows replacing both', endpoint => {
+  const score = parseMusicXml(alternatingTremoloSource)
+  const { voices } = score.parts[0].staves[0].measures[0]
+  const [start, end, following] = voices[0].events
+  const partial = buildRangeClipboard(score, createEventSelection(score, start.id))!
+  const target = createEventSelection(score, voices[0].events[endpoint].id)
+  expect(buildRangePasteResult(score, target, partial, () => 'unused')).toEqual({ pasteBlockedBy: 'destination-tremolo' })
+
+  const both = createRangeSelection(score, start.id, end.id)!
+  const complete = buildRangeClipboard(score, both)!
+  let id = 0
+  const command = buildRangePasteCommand(score, both, complete, () => 'tremolo-replacement-' + ++id)
+  expect(command).toBeDefined()
+  const changed = applyScoreCommand(score, command!)
+  const voice = changed.score.parts[0].staves[0].measures[0].voices[0]
+  expect(voice.tremoloPairs).toEqual([{
+    startEventId: voice.events[0].id, endEventId: voice.events[1].id, marks: 2
+  }])
+  expect(voice.events[2]).toEqual(following)
+  expect(applyScoreCommand(changed.score, changed.undo).score).toEqual(score)
+})
+
+it.each([
+  ['트릴', alternatingTremoloSource.replace('<tremolo type="start">2</tremolo>', '<trill-mark/><tremolo type="start">2</tremolo>'), '시작 음표'],
+  ['페르마타', alternatingTremoloSource.replace('<tremolo type="stop">2</tremolo></ornaments>', '<tremolo type="stop">2</tremolo></ornaments><fermata/>'), '끝 음표'],
+  ['꾸밈음', alternatingTremoloSource.replace('<note><pitch><step>E</step>', '<note><grace slash="yes"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note><note><pitch><step>E</step>'), '시작 음표'],
+] as const)('identifies %s on a structurally sound alternating tremolo endpoint', (mark, xml, endpoint) => {
+  expect(() => parseMusicXml(xml)).toThrow(new RegExp(`P1 1마디 1보표 voice-1.*${endpoint}.*${mark}`))
+})
+
+it('reports both affected endpoints with the source measure label, staff and voice', () => {
+  const source = alternatingTremoloSource
+    .replace('number="1"', 'number="12a"')
+    .replace('</time></attributes>', '</time><staves>2</staves></attributes>')
+    .replaceAll(/(<duration>\d+<\/duration>)/g, '$1<voice>7</voice>')
+    .replaceAll(`${subdivisions}<notations>`, `${subdivisions}<staff>2</staff><notations>`)
+    .replace('<duration>480</duration><voice>7</voice><type>quarter</type></note>', '<duration>480</duration><voice>7</voice><type>quarter</type><staff>2</staff></note>')
+    .replace('<type>half</type></note>', '<type>half</type><staff>2</staff></note>')
+    .replace('<tremolo type="start">2</tremolo>', '<mordent/><tremolo type="start">2</tremolo>')
+    .replace('<tremolo type="stop">2</tremolo></ornaments>', '<tremolo type="stop">2</tremolo></ornaments><fermata/>')
+  expect(() => parseMusicXml(source)).toThrow(/P1 1마디 2보표.*원본 마디 번호 12a.*원본 성부 7.*시작 음표\(마디 시작 기준 0박\).*모르덴트.*끝 음표\(마디 시작 기준 0\.5박\).*페르마타/)
+})
+
+it('reports structurally incompatible strokes separately from endpoint markings', () => {
+  const source = alternatingTremoloSource
+    .replace('<tremolo type="start">2</tremolo>', '<trill-mark/><tremolo type="start">2</tremolo>')
+    .replace('type="stop">2', 'type="stop">1')
+  expect(() => parseMusicXml(source)).toThrow(/같은 길이의 인접한 두 음표·화음과 동일한 획/)
+})
+
+it.each(['breath-mark', 'caesura'] as const)('keeps %s and both alternating tremolo endpoints through export', mark => {
+  const source = alternatingTremoloSource.replace('<tremolo type="stop">2</tremolo></ornaments>',
+    `<tremolo type="stop">2</tremolo></ornaments><articulations><${mark}/></articulations>`)
+  const imported = parseMusicXml(source)
+  const reopened = parseMusicXml(serializeMusicXml(imported))
+  const voice = reopened.parts[0].staves[0].measures[0].voices[0]
+  expect(voice.events[1].breathMark).toBe(mark === 'breath-mark' ? 'breath' : 'caesura')
+  expect(voice.tremoloPairs).toEqual([{ startEventId:voice.events[0].id, endEventId:voice.events[1].id, marks:2 }])
+  expect(serializeMidiWithReport(reopened).bytes).toEqual(serializeMidiWithReport(parseMusicXml(alternatingTremoloSource)).bytes)
+})
+
+it.each([
+  ['쉼표', alternatingTremoloSource.replace('<pitch><step>E</step><octave>4</octave></pitch>', '<rest/>')],
+  ['꾸밈음', alternatingTremoloSource.replace('<note><pitch><step>E</step>', '<note><grace/><pitch><step>E</step>')]
+])('identifies an invalid raw start instruction on a %s', (mark, source) => {
+  expect(() => parseMusicXml(source)).toThrow(new RegExp(`P1 1마디 1보표 voice-1.*시작 지시가 ${mark}`))
+})
+
+it('distinguishes single tremolo on the same note from a mismatched alternating pair', () => {
+  const source = alternatingTremoloSource.replace('<tremolo type="stop">2</tremolo>',
+    '<tremolo type="stop">2</tremolo><tremolo type="single">2</tremolo>')
+  expect(() => parseMusicXml(source)).toThrow(/P1 1마디 1보표 voice-1.*끝 지시와 단음 트레몰로가 같은 음표/)
+})
+
+it('identifies a tie from the stop note to a following note', () => {
+  const source = alternatingTremoloSource.replace('<step>G</step><octave>4</octave></pitch><duration>240</duration>',
+    '<step>G</step><octave>4</octave></pitch><duration>240</duration><tie type="start"/>')
+    .replace('<step>A</step><octave>4</octave></pitch><duration>480</duration>',
+      '<step>G</step><octave>4</octave></pitch><duration>480</duration><tie type="stop"/>')
+  expect(() => parseMusicXml(source)).toThrow(/끝 음표.*타이 표기가 겹칩니다/)
+})
+
+function chordMember(step: string, octave: number, notation = '', extra = '', alteration?: number) {
+  return `<note><chord/><pitch><step>${step}</step>${alteration === undefined ? '' : `<alter>${alteration}</alter>`}<octave>${octave}</octave></pitch>` +
+    `<duration>240</duration>${extra}<type>quarter</type>${subdivisions}${notation}</note>`
+}
+
+function alternatingChordSource(startMember = chordMember('B', 4, '', '', -1), stopMember = chordMember('D', 5)) {
+  return alternatingTremoloSource
+    .replace('</ornaments></notations></note>\n    <note><pitch><step>G', `</ornaments></notations></note>${startMember}\n    <note><pitch><step>G`)
+    .replace('</ornaments></notations></note>\n    <note><pitch><step>A', `</ornaments></notations></note>${stopMember}\n    <note><pitch><step>A`)
+}
+
+it.each([
+  ['트릴', '<notations><ornaments><trill-mark/></ornaments></notations>', ''],
+  ['페르마타', '<notations><fermata/></notations>', ''],
+  ['단음 트레몰로', '<notations><ornaments><tremolo type="single">1</tremolo></ornaments></notations>', ''],
+  ['타이', '', '<tie type="start"/>'],
+])('reports %s on the second chord member of an alternating tremolo endpoint', (mark, notation, extra) => {
+  const xml = alternatingChordSource(undefined, chordMember('D', 5, notation, extra))
+  expect(() => parseMusicXml(xml)).toThrow(new RegExp(`P1 1마디 1보표 voice-1.*끝 화음의 2번째 구성음.*${mark}`))
+})
+
+it('reports the source index of later marked chord members on either endpoint', () => {
+  const xml = alternatingChordSource(
+    chordMember('B', 4, '', '', -1) + chordMember('C', 5, '<notations><ornaments><turn/></ornaments></notations>'),
+    chordMember('D', 5, '<notations><fermata/></notations>')
+  )
+  expect(() => parseMusicXml(xml)).toThrow(/시작 화음의 3번째 구성음\(마디 시작 기준 0박\).*턴.*끝 화음의 2번째 구성음\(마디 시작 기준 0\.5박\).*페르마타/)
+})
+
+it.each(['only on a later member', 'identical on both members'] as const)(
+  'imports a chord tremolo start %s and writes one boundary per chord', placement => {
+    const start = '<notations><ornaments><tremolo type="start">2</tremolo></ornaments></notations>'
+    const input = alternatingChordSource(chordMember('B', 4, start, '', -1))
+    const xml = placement === 'only on a later member' ? input.replace(start, '') : input
+    const score = parseMusicXml(xml)
+    const voice = score.parts[0].staves[0].measures[0].voices[0]
+    expect(voice.events[0]).toMatchObject({ pitches:[{ step:'E', octave:4 },{ step:'B', octave:4, alter:-1 }] })
+    expect(voice.events[1]).toMatchObject({ pitches:[{ step:'G', octave:4 },{ step:'D', octave:5 }] })
+    expect(voice.tremoloPairs).toEqual([{ startEventId:voice.events[0].id, endEventId:voice.events[1].id, marks:2 }])
+
+    const emitted = serializeMusicXml(score)
+    expect(emitted.match(/<tremolo type="start">2<\/tremolo>/g)).toHaveLength(1)
+    expect(emitted.match(/<tremolo type="stop">2<\/tremolo>/g)).toHaveLength(1)
+    const reopened = parseMusicXml(emitted)
+    const midi = [[0,64],[0,70],[120,67],[120,74],[240,64],[240,70],[360,67],[360,74],[480,69]]
+    expect(midiAttacks(serializeMidiWithReport(score).bytes)).toEqual(midi)
+    expect(serializeMidiWithReport(reopened).bytes).toEqual(serializeMidiWithReport(score).bytes)
+  }
+)
+
+it('leaves an ornament on a following chord outside the alternating tremolo', () => {
+  const xml = alternatingChordSource().replace(
+    '<duration>480</duration><type>quarter</type></note>',
+    '<duration>480</duration><type>quarter</type><notations><ornaments><mordent/></ornaments></notations></note>' +
+    '<note><chord/><pitch><step>C</step><octave>5</octave></pitch><duration>480</duration><type>quarter</type></note>'
+  )
+  const voice = parseMusicXml(xml).parts[0].staves[0].measures[0].voices[0]
+  expect(voice.tremoloPairs).toHaveLength(1)
+  expect(voice.events[2]).toMatchObject({ ornaments:['mordent'] })
+})
+
+it('reports a tie on an alternating chord member even when it can reach the next written pitch', () => {
+  const xml = alternatingChordSource(undefined, chordMember('D', 5, '', '<tie type="start"/>'))
+    .replace('<step>A</step><octave>4</octave></pitch><duration>480</duration>',
+      '<step>D</step><octave>5</octave></pitch><duration>480</duration><tie type="stop"/>')
+  expect(() => parseMusicXml(xml)).toThrow(/끝 화음의 2번째 구성음.*타이/)
 })

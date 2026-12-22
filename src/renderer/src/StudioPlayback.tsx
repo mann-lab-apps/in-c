@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from 'react'
 import { Checkbox, IconButton, Slider, Text, Tooltip } from '@ddirori/ui'
 import { LocateFixed, Metronome, Pause, Play, Repeat2, SkipBack, SlidersHorizontal, Square } from 'lucide-react'
 import { createPartOptionLabels } from './editor/part-option-labels'
@@ -11,12 +12,13 @@ interface TransportProps {
   mixerOpen:boolean
   onStart:()=>void
   onPlay:()=>void
+  onNavigationKeyDown?: (event: KeyboardEvent<HTMLElement>) => void
   onPause:()=>void
   onStop:()=>void
   onMixer:()=>void
   playDisabledReason?:string
   loading?:boolean
-  rewindAvailable?:boolean
+  rewindAvailable:boolean
   following?:boolean
   onFollow?:()=>void
   metronomeEnabled?:boolean
@@ -28,9 +30,10 @@ interface TransportProps {
 }
 export function StudioPlayback(props:TransportProps) {
   return <section className="studio-playback ddirori" data-theme={props.theme} data-density="compact" aria-label="재생 컨트롤"
+    onKeyDownCapture={props.onNavigationKeyDown}
     onKeyDown={event=>{if(event.key==='Enter'||event.key===' ')event.stopPropagation()}}>
     <div className="studio-playback__commands">
-      <Tooltip text="처음으로"><IconButton label="처음으로" disabled={props.status==='stopped'&&props.position===0&&!props.rewindAvailable} onClick={props.onStart}><SkipBack size={18} strokeWidth={1.75} aria-hidden="true"/></IconButton></Tooltip>
+      <Tooltip text="처음으로"><IconButton label="처음으로" disabled={props.status==='stopped'&&!props.rewindAvailable} onClick={props.onStart}><SkipBack size={18} strokeWidth={1.75} aria-hidden="true"/></IconButton></Tooltip>
       <Tooltip text={props.playDisabledReason ?? "재생 · Space"}><IconButton label="재생" disabled={props.status==='playing'||Boolean(props.playDisabledReason)} onClick={props.onPlay}><Play size={18} strokeWidth={1.75} aria-hidden="true"/></IconButton></Tooltip>
       <Tooltip text="일시정지 · Space"><IconButton label="일시정지" disabled={props.status!=='playing'} onClick={props.onPause}><Pause size={18} strokeWidth={1.75} aria-hidden="true"/></IconButton></Tooltip>
       <Tooltip text="정지"><IconButton label="정지" disabled={props.status==='stopped'&&!props.loading} onClick={props.onStop}><Square size={18} strokeWidth={1.75} aria-hidden="true"/></IconButton></Tooltip>

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Button, Group, Input, Stack, Text } from '@ddirori/ui'
-import { draftSaveGuidance, isDocumentSaveShortcut } from './editor/draft-save'
+import { draftSaveGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { useDocumentDraftSaveGuard } from './editor/document-drafts'
 import { StudioNavigationTools } from './StudioNavigationTools'
 import { voltaNumberText, type NavigationMark, type VoltaMark } from '../../score-core'
@@ -56,6 +56,7 @@ export function StudioRepeatTools(props: {
       onChange={event => { dirty.current = true; trackDraftInput(event.currentTarget); setSaveNotice(undefined); setDraft(event.currentTarget.value) }}
       onCompositionStart={event => { composing.current = true; trackDraftInput(event.currentTarget) }} onCompositionEnd={() => { composing.current = false }}
       onBlur={event => {
+        if (isWindowDeactivation(event)) return
         setSaveNotice(undefined)
         if (composing.current || !dirty.current || !props.enabled) return
         dirty.current = false
