@@ -1,12 +1,15 @@
 import { mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
+import { platform, tmpdir } from 'node:os'
 import { describe, expect, it, vi } from 'vitest'
 import { createScore } from '../score-core'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
 import { NativeProjectBackupStore } from './project-backups'
+import { sameFileStat } from './file-revision'
 
 vi.mock('../project/schema', { spy: true })
+vi.mock('node:os', { spy: true })
+vi.mock('./file-revision', { spy: true })
 
 describe('native backup discovery', () => {
   it('discovers previous saves, flags corrupt files and recovers without changing the source', async () => {
@@ -96,6 +99,33 @@ describe('native backup discovery', () => {
       await utimes(file, time, time)
       expect(await store.list()).toMatchObject([{ title: 'Fresh', updatedAt: time.toISOString() }])
     } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('checks Windows backup contents when edits are indistinguishable by file stats', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'chromatics-backups-'))
+    const file = join(root, 'backup.chromatics')
+    const store = new NativeProjectBackupStore(() => root)
+    const original = encodeNativeProject(createNativeProject(createScore({ title: 'First' })))
+    const edited = original.replace('First', 'Other')
+    vi.mocked(platform).mockReturnValue('win32')
+    vi.mocked(sameFileStat).mockReturnValue(true)
+    try {
+      await writeFile(file, original)
+      expect(await store.list()).toMatchObject([{ title: 'First' }])
+      vi.mocked(decodeNativeProject).mockClear()
+      expect(await store.list()).toMatchObject([{ title: 'First' }])
+      expect(decodeNativeProject).not.toHaveBeenCalled()
+      await writeFile(file, edited)
+      expect(await store.list()).toMatchObject([{ title: 'Other' }])
+      await writeFile(file, '{'.padEnd(edited.length, ' '))
+      const [broken] = await store.list()
+      expect(broken.title).toBeUndefined()
+      expect(broken.error).toBeTruthy()
+    } finally {
+      vi.mocked(platform).mockReset()
+      vi.mocked(sameFileStat).mockReset()
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   it('diagnoses a corrupted cached backup and rechecks it after repair', async () => {

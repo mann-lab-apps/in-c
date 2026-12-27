@@ -1,14 +1,15 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { lstat, mkdir, open, readdir } from 'node:fs/promises'
+import { platform } from 'node:os'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { replaceFromTemporary, writeAndSync } from './file-operations'
 import { decodeNativeProject, encodeNativeProject, MAX_PROJECT_BYTES } from '../project/schema'
 import type { NativeBackupEntry } from '../project/backups'
-import { sameFileStat } from './file-revision'
+import { fileRevision, sameFileStat } from './file-revision'
 import { readNativeProjectFile } from './project-files'
 
-type BackupMetadata = { info: BigIntStats; title: string }
+type BackupMetadata = { info: BigIntStats; title: string; revision?: string }
 
 export class NativeProjectBackupStore {
   private listedIds = new Set<string>()
@@ -40,6 +41,9 @@ export class NativeProjectBackupStore {
       throw error
     }
     const previousMetadata = this.metadata
+    // A same-size Windows overwrite can preserve both timestamps. Cache the
+    // decoded title there only when the contents still match.
+    const checkContents = platform() === 'win32'
     const metadata = new Map<string, BackupMetadata>()
     const entries: NativeBackupEntry[] = []
     for (const file of files.filter(file => file.isFile() && file.name.endsWith('.chromatics'))) {
@@ -49,13 +53,16 @@ export class NativeProjectBackupStore {
         const info = await lstat(path, { bigint: true })
         entry.updatedAt = info.mtime.toISOString()
         const cached = previousMetadata.get(file.name)
-        if (cached && sameFileStat(info, cached.info)) {
+        if (!checkContents && cached && sameFileStat(info, cached.info)) {
           entry.title = cached.title
           metadata.set(file.name, cached)
         } else {
           const { contents, unchanged } = await this.readContents(path, info)
-          entry.title = decodeNativeProject(contents).score.title
-          if (unchanged) metadata.set(file.name, { info, title: entry.title })
+          const revision = checkContents ? fileRevision(contents) : undefined
+          entry.title = cached && revision !== undefined && revision === cached.revision
+            ? cached.title
+            : decodeNativeProject(contents).score.title
+          if (unchanged) metadata.set(file.name, { info, title: entry.title, revision })
         }
       } catch (error) { entry.error = error instanceof Error ? error.message : 'Cannot read backup' }
       entries.push(entry)
