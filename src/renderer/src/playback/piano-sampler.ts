@@ -1,3 +1,4 @@
+import { readSampleAsset, type VoiceInstrument } from './instrument'
 export interface PianoSample {
   rootPitch: number
   velocity: number
@@ -87,7 +88,7 @@ const safetyCurve = Float32Array.from({ length: 65537 }, (_, i) => {
 })
 
 /** Four recorded velocity layers. No synthesized replacement on load failure. */
-export class PianoSampler {
+export class PianoSampler implements VoiceInstrument {
   readonly maxVoices = 128
   readonly engineVersion = 'sample-layers-v3-demand-cache'
   manifest?: PianoManifest
@@ -96,7 +97,7 @@ export class PianoSampler {
   private voices = new Map<string, Voice>()
   // A stolen future voice is still cancelable until its actual source ends.
   private retiredVoices=new Set<Voice>()
-  private master: GainNode
+  readonly master: GainNode
   private compressor: DynamicsCompressorNode
   private limiterInput: GainNode
   private limiter: WaveShaperNode
@@ -450,27 +451,8 @@ export class PianoSampler {
   }
 }
 
-export async function readPianoAsset(url: string): Promise<ArrayBuffer> {
-  if (new URL(url).protocol === 'file:') {
-    // Chromium fetch does not support file URLs; XHR also works inside app.asar.
-    return new Promise((resolve, reject) => {
-      const request = new XMLHttpRequest()
-      request.open('GET', url)
-      request.responseType = 'arraybuffer'
-      request.timeout = 15000
-      request.onload = () => {
-        if ((request.status === 0 || request.status === 200) && request.response?.byteLength) {
-          resolve(request.response)
-        } else reject(new Error('피아노 음원 파일을 읽지 못했습니다.'))
-      }
-      request.onerror = () => reject(new Error('피아노 음원을 찾을 수 없습니다. 앱 설치를 확인해 주세요.'))
-      request.ontimeout = () => reject(new Error('피아노 음원 읽기 시간이 초과됐습니다.'))
-      request.send()
-    })
-  }
-  const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
-  if (!response.ok) throw new Error('피아노 음원을 찾을 수 없습니다. 앱 설치를 확인해 주세요.')
-  return response.arrayBuffer()
+export function readPianoAsset(url: string) {
+  return readSampleAsset(url, '피아노')
 }
 
 export function pianoSampleUrl(file: string, manifest: string) {

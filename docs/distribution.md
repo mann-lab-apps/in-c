@@ -11,6 +11,27 @@ Application 인증서와 App Store Connect API key가 GitHub Actions secret에
 등록된 경우 앱 서명과 notarization을 수행한다. Windows code signing은 아직
 후속 작업이며 SmartScreen 경고가 표시될 수 있다.
 
+## 클래식 기타 단음 준비
+
+출시 워크플로는 [FreePats](https://freepats.zenvoid.org/Guitar/acoustic-guitar.html)의
+Spanish classical guitar 2019-06-18판을 한 번 변환해 세 플랫폼에 같은 단음을 사용한다.
+Roberto의 녹음으로 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)이 표시된
+SFZ+FLAC판이다. 로컬 패키지에서도 7z를 읽는 bsdtar 또는 7z와 Python 3.12를 준비하고
+저장소 루트에서 다음 명령을 실행한다.
+
+```bash
+bank=SpanishClassicalGuitar-SFZ+FLAC-20190618.7z
+mkdir -p external-references/guitar
+curl -fsSL "https://freepats.zenvoid.org/Guitar/SpanishClassicalGuitar/$bank" -o "external-references/guitar/$bank"
+uv run --no-project --python 3.12 --with numpy==2.2.6 --with scipy==1.15.3 --with soundfile==0.13.1 python scripts/prepare-guitar-assets.py
+node scripts/verify-guitar-assets.cjs
+```
+
+변환기는 압축 파일의 고정 SHA-256을 확인한 뒤 실제 녹음 20개를 32kHz 단일 채널 OGG로 변환한다.
+음량은 모두 0.86배로 맞춘다. 원본과 변환한 파일은 Git에서 제외하고 파일별 출처와 해시를
+manifest에 기록한다. 패키징 후 `node scripts/verify-guitar-assets.cjs --packaged`로
+ASAR 안의 파일과 변환 결과가 같은지 확인한다. 기타 파일이 없으면 해당 악보의 재생에 오류가 표시된다.
+
 ## 로컬 패키징
 
 현재 운영체제의 unpacked 앱을 만들고 실행을 확인한다.

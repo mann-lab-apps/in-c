@@ -193,7 +193,7 @@ import {
   type Note,
   type OctaveShiftType,
   type Ornament,
-  type Part,
+  type Part, type PlaybackInstrument,
   type Pitch,
   type PitchStep,
   type RhythmFeelMarking,
@@ -1937,7 +1937,9 @@ export const App = () => {
   const [expressionProfile, setExpressionProfile] = useState<ExpressionProfile>()
   const performanceLabEnabled = new URLSearchParams(window.location.search).get('performanceLab') === '1'
   const [naturalPiano, setNaturalPiano] = useState(false)
-  const pianoExpression = usePianoExpression(score, naturalPiano)
+  const hasGuitar = score.parts.some(part => part.playbackInstrument === 'classical-guitar')
+  const guitarOnly = hasGuitar && score.parts.every(part => part.playbackInstrument === 'classical-guitar')
+  const pianoExpression = usePianoExpression(score, naturalPiano && !guitarOnly)
   const practiceLoopPlan=useMemo(()=>createPracticeLoopPlan(score,selection),[score,selection])
   const practiceLoopReason=practiceLoopRange?undefined:scoreViewMode!=='score'?'총보 보기에서 연습 구간을 설정해 주세요.':noteInputState?'음표 입력을 완료하거나 취소한 뒤 연습 구간을 선택해 주세요.':activeSpanReference?'음표·쉼표 또는 연속 범위를 선택해 주세요.':practiceLoopPlan.unavailableReason
   const playback = useScorePlayback(score, partMixer, performanceLabEnabled ? expressionProfile : undefined,
@@ -2759,6 +2761,15 @@ export const App = () => {
     },
     [allowDeferredDraftAction, executeCommand, noteInputState, score, selection, scoreViewMode, showDocumentActionResult]
   )
+
+  const changePartInstrument = useCallback((id: string, instrument: PlaybackInstrument) => {
+    const part = score.parts.find(item => item.id === id)
+    if (!part || (part.playbackInstrument ?? 'piano') === instrument) return
+    const next = { ...part }
+    if (instrument === 'piano') delete next.playbackInstrument
+    else next.playbackInstrument = instrument
+    executeCommand({ type: 'score-parts.replace', parts: score.parts.map(item => item.id === id ? next : item) })
+  }, [score, executeCommand])
 
   const updateActivePartLabel = useCallback(
     (field: 'name' | 'abbreviation', value: string) => {
@@ -9060,7 +9071,7 @@ export const App = () => {
           ? playback.positionBeat !== practiceLoopRange.startBeat
           : playback.positionBeat !== 0 || canRewindSelection}
         mixerOpen={mixerOpen} onStart={rewindPlayback} onPlay={playFromSelection} onPause={playback.pause} onStop={stopPlayback} onMixer={toggleMixer} />
-      <StudioPiano onNavigationKeyDown={returnToScoreOnF6} theme={studioTheme} state={playback.audioState} progress={playback.audioProgress}
+      <StudioPiano hasGuitar={hasGuitar} guitarOnly={guitarOnly} onNavigationKeyDown={returnToScoreOnF6} theme={studioTheme} state={playback.audioState} progress={playback.audioProgress}
         error={playback.audioError || pianoExpression.error} errorDetails={playback.audioError ? playback.audioErrorDetails : undefined} sustain={playback.sustain} onSustain={playback.setSustain}
         natural={naturalPiano} onNatural={enabled => { stopPlayback(); setNaturalPiano(enabled) }}
         preparing={pianoExpression.preparing} playing={playback.status === 'playing'}
@@ -9841,8 +9852,8 @@ export const App = () => {
 
 
         </div>
-        <StudioPartMixer theme={studioTheme} open={mixerOpen} parts={score.parts.map(part=>{const settings=resolvePartMixerSettings(partMixer[part.id]);return{id:part.id,name:part.name,muted:settings.muted,solo:settings.solo,volume:Math.round(settings.volume*100),active:playback.isPartPlaying(part.id)}})}
-          onMute={togglePartMute} onSolo={togglePartSolo} onVolume={(partId,value)=>changePartVolume(partId,String(value))} />
+        <StudioPartMixer theme={studioTheme} open={mixerOpen} parts={score.parts.map(part=>{const settings=resolvePartMixerSettings(partMixer[part.id]);return{id:part.id,name:part.name,instrument:part.playbackInstrument,muted:settings.muted,solo:settings.solo,volume:Math.round(settings.volume*100),active:playback.isPartPlaying(part.id)}})}
+          onInstrument={changePartInstrument} onMute={togglePartMute} onSolo={togglePartSolo} onVolume={(partId,value)=>changePartVolume(partId,String(value))} />
       </section>
         <StudioStatusBar theme={studioTheme} onNavigationKeyDown={returnToScoreOnF6}
           input={noteInputState ? (noteInputState.tupletInput ? `${tupletInputLabel(noteInputState.tupletInput)} 입력` : '입력 중') : undefined}

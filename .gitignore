@@ -30,3 +30,4 @@ external-references/
 .vitest-localstorage*
 .env.local
 .env.*.local
+/src/renderer/public/guitar/

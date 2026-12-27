@@ -1,3 +1,4 @@
+import { guitarRoot, GuitarSampler } from './guitar-sampler'
 import { beatDeltaToSeconds, elapsedSecondsToBeat, resolveEventVelocityAtBeat, type PlaybackEvent, type PlaybackTimeline } from './timeline'
 import { PIANO_ATTACK_SECONDS, PianoSampler, type PianoVoicePosition, type PianoVelocityPoint } from './piano-sampler'
 import { createAlternatingTremoloPulses, createOrnamentNotes, createTremoloPulses, createTrillNotes } from './ornament-notes'
@@ -8,6 +9,7 @@ const PIANO_START_LEAD_SECONDS = 0.03
 
 export interface PianoMixer { [partId: string]: { muted: boolean; solo: boolean; volume: number } }
 export interface PianoCommand {
+  guitarGain?: number
   time: number
   type: 'on' | 'off'
   id: string
@@ -89,7 +91,8 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
       const span = alternation?.[pulse] ?? ornament ?? tremoloPulses?.[pulse]
       const onset = span?.startBeat ?? event.startBeat
       const keyOff = span?.endBeat ?? end
-      const endBeat = pedalReleaseBeat(timeline, event.partId, keyOff)
+      const guitar = event.instrument === 'classical-guitar'
+      const endBeat = guitar ? keyOff : pedalReleaseBeat(timeline, event.partId, keyOff)
       const ended = endBeat <= fromBeat
       if (ended && !continuation?.size) continue
       const beat = Math.max(fromBeat, onset)
@@ -99,8 +102,8 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
       const notes = alternation?.[pulse].frequencies ?? (ornament ? [ornament.frequency] :
         tremoloPulses && event.trillFrequency ? [(pulse % 2 ? event.trillFrequency : frequencies[0])] : frequencies)
       const gain = volume / Math.sqrt(alternation ? notes.length : frequencies.length)
-      const value = pianoVelocity(velocity, gain)
-      const velocityCurve = planVelocityCurve(timeline, event, beat, keyOff, bpm, gain, value)
+      const value = pianoVelocity(velocity, guitar ? 1 : gain)
+      const velocityCurve = guitar ? undefined : planVelocityCurve(timeline, event, beat, keyOff, bpm, gain, value)
       notes.forEach((frequency, pitchIndex) => {
         const id = `${index}:${pulse}:${pitchIndex}`
         const saved = continuation?.get(id)
@@ -108,12 +111,20 @@ export function createPianoCommands(timeline: PlaybackTimeline, fromBeat: number
         // audible parts still enter at the score position like a normal start.
         if (!saved && (ended || (wasAudible && onset < fromBeat - 1e-9))) return
         const pitch = pianoPitch(frequency)
-        if (pitch < 21 - 1e-6 || pitch > 108 + 1e-6) {
+        if (guitar) guitarRoot(pitch)
+        else if (pitch < 21 - 1e-6 || pitch > 108 + 1e-6) {
           throw new Error('피아노 음역(A0–C8)을 벗어난 음표가 있습니다.')
         }
         const offset = saved?.offsetSeconds ?? (onset < fromBeat ? beatDeltaToSeconds(timeline, onset, fromBeat, bpm) : 0)
         // Preserve recorded layers while following any newly selected mixer volume.
         const sampleVelocity = saved?.velocity ?? value
+        if (guitar) {
+          if (!ended) {
+            result.push({ type: 'on', time, id, pitch, velocity: sampleVelocity, offset, guitarGain: gain })
+            result.push({ type: 'off', time: off, id, pitch, velocity: value, offset: 0, guitarGain: gain })
+          }
+          return
+        }
         const curve = velocityCurve ?? (sampleVelocity !== value ? [{ after: 0, velocity: value }] : undefined)
         const pedalOwner = pedalledParts.has(event.partId) ? { pedalPartId: event.partId } : {}
         result.push({ type: 'on', time, id, pitch, velocity: sampleVelocity, offset,
@@ -180,6 +191,18 @@ export class PianoTransport {
   private mixer?: PianoMixer
   private scorePedalRelease?: (partId: string, time: number, cycle?: number) => number
 
+  private guitar?: GuitarSampler
+
+  prepareGuitar(pitches: number[]) {
+    this.guitar ??= new GuitarSampler(this.sampler.context, this.sampler.master)
+    return this.guitar.prepare(pitches)
+  }
+
+  private guitarVoice() {
+    if (!this.guitar) throw Error('클래식 기타 음원이 준비되지 않았습니다.')
+    return this.guitar
+  }
+
   constructor(readonly sampler: PianoSampler,
     private readonly onError?: (error: unknown, at: number, pause: PianoPause) => void) {}
 
@@ -233,7 +256,9 @@ export class PianoTransport {
     // mid-note if a sample was no longer sounding at the pause.
     // The cursor stays at the requested beat during the audio start lead.
     const at = Math.max(now, this.origin)
-    const voices = this.currentCycleVoices(this.sampler.captureSoundingVoices(at, 'pause'), at)
+    const sounding = this.sampler.captureSoundingVoices(at, 'pause')
+    if (this.guitar) for (const [id, voice] of this.guitar.capture(at)) sounding.set(id, voice)
+    const voices = this.currentCycleVoices(sounding, at)
     return { voices, mixer: this.mixer }
   }
 
@@ -273,7 +298,8 @@ export class PianoTransport {
         const id=`loop:${cycle}:${command.id}`
         if(command.type==='on'){
           this.startNote(command, id, this.origin + at, cycle)
-          this.sampler.limitNoteAt(id,this.origin+end)
+          const instrument = command.guitarGain === undefined ? this.sampler : this.guitarVoice()
+          instrument.limitNoteAt(id, this.origin + end)
         } else this.releaseNote(command, id, this.origin + at, cycle)
       }
       return
@@ -295,6 +321,7 @@ export class PianoTransport {
   }
 
   private releaseNote(command: PianoCommand, id: string, at: number, cycle?: number) {
+    if (command.guitarGain !== undefined) return this.guitarVoice().noteOff(id, at)
     const resolve = this.scorePedalRelease
     const partId = command.pedalPartId
     if (partId && resolve) this.sampler.noteOff(id, at, time => resolve(partId, time, cycle), command.keyReleased)
@@ -302,6 +329,9 @@ export class PianoTransport {
   }
 
   private startNote(command: PianoCommand, id: string, at: number, cycle?: number) {
+    if (command.guitarGain !== undefined) {
+      return this.guitarVoice().noteOn(id, command.pitch, command.velocity, at, command.offset, command.guitarGain)
+    }
     this.sampler.noteOn(id, command.pitch, command.velocity, at, command.offset,
       ...(command.velocityCurve ? [command.velocityCurve] : []))
     if (command.keyReleased) this.releaseNote(command, id, at, cycle)
@@ -316,6 +346,7 @@ export class PianoTransport {
     this.mixer = undefined
     this.scorePedalRelease = undefined
     this.cursor = 0
+    this.guitar?.stopAll(fade)
     this.sampler.stopAll(fade)
   }
 
@@ -323,7 +354,7 @@ export class PianoTransport {
     if (this.timer) clearInterval(this.timer)
     this.timer = undefined
     for (const command of this.commands.slice(this.cursor)) {
-      if (command.type === 'off') this.sampler.noteOff(command.id, this.sampler.context.currentTime)
+      if (command.type === 'off') this.releaseNote(command, command.id, this.sampler.context.currentTime)
     }
     this.commands = []
     this.cursor = 0

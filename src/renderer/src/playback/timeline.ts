@@ -61,6 +61,7 @@ export interface AlternatingTremoloPlayback {
 }
 
 export interface PlaybackEvent {
+  instrument?: 'classical-guitar'
   eventId: string
   partId: string
   staffId: string
@@ -144,6 +145,9 @@ export function createPlaybackTimeline(score: Score, options: { includeNavigatio
         tiedHairpinAnchors
       )
 
+      if (part.playbackInstrument === 'classical-guitar') {
+        for (const event of staffTimeline.events) event.instrument = part.playbackInstrument
+      }
       events.push(...staffTimeline.events)
       totalBeats = Math.max(totalBeats, staffTimeline.totalBeats)
     }

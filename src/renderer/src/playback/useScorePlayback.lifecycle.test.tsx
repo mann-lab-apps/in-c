@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { useLayoutEffect } from 'react'
+import { createPlaybackTimeline } from './timeline'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createWholeChordTieScore } from '../../../testing/chord-tie-fixture'
@@ -449,4 +451,24 @@ it('ignores an older failed resume after another play took ownership', async () 
   expect(result.current.status).toBe('playing')
   expect(transport.start.mock.calls.at(-1)[6]).toBe(snapshot)
   expect(frames.size).toBe(1)
+})
+
+it('starts the new timeline on the first commit, before passive effects, and cancels an old load on edit', async () => {
+  const original = createWholeChordTieScore(false)
+  const next = createPlaybackTimeline(original)
+  const { result, rerender } = renderHook(({ score, immediate }) => {
+    const playback = useScorePlayback(score, undefined, undefined, immediate ? next : undefined)
+    useLayoutEffect(() => {
+      if (immediate) playback.play()
+    }, [immediate])
+    return playback
+  }, { initialProps: { score: original, immediate: false } })
+  await act(async () => { result.current.play() })
+  rerender({ score: { ...original }, immediate: false })
+  await act(async () => { state.samplers[0].release() })
+  expect(state.transports).toHaveLength(0)
+  await act(async () => { rerender({ score: original, immediate: true }) })
+  expect(state.transports[0].start).toHaveBeenCalledTimes(1)
+  expect(state.transports[0].start.mock.calls[0][0]).toBe(next)
+  expect(result.current.status).toBe('playing')
 })

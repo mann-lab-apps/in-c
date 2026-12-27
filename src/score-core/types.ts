@@ -170,7 +170,10 @@ export interface Staff {
   measures: Measure[]
 }
 
+export type PlaybackInstrument = 'piano' | 'classical-guitar'
+
 export interface Part {
+  playbackInstrument?: PlaybackInstrument
   id: PartId
   name: string
   abbreviation?: string

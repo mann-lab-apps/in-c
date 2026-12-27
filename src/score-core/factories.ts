@@ -179,12 +179,14 @@ export function createStaff(input?: { id?: string; measures?: Measure[] }): Staf
 }
 
 export function createPart(input?: {
+  playbackInstrument?: Part['playbackInstrument']
   id?: string
   name?: string
   abbreviation?: string
   staves?: Staff[]
 }): Part {
   return {
+    ...(input?.playbackInstrument && { playbackInstrument: input.playbackInstrument }),
     id: input?.id ?? 'part-1',
     name: input?.name ?? 'Piano',
     abbreviation: input?.abbreviation,

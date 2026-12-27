@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
 import type { Score } from '../../../score-core'
@@ -9,7 +9,7 @@ import { PianoTransport, writtenPedalHolds, type PianoPause } from './piano-tran
 import { resolveTremoloBeatInterval } from './tremolo-interval'
 import { createMetronomePlan } from './metronome'
 import { MetronomeTransport } from './metronome-transport'
-import { collectPianoPitches } from './piano-cache-plan'
+import { collectPianoPitches, collectPitches } from './piano-cache-plan'
 import type {PracticeLoopRange} from './practice-loop'
 import {createPracticeLoopClock,type PracticeLoopClock} from './practice-loop-clock'
 import {
@@ -130,7 +130,7 @@ export function useScorePlayback(
     setTempoState(scoreTempo)
   }, [scoreTempo])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     timelineRef.current = timeline
   }, [timeline])
 
@@ -438,9 +438,17 @@ export function useScorePlayback(
         piano = pianoRef.current ?? new PianoSampler(context)
         pianoRef.current = piano
         const pitches = collectPianoPitches(timelineRef.current)
-        if (!piano.hasPitches(pitches)) setAudioState('loading')
+        const guitar = timelineRef.current.events.some(e => e.instrument)
+          ? collectPitches(timelineRef.current, 'classical-guitar') : []
+        if (guitar.length || !piano.hasPitches(pitches)) setAudioState('loading')
         await context.resume()
-        await piano.preparePitches(pitches, fraction => {
+        if (guitar.length) {
+          if (generation !== generationRef.current) return
+          const transport = transportRef.current ??= new PianoTransport(piano, failLoopAudio)
+          await transport.prepareGuitar(guitar)
+          if (generation !== generationRef.current) return
+        }
+        if (pitches.length || !guitar.length) await piano.preparePitches(pitches, fraction => {
           if (generation === generationRef.current) setAudioProgress(fraction)
         })
         if (context.state && context.state !== 'running') {
@@ -626,7 +634,7 @@ export function useScorePlayback(
     }
   }, [storedPartMixer, startFromBeat])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     stop()
   }, [score, expressionProfile, pianoTimeline, stop])
 

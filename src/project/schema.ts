@@ -131,6 +131,7 @@ export const scoreSchema: z.ZodMiniType<Score> = z.strictObject({
   layout: z.optional(layoutSchema),
   parts: nonemptyList(z.strictObject({
     id, name: text, abbreviation: z.optional(text),
+    playbackInstrument: z.optional(z.enum(['piano', 'classical-guitar'])),
     staves: nonemptyList(z.strictObject({ id, measures: nonemptyList(measure, 10000) }), 8)
   }), 128)
 })

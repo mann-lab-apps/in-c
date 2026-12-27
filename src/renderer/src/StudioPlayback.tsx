@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react'
-import { Checkbox, IconButton, Slider, Text, Tooltip } from '@ddirori/ui'
+import { Checkbox, IconButton, Select, Slider, Text, Tooltip } from '@ddirori/ui'
 import { LocateFixed, Metronome, Pause, Play, Repeat2, SkipBack, SlidersHorizontal, Square } from 'lucide-react'
 import { createPartOptionLabels } from './editor/part-option-labels'
 import './studio-playback.css'
@@ -49,8 +49,15 @@ export function StudioPlayback(props:TransportProps) {
   </section>
 }
 
-interface MixerPart {id:string;name:string;muted:boolean;solo:boolean;volume:number;active:boolean}
-export function StudioPartMixer({theme,open,parts,onMute,onSolo,onVolume}:{
+type PlaybackInstrument = import('../../score-core').PlaybackInstrument
+const instruments = [
+  { value: 'piano', label: '그랜드 피아노' },
+  { value: 'classical-guitar', label: '클래식 기타' }
+] as const
+
+interface MixerPart {id:string;instrument?:PlaybackInstrument;name:string;muted:boolean;solo:boolean;volume:number;active:boolean}
+export function StudioPartMixer({theme,open,parts,onMute,onSolo,onVolume,onInstrument}:{
+  onInstrument?:(partId:string,instrument:PlaybackInstrument)=>void
   theme:'light'|'dark';open:boolean;parts:readonly MixerPart[]
   onMute:(partId:string)=>void;onSolo:(partId:string)=>void;onVolume:(partId:string,value:number)=>void
 }) {
@@ -60,6 +67,8 @@ export function StudioPartMixer({theme,open,parts,onMute,onSolo,onVolume}:{
     {parts.map((part,index)=>{const label=labels[index]!;return <div key={part.id} className="studio-part-mixer__row" data-playback-active={part.active}>
       <Text as="strong" variant="label">{label}</Text>
       <Text variant="caption" aria-label={`${label} 재생 상태`} className="studio-part-mixer__activity">{part.active?'재생 중':'대기'}</Text>
+      {onInstrument && <Select label={`${label} 재생 악기`} value={part.instrument ?? 'piano'}
+        options={instruments} onChange={value => onInstrument(part.id, value)} />}
       <Checkbox label="뮤트" aria-label={`${label} 음소거`} checked={part.muted} onChange={()=>onMute(part.id)}/>
       <Checkbox label="솔로" aria-label={`${label} 솔로`} checked={part.solo} onChange={()=>onSolo(part.id)}/>
       <div className="studio-part-mixer__volume"><Slider label={`${label} 볼륨`} min={0} max={150} step={5} value={part.volume} valueText={`${part.volume}%`} onChange={value=>onVolume(part.id,value)}/></div>
