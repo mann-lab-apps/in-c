@@ -1,5 +1,5 @@
 const { readFileSync, statSync } = require('node:fs')
-const { dirname, resolve } = require('node:path')
+const { dirname, normalize, resolve } = require('node:path')
 const { extractFile, listPackage, statFile } = require('@electron/asar')
 const packageJson = require('../package.json')
 const { desktopPackageInfo } = require('./desktop-package.cjs')
@@ -14,7 +14,8 @@ function verifyArchive(archive) {
 
   const main = packageJson.main.replace(/^\.\//, '')
   for (const entry of ['package.json', main, 'out/preload/index.js', 'out/renderer/index.html']) {
-    if (!entries.has(entry) || !statFile(archive, entry).size) {
+    // @electron/asar resolves nested paths using the host's path.sep.
+    if (!entries.has(entry) || !statFile(archive, normalize(entry)).size) {
       throw new Error(`Missing or empty packaged entry: ${entry}`)
     }
   }
