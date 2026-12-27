@@ -3,11 +3,37 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMidiChannelFixture } from '../../testing/midi-channel-fixture'
-import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
+import { createNativeProject } from '../../project/schema'
+import { openCopySource } from './App.copy-source-harness'
+import { holdNext } from './App.document-intent-harness'
+import { changePartsDuringCopy } from './App.structure-source-harness'
+import { expectSaveFromFileTools } from './App.warning-harness'
+import { exportAction } from './App.workspace-harness'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 
 const state = vi.hoisted(() => ({ raster: vi.fn() }))
 vi.mock('./image-export/raster', () => ({ rasterizePngPages: state.raster }))
+
+function holdPrint(format: 'PDF' | 'PNG', stem: string) {
+  const fileName = stem + '.' + format.toLowerCase()
+  const pending = format === 'PDF'
+    ? { pdf: holdNext(window.inC.pdf.save) }
+    : { png: holdNext(window.inC.png.save) }
+  function finish() {
+    if (pending.pdf) pending.pdf.resolve({ fileName })
+    else pending.png.resolve({ fileName, filePath: '/scores/' + fileName, pageCount: 1, kind: 'file' })
+  }
+
+  return async function start() {
+    openStudioWorkspace('내보내기')
+    fireEvent.click(exportAction(format === 'PDF' ? 'PDF 변환' : 'PNG 내보내기'))
+    await waitFor(() => expect((pending.pdf ?? pending.png).resolve).toBeDefined())
+    expect(format === 'PDF' ? window.inC.pdf.save : window.inC.png.save).toHaveBeenCalledOnce()
+    const snapshot = document.querySelector(format === 'PDF' ? '.studio-pdf-snapshot' : '.studio-image-snapshot')!
+    expect(snapshot).toBeInTheDocument()
+    return { snapshot, finish }
+  }
+}
 
 describe('Restored print source completion', () => {
  registerAppTestHooks()
@@ -16,30 +42,14 @@ describe('Restored print source completion', () => {
   it.each(['deleted', 'undo-restored'] as const)(`export.print-restored-source ${format} %s keeps current content and reports only omitted changes`, async action => {
    window.history.replaceState({}, '', '/?fixture=release-test')
    const project = createNativeProject(createMidiChannelFixture(2).score)
-   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/scores/print-source.chromatics', fileName: 'print-source.chromatics', contents: encodeNativeProject(project) })
-   let finish!: () => void
-   if (format === 'PDF') vi.mocked(window.inC.pdf.save).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ fileName: 'source-copy.pdf' }) }))
-   else vi.mocked(window.inC.png.save).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ fileName: 'source-copy.png', filePath: '/scores/source-copy.png', pageCount: 1, kind: 'file' }) }))
-   const { App } = await import('./App')
-   render(<App />)
-   openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-   await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
+   const startPrint = holdPrint(format, 'source-copy')
+   await openCopySource('print-source.chromatics', project)
    const source = structuredClone(playbackMockState.lastScore!)
-   openStudioWorkspace('내보내기');fireEvent.click(screen.getByRole('button', { name: format === 'PDF' ? 'PDF 변환' : 'PNG 내보내기' }))
-   await waitFor(() => expect(format === 'PDF' ? window.inC.pdf.save : window.inC.png.save).toHaveBeenCalledOnce())
-   const snapshot = document.querySelector(format === 'PDF' ? '.studio-pdf-snapshot' : '.studio-image-snapshot')!
-   expect(snapshot).toBeInTheDocument()
-   openStudioWorkspace('악보');fireEvent.click(screen.getByRole('button', { name: '파트 삭제' }))
-   await waitFor(() => expect(playbackMockState.lastScore!.parts).toHaveLength(1))
-   if (action === 'undo-restored') {
-    const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
-    fireEvent.click(menu.getByRole('button', { name: '편집' }))
-    fireEvent.click(menu.getByRole('menuitem', { name: '실행 취소' }))
-    await waitFor(() => expect(playbackMockState.lastScore).toEqual(source))
-   }
+   const { snapshot, finish } = await startPrint()
+   expect(source.parts).toHaveLength(2)
+   const current = await changePartsDuringCopy(source, action)
    expect(snapshot).toBeInTheDocument()
    expect(snapshot.querySelector('.metadata-display--title')).toHaveTextContent(source.title!)
-   const current = structuredClone(playbackMockState.lastScore!)
    const dirty = document.querySelector('.studio-document__state')!.textContent
    const selected = document.querySelector('.score-canvas [data-testid="notation-preview"]')!
    expect(selected).toBeInTheDocument()
@@ -53,9 +63,8 @@ describe('Restored print source completion', () => {
    expect(playbackMockState.lastScore).toEqual(current)
    expect(document.querySelector('.studio-document__state')).toHaveTextContent(dirty!)
    expect(document.querySelector('.score-canvas [data-testid="notation-preview"]')).toHaveAttribute('data-selected-event-address', selection!)
-   openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
-   await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-   expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(current)
+   openStudioWorkspace('파일')
+   await expectSaveFromFileTools(current)
   })
  }
 
@@ -65,23 +74,12 @@ describe('Restored print source completion', () => {
    const { App } = await import('./App')
    render(<App />)
    const before = structuredClone(playbackMockState.lastScore!)
-   let finish!: () => void
-   if (format === 'PDF') {
-    vi.mocked(window.inC.pdf.save).mockImplementationOnce(() => new Promise(resolve => {
-     finish = () => resolve({ fileName: 'first.pdf' })
-    }))
-   } else {
-    vi.mocked(window.inC.png.save).mockImplementationOnce(() => new Promise(resolve => {
-     finish = () => resolve({ filePath: '/scores/first.png', fileName: 'first.png', pageCount: 1, kind: 'file' })
-    }))
-   }
-   openStudioWorkspace('내보내기')
-   fireEvent.click(screen.getByRole('button', { name: format === 'PDF' ? 'PDF 변환' : 'PNG 내보내기' }))
-   await waitFor(() => expect(finish).toBeDefined())
-   const snapshot = document.querySelector(format === 'PDF' ? '.studio-pdf-snapshot' : '.studio-image-snapshot')!
+   const startPrint = holdPrint(format, 'first')
+   const { snapshot, finish } = await startPrint()
    expect(snapshot.querySelector('.metadata-display--title')).toHaveTextContent(before.title!)
-   fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
-   fireEvent.click(screen.getByRole('button', { name: '악보 제목 편집' }))
+   const metadata = within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
+   fireEvent.click(metadata.getByRole('button', { name: '악보 정보' }))
+   fireEvent.click(metadata.getByRole('button', { name: '악보 제목 편집' }))
    const field = screen.getByRole<HTMLInputElement>('textbox', { name: '악보 제목' })
    act(() => field.focus())
    fireEvent.change(field, { target: { value: 'Draft print title' } })

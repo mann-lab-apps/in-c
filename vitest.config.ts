@@ -1,12 +1,13 @@
 import { resolve } from 'node:path'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { studioExportFontsPlugin } from './src/build/studio-export-fonts'
+import { studioManualPlugin } from './src/build/studio-manual'
 
 export default defineConfig({
   test: {
     projects: [
       {
-        plugins: [studioExportFontsPlugin()],
+        plugins: [studioExportFontsPlugin(), studioManualPlugin()],
         test: {
           name: 'studio',
           include: configDefaults.include.flatMap(pattern =>

@@ -1,8 +1,5 @@
 import { it, expect } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { createMidiBankFixture, type MidiBankCase } from '../testing/midi-bank-fixture'
 import { parseMusicXml, parseMusicXmlWithReport } from './parse'
 import { serializeMusicXml } from './serialize'
@@ -37,16 +34,9 @@ it.each(cases)('reports only explicit unpreserved bank metadata for %s', (kind, 
   expect(serializeMusicXml(score)).not.toContain('<midi-bank>')
 })
 
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates all bank source/control/copy fixtures against the full pinned MusicXML XSD', () => {
-  const schema = resolve('src/musicxml/schema/musicxml-4.0'), dir = mkdtempSync(join(tmpdir(), 'studio-bank-xsd-'))
-  try {
-    for (const [kind] of cases) {
-      const fixture = createMidiBankFixture(kind)
-      for (const [name, xml] of [['source', fixture.xml], ['control', fixture.baselineXml], ['copy', serializeMusicXml(parseMusicXml(fixture.xml))]]) {
-        const file = join(dir, `${kind}-${name}.musicxml`); writeFileSync(file, xml)
-        const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', timeout: 10000, env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-        expect(result.status, result.stderr).toBe(0)
-      }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('validates all bank source/control/copy fixtures against the full pinned MusicXML XSD', () => {
+  validateMusicXmlCases(cases.map(([kind]) => kind), kind => {
+    const { xml, baselineXml } = createMidiBankFixture(kind)
+    return { source: xml, control: baselineXml, copy: serializeMusicXml(parseMusicXml(xml)) }
+  })
 })

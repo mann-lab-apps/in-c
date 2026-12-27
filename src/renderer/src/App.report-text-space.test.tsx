@@ -1,29 +1,19 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
-import { createStaffVisibilityFixture } from '../../testing/staff-visibility-fixture'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
 import { serializeMusicXml } from '../../musicxml'
-import { focusTestBody, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
-registerAppTestHooks()
-afterEach(() => document.getSelection()?.removeAllRanges())
+import { focusTestBody, playbackMockState } from './App.test-harness'
+import { failProjectOpen, openReadingReport, press, registerReportTestHooks, scoreButton, selectTextValue } from './App.report-harness'
+
+registerReportTestHooks()
 
 async function setup(status: 'stopped' | 'paused' | 'playing' = 'stopped') {
-  window.history.replaceState({}, '', '/?fixture=release-test')
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-    fileName: 'reading.musicxml', filePath: '/fixture/reading.musicxml', contents: createStaffVisibilityFixture('hidden-second')
-  })
-  const { App } = await import('./App')
-  const view = render(<App />)
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
-  const report = await screen.findByRole('region', { name: 'MusicXML 경고 상세' })
+  const { report, rerender } = await openReadingReport('reading.musicxml')
   fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' })
-  vi.mocked(window.inC.project.open).mockRejectedValueOnce(new Error('Owned file read failure'))
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await screen.findByRole('group', { name: '프로젝트 열기 기술 정보' })
+  await failProjectOpen('Owned file read failure')
   playbackMockState.value.status = status
-  view.rerender(<App />)
+  rerender()
   playbackMockState.play.mockClear(); playbackMockState.playFromEvent.mockClear(); playbackMockState.pause.mockClear()
   return { report, score: structuredClone(playbackMockState.lastScore!),
     selection: screen.getByTestId('notation-preview').getAttribute('data-selected-event-address'),
@@ -31,16 +21,8 @@ async function setup(status: 'stopped' | 'paused' | 'playing' = 'stopped') {
     dirty: document.querySelector('.studio-document__state')!.textContent,
     history: [...document.querySelector('.editor-status')!.children].find(n => /^\d+회 수정$/.test(n.textContent!))!.textContent }
 }
-function selectText(node: Element) {
-  const range = document.createRange(), selection = document.getSelection()!
-  range.selectNodeContents(node); selection.removeAllRanges(); selection.addRange(range)
-  expect(selection.toString()).not.toBe('')
-  return selection.toString()
-}
 function space(target: Element, init: KeyboardEventInit = {}) {
-  const event = new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true, ...init })
-  fireEvent(target, event)
-  return event
+  return press(target, ' ', { code: 'Space', ...init })
 }
 function unchanged(s: Awaited<ReturnType<typeof setup>>) {
   expect(playbackMockState.lastScore).toEqual(s.score)
@@ -56,7 +38,7 @@ it.each((['primary', 'report'] as const).flatMap(surface => (['stopped', 'paused
   'keeps selected $surface text Space with the reader while transport is $status', async ({ surface, status }) => {
     const s = await setup(status)
     focusTestBody()
-    const text = selectText(surface === 'primary' ? document.querySelector('.studio-status__result')! : s.report.querySelector('li > :is(p,span)')!)
+    const text = selectTextValue(surface === 'primary' ? document.querySelector('.studio-status__result')! : s.report.querySelector('li > :is(p,span)')!)
     expect(space(document.body).defaultPrevented).toBe(false)
     unchanged(s)
     expect(document.getSelection()!.toString()).toBe(text)
@@ -69,8 +51,8 @@ it.each(['collapsed', 'score-focus', 'hidden'] as const)('keeps ordinary Space p
   focusTestBody()
   const text = document.querySelector('.studio-status__result')! as HTMLElement
   let target: Element = document.body
-  if (scenario === 'score-focus') { target = screen.getByRole('button', { name: s.selected + ' 선택' }); act(() => (target as HTMLElement).focus()) }
-  selectText(text)
+  if (scenario === 'score-focus') { target = scoreButton(s.selected); act(() => (target as HTMLElement).focus()) }
+  selectTextValue(text)
   if (scenario === 'collapsed') document.getSelection()!.collapseToStart()
   if (scenario === 'hidden') text.hidden = true
   try {
@@ -82,16 +64,16 @@ it.each(['collapsed', 'score-focus', 'hidden'] as const)('keeps ordinary Space p
 })
 it.each([{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { isComposing: true }, { keyCode: 229 }])(
   'keeps modified/IME Space with its existing owner: %j', async init => {
-    const s = await setup(); focusTestBody(); selectText(document.querySelector('.studio-status__result')!)
+    const s = await setup(); focusTestBody(); selectTextValue(document.querySelector('.studio-status__result')!)
     expect(space(document.body, init).defaultPrevented).toBe(false)
     unchanged(s)
   }
 )
 it('keeps technical disclosure activation local and retains document save/undo/redo', async () => {
   const s = await setup(), technical = within(s.report).getByRole('button', { name: '기술 정보' })
-  fireEvent.click(technical); act(() => technical.focus()); selectText(s.report.querySelector('code')!)
+  fireEvent.click(technical); act(() => technical.focus()); selectTextValue(s.report.querySelector('code')!)
   expect(space(technical).defaultPrevented).toBe(false); unchanged(s)
-  focusTestBody(); selectText(document.querySelector('.studio-status__result')!)
+  focusTestBody(); selectTextValue(document.querySelector('.studio-status__result')!)
   const save = new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true })
   fireEvent(document.body, save); expect(save.defaultPrevented).toBe(true)
   await waitFor(() => expect(window.inC.musicXml.save).toHaveBeenCalledOnce())

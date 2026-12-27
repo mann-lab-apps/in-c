@@ -7,13 +7,11 @@ import { parseMusicXml, parseMusicXmlWithReport } from '../../musicxml/parse'
 import { createScoreRepeatPlaybackPlan } from '../../score-core'
 import { makeNavigationSoundXml } from '../../testing/navigation-sound-fixture'
 import { chooseScoreView, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { expectSavedProject, importWarningReport } from './App.warning-harness'
 registerAppTestHooks()
 it.each(['direction','direct'] as const)('explains the lost %s D.C. directive in Korean without executing a new jump',async container=>{
- window.history.replaceState({},'', '/?fixture=release-test')
  const xml=makeNavigationSoundXml({container,midMeasure:true}),expected=decodeNativeProject(encodeNativeProject(createNativeProject(parseMusicXml(xml)))).score
- vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({filePath:'/fixture/navigation.musicxml',fileName:'navigation.musicxml',contents:xml})
- const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'MusicXML 가져오기'}))
- const report=within(await screen.findByRole('region',{name:'MusicXML 경고 상세'}))
+ const report = await importWarningReport('navigation.musicxml', xml)
  expect(report.getByText(/2번째 파트 · 2마디 · MusicXML의 D.C. 재생 이동 지시를 가져오지 못했습니다/)).toBeVisible()
  const path=container==='direct'?'part[2].measure[2].sound[1].dacapo':'part[2].measure[2].direction[1].sound.dacapo'
  expect(report.getByText(path)).not.toBeVisible();expect(JSON.parse(JSON.stringify(playbackMockState.lastScore))).toEqual(expected)
@@ -32,8 +30,7 @@ it.each(['direction','direct'] as const)('explains the lost %s D.C. directive in
   expect(within(textItem).getByText(/position=4 quarter-beats/)).toBeVisible()
  }
  fireEvent.keyDown(navigationTechnical,{key:' ',code:'Space'});expect(playbackMockState.play).not.toHaveBeenCalled()
- openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
- expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(expected)
+ await expectSavedProject(expected)
 })
 
 it.each([
@@ -65,15 +62,7 @@ it.each([
   expect(reachable.report.warnings.some(warning => warning.navigationPlaybackLoss)).toBe(false)
   expect(reachable.score.parts[1].staves[0].measures[1].navigation?.[0]).toMatchObject({ passes: [2] })
 
-  window.history.replaceState({}, '', '/?fixture=release-test')
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-    filePath: '/fixture/visit.musicxml', fileName: 'visit.musicxml', contents: xml
-  })
-  const { App } = await import('./App')
-  render(<App/>)
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
-  const warnings = within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  const warnings = await importWarningReport('visit.musicxml', xml)
   const item = warnings.getByText(text => text.startsWith('2번째 파트 · 2마디 · MusicXML의 ') && text.includes(reason)).closest('li')
   expect(item).toBeVisible()
   expect(warnings.getByText(sourcePath)).not.toBeVisible()

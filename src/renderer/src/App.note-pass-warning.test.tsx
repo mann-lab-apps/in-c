@@ -1,23 +1,18 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { expect, it } from 'vitest'
 import { createNotePassFixture, type NotePassCase } from '../../testing/note-pass-fixture'
 import { parseMusicXml } from '../../musicxml'
-import { decodeNativeProject } from '../../project/schema'
 import { serializeMidi } from './midi/serialize-midi'
-import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { expectSavedProject, importMusicXmlFixture, importWarningReport } from './App.warning-harness'
 registerAppTestHooks()
 
 const summary = '음표를 연주할 반복 회차 조건은 보존하지 못했습니다.'
-const fileTools = () => within(document.querySelector<HTMLElement>('section[aria-label="파일 및 선택 도구"]')!)
 it.each(['secondary', 'tie-and-note'] as NotePassCase[])('explains general note conditions separately from ties for %s', async kind => {
-  window.history.replaceState({}, '', '/?fixture=release-test')
   const { xml, plain, owner, eventIndex } = createNotePassFixture(kind), original = xml, score = parseMusicXml(plain)
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ filePath: '/fixture/note-passes.musicxml', fileName: 'note-passes.musicxml', contents: xml })
-  const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: 'MusicXML 가져오기' }))
-  const report = within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  const report = await importWarningReport('note-passes.musicxml', xml)
   expect(report.getByText(new RegExp(`^${owner}번째 파트 · 7마디 · ${summary}`))).toBeVisible()
   expect(report.getByText(/현재 재생과 사본에는 해당 조건이 적용되지 않습니다/)).toBeVisible()
   expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(/Pass-specific|part\[/)
@@ -45,17 +40,12 @@ it.each(['secondary', 'tie-and-note'] as NotePassCase[])('explains general note 
   expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-address', selection!)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true }); expect(playbackMockState.lastScore).toEqual(score)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true, shiftKey: true }); expect(playbackMockState.lastScore).toEqual(changed)
-  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: '프로젝트 저장' }))
-  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(changed)
+  await expectSavedProject(changed)
   expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정'); expect(xml).toBe(original)
 })
 it('does not invent a conditional-note notice for an ordinary repeated score', async () => {
-  window.history.replaceState({}, '', '/?fixture=release-test')
   const { xml } = createNotePassFixture('control')
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ filePath: '/fixture/ordinary-repeat.musicxml', fileName: 'ordinary-repeat.musicxml', contents: xml })
-  const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(fileTools().getByRole('button', { name: 'MusicXML 가져오기' }))
+  await importMusicXmlFixture('ordinary-repeat.musicxml', xml)
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(parseMusicXml(xml)))
   expect(screen.queryByRole('region', { name: 'MusicXML 경고 상세' })).not.toBeInTheDocument()
 })

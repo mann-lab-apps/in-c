@@ -1,4 +1,5 @@
 import {it,expect} from 'vitest'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import {createCreditContentFixture,type CreditContentKind} from '../testing/credit-content-fixture'
 import {parseMusicXmlWithReport,serializeMusicXml} from './index'
 import {createNativeProject,encodeNativeProject,decodeNativeProject} from '../project/schema'
@@ -24,21 +25,8 @@ it('retains each repeated source path and page',()=>{const r=parseMusicXmlWithRe
 
 // D found an invalid empty-symbol control that parser-only tests could not
 // distinguish from valid MusicXML. Freeze normative source/copy validity too.
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
-import {tmpdir} from 'node:os'
-import {resolve,join} from 'node:path'
-import {spawnSync} from 'node:child_process'
-const creditSchema=resolve('src/musicxml/schema/musicxml-4.0')
-const xsdAvailable=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
 const normativeCases:CreditContentKind[]=['subtitle','dedication','lyricist','untyped','page2','fragments','symbol','symbols','title-only','composer-only','default-title-collision','title-control','composer-control','empty','body','none','rights-symbol','image-mixed','many','mixed']
-it.skipIf(!xsdAvailable).each(normativeCases)('keeps %s fixture and normalized copy valid under full offline XSD',kind=>{
- const dir=mkdtempSync(join(tmpdir(),'studio-credit-content-'))
- try{
-  const source=createCreditContentFixture(kind),copy=serializeMusicXml(parseMusicXmlWithReport(source).score)
-  for(const [name,text]of [['source',source],['copy',copy]]){
-   const file=join(dir,name+'.musicxml');writeFileSync(file,text)
-   const result=spawnSync('xmllint',['--nonet','--noout','--schema',join(creditSchema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(creditSchema,'catalog.xml')}})
-   expect(result.status,result.stderr).toBe(0)
-  }
- }finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(normativeCases)('keeps %s fixture and normalized copy valid under full offline XSD', kind => {
+  const source = createCreditContentFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

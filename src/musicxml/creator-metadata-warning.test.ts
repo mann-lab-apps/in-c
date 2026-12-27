@@ -1,8 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createCreatorMetadataFixture, creatorMetadataCases, type CreatorMetadataKind } from '../testing/creator-metadata-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject, decodeNativeProject } from '../project/schema'
@@ -34,20 +31,7 @@ it.each(cases)('reports only unrepresented %s creator names/roles at their origi
   expect(xml).toBe(createCreatorMetadataFixture(kind))
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const xsdAvailable = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!xsdAvailable).each(cases)('keeps %s original and normalized copy valid under full offline XSD', kind => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-creator-metadata-'))
-  try {
-    const source = createCreatorMetadataFixture(kind)
-    const copy = serializeMusicXml(parseMusicXmlWithReport(source).score)
-    for (const [name, text] of [['source', source], ['copy', copy]]) {
-      const file = join(dir, name + '.musicxml')
-      writeFileSync(file, text)
-      const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-        encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-      })
-      expect(result.status, result.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable).each(cases)('keeps %s original and normalized copy valid under full offline XSD', kind => {
+  const source = createCreatorMetadataFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

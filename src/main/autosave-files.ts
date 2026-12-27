@@ -1,23 +1,26 @@
-import { mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { z } from 'zod'
+import { parse, safeParse } from 'zod'
+import { z } from 'zod/mini'
+import { createFileQueue, replaceFromTemporary } from './file-operations'
 import type { SavedScoreFileVersion } from '../desktop-save-status'
 import { encodeNativeProject, MAX_PROJECT_BYTES, nativeProjectSchema, scoreSchema, validateNativeProject } from '../project/schema'
 import { LEGACY_TICK_SCALE, rescaleScoreTicks, scoreNeedsExtendedTuplets, scoreNeedsFineTicks } from '../project/tick-resolution'
 import { TICKS_PER_QUARTER } from '../score-core'
 
 const musicXmlOriginSchema = z.strictObject({
-  path: z.string().min(1).max(4096),
-  fileId: z.string().regex(/^-?\d+:\d+:\d+$/).max(128).optional()
+  path: z.string().check(z.minLength(1), z.maxLength(4096)),
+  fileId: z.optional(z.string().check(z.regex(/^-?\d+:\d+:\d+$/), z.maxLength(128)))
 })
 export type MusicXmlOrigin = z.infer<typeof musicXmlOriginSchema>
 
+const metadataText = z.string().check(z.maxLength(64))
 const snapshotSchema = z.strictObject({
-  score: z.unknown(), project: nativeProjectSchema.optional(),
-  tickRate: z.literal(TICKS_PER_QUARTER).optional(),
-  musicXmlOrigin: musicXmlOriginSchema.optional().catch(undefined),
-  metadata: z.strictObject({ title: z.string().max(8192), updatedAt: z.string().max(64), version: z.string().max(64) })
+  score: z.unknown(), project: z.optional(nativeProjectSchema),
+  tickRate: z.optional(z.literal(TICKS_PER_QUARTER)),
+  musicXmlOrigin: z.catch(z.optional(musicXmlOriginSchema), undefined),
+  metadata: z.strictObject({ title: z.string().check(z.maxLength(8192)), updatedAt: metadataText, version: metadataText })
 })
 export type AutosaveSnapshot = z.infer<typeof snapshotSchema>
 export type RecoveryOwnership = { recoveryId: string; recoveryDocumentId: string }
@@ -41,7 +44,7 @@ function replacementFileName(origin: MusicXmlOrigin): string {
 async function readMusicXmlOrigin(path: string): Promise<MusicXmlOrigin | undefined> {
   try {
     if ((await stat(path)).size > 32768) return undefined
-    return musicXmlOriginSchema.parse(JSON.parse(await readFile(path, 'utf8')))
+    return parse(musicXmlOriginSchema, JSON.parse(await readFile(path, 'utf8')))
   } catch {
     // Recovery remains available if its optional protection record is missing or unreadable.
     return undefined
@@ -50,16 +53,7 @@ async function readMusicXmlOrigin(path: string): Promise<MusicXmlOrigin | undefi
 
 async function replaceRecoveryFile(path: string, contents: string): Promise<void> {
   const temporary = join(dirname(path), `.autosave-${process.pid}-${randomUUID()}.tmp`)
-  let removeTemporary = false
-  try {
-    const handle = await open(temporary, 'wx', 0o600)
-    removeTemporary = true
-    try { await handle.writeFile(contents) } finally { await handle.close() }
-    await rename(temporary, path)
-    removeTemporary = false
-  } finally {
-    if (removeTemporary) await rm(temporary, { force: true })
-  }
+  await replaceFromTemporary(temporary, path, handle => handle.writeFile(contents))
 }
 
 async function removeUnusedRecoveryFiles(
@@ -93,7 +87,7 @@ async function removeUnusedRecoveryFiles(
 }
 
 export class AutosaveFileStore {
-  private pending: Promise<void> = Promise.resolve()
+  private readonly enqueue = createFileQueue()
   private committedRecovery: RecoveryOwnership | undefined
   private readonly musicXmlReplacements = new Map<string, MusicXmlOrigin>()
   private readonly inFlightReplacements = new Set<string>()
@@ -179,7 +173,7 @@ export class AutosaveFileStore {
         if (Buffer.byteLength(contents) > limit) throw new Error('Autosave exceeds size limit.')
         const snapshot = this.validate(JSON.parse(contents), 'file')
         if (!snapshot.project && !snapshot.tickRate) {
-          const score = scoreSchema.safeParse(snapshot.score)
+          const score = safeParse(scoreSchema, snapshot.score)
           if (score.success) snapshot.score = rescaleScoreTicks(score.data, LEGACY_TICK_SCALE)
         }
         delete snapshot.tickRate
@@ -213,7 +207,7 @@ export class AutosaveFileStore {
       return this.write({ score: snapshot.score, metadata: snapshot.metadata, musicXmlOrigin: snapshot.musicXmlOrigin }, false, ownership)
     }
     if (!wire.project) {
-      const score = scoreSchema.safeParse(wire.score)
+      const score = safeParse(scoreSchema, wire.score)
       if (score.success) {
         if (scoreNeedsFineTicks(score.data) || scoreNeedsExtendedTuplets(score.data)) {
           wire.tickRate = TICKS_PER_QUARTER
@@ -261,19 +255,13 @@ export class AutosaveFileStore {
   }
 
   private validate(input: unknown, units: 'editor' | 'file' = 'editor'): AutosaveSnapshot {
-    const snapshot = snapshotSchema.parse(input)
+    const snapshot = parse(snapshotSchema, input)
     if (snapshot.project) {
       snapshot.project = validateNativeProject(snapshot.project, units)
       snapshot.score = snapshot.project.score
       snapshot.metadata.title = snapshot.project.score.title
     }
     return snapshot
-  }
-
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(operation)
-    this.pending = result.then(() => {}, () => {})
-    return result
   }
 }
 

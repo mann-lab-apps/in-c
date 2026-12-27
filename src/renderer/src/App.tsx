@@ -26,11 +26,19 @@ import { tempoEventsForMusicXml } from '../../musicxml/tempo-measure-reference'
 import { createAlignedTempoMeasureResolver } from '../../score-core/measure-reference'
 import {
   collectMusicXmlRepeatPlaybackWarnings, collectPartRepeatProjectionWarnings,
-  createMusicXmlRepeatConflictError, MusicXmlRepeatConflictError,
-  type StudioPartRepeatProjectionWarning, type StudioRepeatPlaybackWarning
+  createMusicXmlRepeatConflictError, MusicXmlRepeatConflictError
 } from './editor/musicxml-repeat-conflicts'
-import { preparePartSwingExport, partSwingProjectionSummary, partSwingProjectionMessagePrefix, type StudioPartSwingProjectionWarning } from './editor/part-swing-export'
+import { preparePartSwingExport } from './editor/part-swing-export'
 import { describePartTempoOmission, preparePartTempoExport } from './editor/part-tempo-export'
+import {
+  createMusicXmlReportPanelState,
+  describeMusicXmlImportResult,
+  describeMusicXmlWarning,
+  describeMusicXmlWriteResult,
+  formatMusicXmlWarningMeta,
+  summarizeMusicXmlWarnings,
+  type MusicXmlReportPanelState
+} from './musicxml-warnings'
 import { describeEmptyMusicXmlMeasure } from './editor/musicxml-empty-measure'
 import { createMusicXmlMetadataConflictError,MusicXmlMetadataConflictError } from './editor/musicxml-metadata-conflicts'
 import { createMusicXmlSignatureConflictError,MusicXmlSignatureConflictError } from './editor/musicxml-signature-conflicts'
@@ -63,10 +71,12 @@ import { parseAuthoredTempoBpm } from './editor/authored-tempo'
 import { articulationTermOptions, studioOrnamentOptions } from './editor/korean-music-terms'
 import { StudioPartLabels } from './StudioPartLabels'
 import { createDocumentDraftRegistry, DocumentDraftContext, type PendingDocumentDraft } from './editor/document-drafts'
-import { draftDeleteGuidance, draftHistoryGuidance, draftSaveGuidance, draftSelectGuidance, draftStructureGuidance, draftTempoPointGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
+import { draftCopyGuidance, draftDeleteGuidance, draftHistoryGuidance, draftInputTargetGuidance, draftNoteInputGuidance, draftSaveGuidance, draftScoreViewGuidance, draftSelectGuidance, draftStructureGuidance, draftTempoPointGuidance, isDocumentSaveShortcut, isWindowDeactivation } from './editor/draft-save'
 import { StudioStructureActions } from './StudioStructureActions'
 import { StudioScoreView } from './StudioScoreView'
-import { StudioWarningReport, StudioWarningTechnicalDetails as WarningTechnicalDetails, StudioOperationDetails, type StudioOperationDiagnostic } from './StudioWarningReport'
+import { describeUnsupportedChordTie } from './warning-summary'
+import { describeMidiExportResult, describeMidiWarning } from './midi/warnings'
+import { StudioWarningReport, StudioWarningRows, StudioWarningTechnicalDetails as WarningTechnicalDetails, StudioOperationDetails, type StudioOperationDiagnostic } from './StudioWarningReport'
 import { StudioLyricTools } from './StudioLyricTools'
 import { StudioMeasureNotation } from './StudioMeasureNotation'
 import { StudioRepeatTools } from './StudioRepeatTools'
@@ -441,7 +451,17 @@ function changesTempoEvents(command: EditorCommand): boolean {
     (command.type === 'score.batch' && command.commands.some(changesTempoEvents))
 }
 
+function restoresTuplet(command: EditorCommand, id: string): boolean {
+  if (command.type === 'score.batch') return command.commands.some(child => restoresTuplet(child, id))
+  return command.type === 'voice-content.replace' && !!command.tuplets?.some(group => group.id === id)
+}
+
+// A repeat on an empty target has no history entry. Associate its notice
+// with the clear that emptied this measure and, where applicable, this filter.
+type EditorActionId = symbol | `clear-measure:${string}` | `clear-marking:${SelectionObjectTypeFilter}:${string}`
+
 interface EditorHistoryEntry {
+  actionId?: EditorActionId
   command: EditorCommand
   inputState?: NoteInputState
   selection: EditorSelection
@@ -476,20 +496,6 @@ type ToolbarCategory = (typeof toolbarCategories)[number]['id']
 type TempoBeatDots = 0 | 1 | 2 | 3
 type TempoBeatSelectorValue = `${DurationValue}:${TempoBeatDots}`
 type PdfTargetPagesValue = string
-type MusicXmlReportWarning =
-  | MusicXmlImportReport['warnings'][number]
-  | MusicXmlExportReport['warnings'][number]
-  | StudioPartRepeatProjectionWarning
-  | StudioPartSwingProjectionWarning
-  | StudioRepeatPlaybackWarning
-
-interface MusicXmlReportPanelState {
-  snapshotId: number
-  fileName: string
-  kind: 'import' | 'export'
-  warnings: MusicXmlReportWarning[]
-}
-
 interface MidiReportPanelState {
   generation: number
   requestId: number
@@ -502,7 +508,9 @@ interface StudioFileStatus {
   message: string
   details?: StudioOperationDiagnostic
   autosaveFailure?: StudioOperationDiagnostic
-  documentAction?: Pick<StudioFileStatus, 'message' | 'details'>
+  tupletInputId?: string
+  actionId?: EditorActionId
+  documentAction?: Pick<StudioFileStatus, 'message' | 'details' | 'tupletInputId' | 'actionId'>
   recentRegistrationComplete?: true
   recentRegistration?: {
     file: Pick<RecentMusicXmlFile, 'filePath' | 'fileName' | 'format'>
@@ -638,6 +646,7 @@ function describeMusicXmlRecentUpdateFailure(error: unknown) {
 }
 
 type ScoreViewMode = 'score' | 'part'
+const invalidHarmonyMessage = '지원하는 코드 심벌 형식으로 입력해 주세요. 예: C, Cm, C7, C/G'
 const concertPitchDraftMessage = '편집 중인 입력을 완료하거나 취소한 뒤 실음 보기를 켜 주세요.'
 const draftActionMessage = (instruction: string) => `미확정 입력을 확정하거나 취소한 뒤 ${instruction}`
 const paletteClefMime = 'application/x-ddirori-studio-clef'
@@ -1445,7 +1454,7 @@ export const App = () => {
   }>()
   const currentFileStatus = useRef(fileStatus)
   currentFileStatus.current = fileStatus
-  const showDocumentActionResult = useCallback((result: Pick<StudioFileStatus, 'tone' | 'message' | 'details'>, beforeDraftGuard?: typeof fileStatus) => {
+  const showDocumentActionResult = useCallback((result: Pick<StudioFileStatus, 'tone' | 'message' | 'details' | 'tupletInputId' | 'actionId'>, beforeDraftGuard?: typeof fileStatus) => {
     setFileStatus(current => {
       // A draft field may synchronously report its own guidance before returning to the document command.
       const registration = current?.recentRegistration || current?.recentRegistrationComplete ? current : beforeDraftGuard
@@ -1739,6 +1748,20 @@ export const App = () => {
     }
     return true
   }, [canShowFileWriteFeedback])
+  const showBlockedTupletWrite = useCallback((
+    input: NonNullable<NoteInputState['tupletInput']>,
+    request: number,
+    generation: number,
+    action: '저장해' | 'MusicXML로 저장해' | '내보내'
+  ) => {
+    // A rejected command writes no file. Keep the last save's pending registration and retry action.
+    if (!claimExportFeedback(request, generation)) return
+    showDocumentActionResult({
+      tone: 'error',
+      tupletInputId: input.id,
+      message: `${tupletInputLabel(input)} 입력을 완료하거나 취소한 뒤 ${action} 주세요.`
+    })
+  }, [claimExportFeedback, showDocumentActionResult])
   const activeFileSave = useRef<{ generation: number; kind: 'project' | 'musicxml'; previousStatus: typeof fileStatus } | undefined>(undefined)
   const [fileSave, setFileSave] = useState<typeof activeFileSave.current>()
   const activeMusicXmlCopy = useRef<{ generation: number; previousStatus: typeof fileStatus } | undefined>(undefined)
@@ -1926,14 +1949,18 @@ export const App = () => {
     // Tuplet members are an uncommitted preview. Playback-selection sync exits
     // input mode, so do not start a clock that would silently discard them.
     if (noteInputState?.tupletInput) {
-      setFileStatus({tone:'neutral',message:`${tupletInputLabel(noteInputState.tupletInput)} 입력을 완료하거나 취소한 뒤 재생해 주세요.`})
+      showDocumentActionResult({
+        tone: 'neutral',
+        tupletInputId: noteInputState.tupletInput.id,
+        message: `${tupletInputLabel(noteInputState.tupletInput)} 입력을 완료하거나 취소한 뒤 재생해 주세요.`
+      })
       return
     }
     if(!practiceLoopRange && playback.status !== 'paused' && rewindSelection !== selection && !activeSpanReference && selection.type === 'event') {
       playback.playFromEvent(selection.eventId,selection.address)
     } else playback.play()
     setRewindSelection(undefined)
-  },[selection,activeSpanReference,playback.status,playback.play,playback.playFromEvent,rewindSelection,noteInputState?.tupletInput,practiceLoopRange])
+  },[selection,activeSpanReference,playback.status,playback.play,playback.playFromEvent,rewindSelection,noteInputState?.tupletInput,practiceLoopRange,showDocumentActionResult])
   const rewindPlayback = () => {
     // Preserve the editing selection while making the next Play honor Rewind.
     setRewindSelection(selection)
@@ -2017,6 +2044,7 @@ export const App = () => {
     if (selectionObjectTypeFilter === 'none') return undefined
     if (selection.type !== 'measure') return { needsMeasure: true }
     return {
+      actionId: `clear-marking:${selectionObjectTypeFilter}:${selection.measureId}` as const,
       deleteCommand: buildMeasureObjectDeleteCommand(score, selection.measureId, selectionObjectTypeFilter),
       clipboard: buildMeasureMarkingClipboard(score, selection.measureId, selectionObjectTypeFilter)
     }
@@ -2181,6 +2209,7 @@ export const App = () => {
     measureId:visiblePlaybackEvent.measureId,voiceId:visiblePlaybackEvent.voiceId
   } : undefined,[visiblePlaybackEvent?.partId,visiblePlaybackEvent?.staffId,visiblePlaybackEvent?.measureId,visiblePlaybackEvent?.voiceId])
   const changeScoreView = (viewMode: ScoreViewMode, partId = livePartViewPartId) => {
+    if (!allowDeferredDraftAction(draftScoreViewGuidance)) return
     if (viewMode === 'part' && partId && score.parts.some(part => part.id === partId)) {
       if (activeAddress?.partId !== partId) {
         setSelection(createInitialSelection(score, partId))
@@ -2360,7 +2389,7 @@ export const App = () => {
   }, [score, partPageSetupPreferences])
 
   const executeCommand = useCallback(
-    (command: EditorCommand | undefined) => {
+    (command: EditorCommand | undefined, actionId?: EditorActionId) => {
       if (!command || isConcertReadOnly()) {
         return false
       }
@@ -2377,6 +2406,7 @@ export const App = () => {
       setUndoStack((entries) => [
         ...entries,
         {
+          actionId,
           command: inverse,
           inputState: commitsNestedInput ? undefined : noteInputState,
           selection,
@@ -2405,14 +2435,16 @@ export const App = () => {
       :activeMeasureTextRequest.family==='rehearsalMarks'?{type:'score-rehearsal-marks.update',rehearsalMarks:remaining(score.rehearsalMarks)}
       :activeMeasureTextRequest.family==='staffTexts'?{type:'score-staff-texts.update',staffTexts:remaining(score.staffTexts)}
       :{type:'score-system-texts.update',systemTexts:remaining(score.systemTexts)}
-    if(executeCommand(command)){
+    const actionId = Symbol()
+    if (executeCommand(command, actionId)) {
       setMeasureTextSelection(undefined);setSelection(activeMeasureTextRequest.returnSelection)
       const promoted=activeMeasureTextRequest.family==='dynamics'&&
         score.dynamics?.find(mark=>mark.measureId===focusedMeasureTextObject.measureId)?.id===focusedMeasureTextObject.id
         ?score.dynamics?.find(mark=>mark.measureId===focusedMeasureTextObject.measureId&&mark.id!==focusedMeasureTextObject.id):undefined
-      showDocumentActionResult({tone:'neutral',message:activeMeasureTextRequest.family==='dynamics'
-        ?`선택한 셈여림을 지웠습니다.${promoted?` 이 마디의 다음 셈여림(${promoted.value})을 표시·재생합니다.`:''}`
-        :`선택한 ${measureTextLabels[activeMeasureTextRequest.family]}를 지웠습니다.`})
+      const family = activeMeasureTextRequest.family
+      const object = measureTextLabels[family] + (family === 'dynamics' || family === 'harmonies' ? '을' : '를')
+      const promotion = promoted ? ` 이 마디의 다음 셈여림(${promoted.value})을 표시·재생합니다.` : ''
+      showDocumentActionResult({ actionId, tone: 'neutral', message: `선택한 ${object} 지웠습니다.${promotion}` })
     }
     return true
   },[activeMeasureTextRequest,focusedMeasureTextObject,score.rehearsalMarks,score.systemTexts,score.staffTexts,score.expressionTexts,score.harmonies,score.dynamics,executeCommand,showDocumentActionResult])
@@ -2510,6 +2542,7 @@ export const App = () => {
 
   const switchActiveVoice = useCallback(
     (voiceNumber: (typeof voiceNumbers)[number]) => {
+      if (!allowDeferredDraftAction(draftInputTargetGuidance)) return
       const targetVoiceId = `voice-${voiceNumber}`
       const location = resolveVoiceSwitchLocation(
         score,
@@ -2597,16 +2630,17 @@ export const App = () => {
       )
       setMeasureContextMenu(undefined)
       setToolbarCategory('note')
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: `${voiceNumber}성부로 전환했습니다.`
       })
     },
-    [executeCommand, noteInputState, score, selection]
+    [allowDeferredDraftAction, executeCommand, noteInputState, score, selection, showDocumentActionResult]
   )
 
   const switchActiveStaff = useCallback(
     (value: string) => {
+      if (!allowDeferredDraftAction(draftInputTargetGuidance)) return
       const target = parseStaffTargetValue(value)
       const location = resolveVoiceSwitchLocation(
         score,
@@ -2717,13 +2751,13 @@ export const App = () => {
       )
       setMeasureContextMenu(undefined)
       setToolbarCategory('note')
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: `${describeStaffTarget(score, target)}로 전환했습니다.`
       })
       if (scoreViewMode === 'part') setSelectedScoreViewPartId(target.partId)
     },
-    [executeCommand, noteInputState, score, selection, scoreViewMode]
+    [allowDeferredDraftAction, executeCommand, noteInputState, score, selection, scoreViewMode, showDocumentActionResult]
   )
 
   const updateActivePartLabel = useCallback(
@@ -3323,10 +3357,21 @@ export const App = () => {
       guidance: draftHistoryGuidance
     })
     if (allowed) {
+      // History can reopen a completed group or consume a pending one. Keep unrelated file feedback.
+      const status = currentFileStatus.current
+      const action = status?.documentAction ?? status
+      const from = noteInputState?.tupletInput?.id
+      const to = entry.inputState?.tupletInput?.id
+      // Cancelling after Undo drops the pending input. Redo still restores the group in the score.
+      const id = action?.tupletInputId
+      const restoresInput = id && ((from !== to && (id === from || id === to)) || restoresTuplet(entry.command, id))
+      if (restoresInput || (action?.actionId && action.actionId === entry.actionId)) {
+        clearDocumentAction(action.message)
+      }
       tempoFocusRegion.current = scoreShortcutControl(document.activeElement)?.closest<HTMLElement>('.studio-tempo-event') ?? null
     }
     return allowed
-  }, [allowConfirmedDocumentInput, selection, noteInputState, activeMeasureTextRequest])
+  }, [allowConfirmedDocumentInput, clearDocumentAction, selection, noteInputState, activeMeasureTextRequest])
 
   const undo = useCallback(() => {
     if (isConcertReadOnly()) return
@@ -3343,6 +3388,7 @@ export const App = () => {
     setRedoStack((entries) => [
       ...entries,
       {
+        actionId: entry.actionId,
         command: inverse,
         inputState: noteInputState,
         selection,
@@ -3372,6 +3418,7 @@ export const App = () => {
     setUndoStack((entries) => [
       ...entries,
       {
+        actionId: entry.actionId,
         command: inverse,
         inputState: noteInputState,
         selection,
@@ -3871,10 +3918,11 @@ export const App = () => {
   )
 
   const toggleNoteInputMode = useCallback(() => {
+    if (!allowDeferredDraftAction(draftNoteInputGuidance)) return
     if (noteInputState) {
       setMode('select')
       setNoteInputState(undefined)
-      setFileStatus({
+      showDocumentActionResult({
         tone: 'neutral',
         message: '음표 입력을 종료했습니다.'
       })
@@ -3899,11 +3947,11 @@ export const App = () => {
     setMode('note')
     setMeasureTextSelection(undefined)
     setNoteInputState(inputState)
-    setFileStatus({
+    showDocumentActionResult({
       tone: 'neutral',
       message: '음표 입력'
     })
-  }, [durationValue, noteInputState, score, selection])
+  }, [allowDeferredDraftAction, durationValue, noteInputState, score, selection, showDocumentActionResult])
 
   const changeDots = useCallback(
     (direction: -1 | 1) => {
@@ -4163,9 +4211,13 @@ export const App = () => {
 
   const toggleTuplet = useCallback(() => {
     if (noteInputState?.tupletInput) {
-      const name=tupletInputLabel(noteInputState.tupletInput)
+      const input = noteInputState.tupletInput
       setNoteInputState(cancelTupletInput(noteInputState))
-      showDocumentActionResult({tone:'neutral',message:`${name} 입력을 취소했습니다.`})
+      showDocumentActionResult({
+        tone: 'neutral',
+        tupletInputId: input.id,
+        message: `${tupletInputLabel(input)} 입력을 취소했습니다.`
+      })
       return
     }
     if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
@@ -4247,6 +4299,7 @@ export const App = () => {
         if (inputState.tupletInput) {
           showDocumentActionResult({
             tone: 'neutral',
+            tupletInputId: inputState.tupletInput.id,
             message: `${tupletInputLabel(inputState.tupletInput)} 입력을 완료했습니다.`
           })
         }
@@ -4321,9 +4374,10 @@ export const App = () => {
         setFileStatus({ tone: 'neutral', message: '기존 쉼표를 유지하고 다음 입력 위치로 이동했습니다.' })
       } else if (inputState.tupletInput) {
         showDocumentActionResult({
-            tone: 'neutral',
-            message: `${tupletInputLabel(inputState.tupletInput)} 입력을 완료했습니다.`
-          })
+          tone: 'neutral',
+          tupletInputId: inputState.tupletInput.id,
+          message: `${tupletInputLabel(inputState.tupletInput)} 입력을 완료했습니다.`
+        })
       }
     }
   }, [allowConfirmedInputForAction, durationValue, executeCommand, inputTremoloPair, noteInputState, score, selection, selectAndReveal, requestPendingInputReveal, showDocumentActionResult])
@@ -4399,16 +4453,18 @@ export const App = () => {
 
   const clearMeasureContents = useCallback((measureId: string) => {
     const result = buildClearMeasureContents(score, measureId, () => createInputId('event'))
+    const actionId: EditorActionId = `clear-measure:${measureId}`
     if (result.kind === 'empty') {
-      setFileStatus({ tone: 'neutral', message: '이 보표의 마디가 이미 비어 있습니다.' })
+      showDocumentActionResult({ actionId, tone: 'neutral', message: '이 보표의 마디가 이미 비어 있습니다.' })
     } else if (result.kind === 'protected') {
-      setFileStatus({ tone: 'error', message: '연결된 타이·선 기호 또는 잇단음표가 있습니다. 해당 표기를 확인한 뒤 다시 시도하세요.' })
-    } else if (result.kind === 'change' && executeCommand(result.command)) {
+      showDocumentActionResult({ tone: 'error', message: '연결된 타이·선 기호 또는 잇단음표가 있습니다. 해당 표기를 확인한 뒤 다시 시도하세요.' })
+    } else if (result.kind === 'change') {
+      if (!executeCommand(result.command, actionId)) return
       setMode('select')
       setNoteInputState(undefined)
-      setFileStatus({ tone: 'neutral', message: '이 보표의 마디 내용을 온마디 쉼표로 바꿨습니다.' })
+      showDocumentActionResult({ actionId, tone: 'neutral', message: '이 보표의 마디 내용을 온마디 쉼표로 바꿨습니다.' })
     }
-  }, [executeCommand, score])
+  }, [executeCommand, score, showDocumentActionResult])
 
   const deleteSelectedEventMark = useCallback(() => {
     if (!activeEventMark || !selectedEventLocation) return false
@@ -4428,23 +4484,25 @@ export const App = () => {
         ? { ...event, fermata: undefined }
         : { ...event, breathMark: undefined }
     }
+    const actionId = Symbol()
     if (executeCommand({
       type: 'voice-event.replace', target: address, eventId: event.id, event: updated
-    })) {
+    }, actionId)) {
       setEventMarkSelection(undefined)
-      showDocumentActionResult({ tone: 'neutral', message: `선택한 ${eventMarkLabel(activeEventMark)} 기호를 지웠습니다.` })
+      showDocumentActionResult({ actionId, tone: 'neutral', message: `선택한 ${eventMarkLabel(activeEventMark)} 기호를 지웠습니다.` })
     }
     return true
   }, [activeEventMark, selectedEventLocation, allowConfirmedInputForAction, executeCommand, showDocumentActionResult])
 
   const applyEventClear = useCallback((command: ScoreCommand, target: Exclude<EditorSelection, { type: 'measure' }>,
     clearedEventId = target.type === 'range' ? target.eventIds[target.eventIds.length - 1] : target.eventId) => {
+    const actionId = Symbol()
     const result = applyScoreCommand(score, command)
     setScore(result.score)
     setAutosaveRevision((revision) => revision + 1)
     setUndoStack((entries) => [
       ...entries,
-      { command: result.undo, inputState: noteInputState, selection: target }
+      { actionId, command: result.undo, inputState: noteInputState, selection: target }
     ])
     setRedoStack([])
     setNoteInputState(undefined)
@@ -4454,6 +4512,7 @@ export const App = () => {
       clearedEventId,
       target.address
     ))
+    return actionId
   }, [score, noteInputState])
 
   const clearSelection = useCallback(() => {
@@ -4464,14 +4523,17 @@ export const App = () => {
     if (measureMarkingPlan) {
       if (!measureMarkingPlan.deleteCommand) {
         if (markingDeleteReason) showDocumentActionResult({
+          actionId: measureMarkingPlan.actionId,
           tone: markingTargetReason ? 'neutral' : 'error',
           message: markingDeleteReason
         })
         return
       }
 
-      if (executeCommand(measureMarkingPlan.deleteCommand)) {
+      const { actionId } = measureMarkingPlan
+      if (executeCommand(measureMarkingPlan.deleteCommand, actionId)) {
         showDocumentActionResult({
+          actionId,
           tone: 'neutral',
           message: `${describeSelectionObjectFilter(selectionObjectTypeFilter)} 표기를 지웠습니다.`
         })
@@ -4490,15 +4552,17 @@ export const App = () => {
     if (!command) {
       if (eventDeleteReason) showDocumentActionResult({
         tone: deleteBlockedBy === 'unchanged-rest' ? 'neutral' : 'error',
+        tupletInputId: noteInputState?.tupletInput?.id,
         message: eventDeleteReason
       })
       return
     }
 
     if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
-    applyEventClear(command, selection)
+    const actionId = applyEventClear(command, selection)
     showDocumentActionResult({
       tone: 'neutral',
+      actionId,
       message: convertedNoteCount
         ? `${convertedNoteCount}개 음표를 쉼표로 바꿨습니다.`
         : selection.type === 'range'
@@ -4516,6 +4580,7 @@ export const App = () => {
     eventLocation,
     eventDeleteResult,
     eventDeleteReason,
+    noteInputState?.tupletInput?.id,
     measureMarkingPlan,
     markingDeleteReason,
     markingTargetReason,
@@ -4629,7 +4694,7 @@ export const App = () => {
             : cutResult?.blockedByLinkedNote && rangeCopyResult.clipboard?.tuplets?.length ? linkedRangeRestConflict : undefined
   const cutAcrossMeasures = selection.type === 'range' && eventLocation &&
     (selection.address?.measureId ?? locateEvent(score, selection.anchorEventId)?.address.measureId) !== eventLocation.address.measureId
-  const cutSelectionReason = canConsiderCut && !concertReadOnly
+  const cutRangeReason = canConsiderCut && !concertReadOnly
     ? tupletSelectionReason ?? (rangeCopyResult.blockedBy === 'tie-boundary'
       ? '타이로 이어진 음을 모두 선택해 주세요. 재생 음높이가 같은 단음이나 같은 화음의 타이를 잘라낼 수 있습니다.'
       : cutAcrossMeasures ? rangeCopyReason : filteredGapReason) ??
@@ -4642,8 +4707,12 @@ export const App = () => {
             ? cutRangeSelectionMessage
             : undefined)
     : undefined
+  const cutSelectionReason = !concertReadOnly && noteInputState?.tupletInput
+    ? `${tupletInputLabel(noteInputState.tupletInput)} 입력을 완료하거나 취소한 뒤 선택 모드에서 잘라내 주세요.`
+    : cutRangeReason
   const copySelection = useCallback(() => {
     if(activeMeasureTextRequest){
+      if (!allowDeferredDraftAction(draftCopyGuidance)) return
       const clipboard=focusedMeasureTextObject&&buildSingleMeasureTextClipboard(score,activeMeasureTextRequest.family,focusedMeasureTextObject.id)
       if(!clipboard)return
       setMeasureMarkingClipboard(clipboard);setRangeClipboard(undefined)
@@ -4652,6 +4721,7 @@ export const App = () => {
     if (measureMarkingPlan) {
       if (!measureMarkingPlan.clipboard) {
         if (markingCopyReason) showDocumentActionResult({
+          actionId: measureMarkingPlan.actionId,
           tone: markingTargetReason ? 'neutral' : 'error',
           message: markingCopyReason
         })
@@ -4668,7 +4738,7 @@ export const App = () => {
     }
 
     if (pendingMeasureCopyReason) {
-      showDocumentActionResult({ tone: 'neutral', message: pendingMeasureCopyReason })
+      showDocumentActionResult({ tone: 'neutral', message: pendingMeasureCopyReason, tupletInputId: noteInputState?.tupletInput?.id })
       return
     }
 
@@ -4697,26 +4767,28 @@ export const App = () => {
         copiedOctaveShiftCount && `옥타브선 ${copiedOctaveShiftCount}개를 함께 복사했습니다.`
       ].filter(Boolean).join(' ')
     })
-  }, [score, selectionEventTypeFilter, selectionObjectTypeFilter, measureMarkingPlan, rangeCopyResult,
-    markingCopyReason, markingTargetReason, rangeCopyReason, activeMeasureTextRequest, focusedMeasureTextObject, pendingMeasureCopyReason, showDocumentActionResult])
+  }, [allowDeferredDraftAction, score, selectionEventTypeFilter, selectionObjectTypeFilter, measureMarkingPlan, rangeCopyResult,
+    markingCopyReason, markingTargetReason, rangeCopyReason, activeMeasureTextRequest, focusedMeasureTextObject, pendingMeasureCopyReason, noteInputState?.tupletInput?.id, showDocumentActionResult])
 
   const cutSelection = useCallback(() => {
     if (isConcertReadOnly()) return
     if (!cutClipboard || !cutCommand || selection.type === 'measure') {
       showDocumentActionResult({
         tone: 'neutral',
+        tupletInputId: noteInputState?.tupletInput?.id,
         message: cutSelectionReason ?? cutRangeSelectionMessage
       })
       return
     }
     if (!allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
-    applyEventClear(cutCommand, selection, cutClipboard.measureDurations ? cutClipboard.events[0]?.event.id : undefined)
+    const actionId = applyEventClear(cutCommand, selection, cutClipboard.measureDurations ? cutClipboard.events[0]?.event.id : undefined)
     setRangeClipboard({ clipboard: captureCutClipboard(score, cutClipboard), generation: documentGeneration.current })
     setMeasureMarkingClipboard(undefined)
     const copiedSlurCount = cutClipboard.slurs?.length
     const copiedHairpinCount = cutClipboard.hairpins?.length
     const copiedOctaveShiftCount = cutClipboard.octaveShifts?.length
     showDocumentActionResult({
+      actionId,
       tone: 'neutral',
       message: [
         `${cutClipboard.eventCount}개 이벤트를 잘라냈습니다.`,
@@ -4726,12 +4798,12 @@ export const App = () => {
         '원래 자리는 리듬을 보존하는 쉼표로 남습니다. 같은 길이의 범위를 선택해 붙여넣으세요.'
       ].filter(Boolean).join(' ')
     })
-  }, [allowConfirmedInputForAction, applyEventClear, cutClipboard, cutCommand, cutSelectionReason, isConcertReadOnly, score, selection, showDocumentActionResult])
+  }, [allowConfirmedInputForAction, applyEventClear, cutClipboard, cutCommand, cutSelectionReason, isConcertReadOnly, noteInputState?.tupletInput?.id, score, selection, showDocumentActionResult])
 
   const pasteSelection = useCallback(() => {
     if (isConcertReadOnly()) return
     if (pendingPasteReason) {
-      showDocumentActionResult({ tone: 'neutral', message: pendingPasteReason })
+      showDocumentActionResult({ tone: 'neutral', message: pendingPasteReason, tupletInputId: noteInputState?.tupletInput?.id })
       return
     }
     if (activeMeasureTextRequest) {
@@ -4748,13 +4820,14 @@ export const App = () => {
         score, markingPaste.measureId, measureMarkingClipboard, () => crypto.randomUUID(), markingPaste.tick
       )
       if (!command || !allowConfirmedInputForAction(draftActionMessage('다시 시도해 주세요.'))) return
-      if (executeCommand(command)) {
+      const actionId = Symbol()
+      if (executeCommand(command, actionId)) {
         const label = describeSelectionObjectFilter(measureMarkingClipboard.type)
         const mode = measureMarkingClipboard.pasteMode
         const message = mode === 'replace-measure' ? '선택한 보표의 마디 전체 셈여림을 복사한 값으로 교체했습니다.'
           : mode === 'append-single' ? `${label} 1개를 추가했습니다. 기존 표기는 유지했습니다.`
             : `${label} 표기를 붙여넣었습니다.`
-        showDocumentActionResult({ tone: 'neutral', message })
+        showDocumentActionResult({ actionId, tone: 'neutral', message })
       }
       return
     }
@@ -4803,9 +4876,11 @@ export const App = () => {
     const result = applyScoreCommand(score, command)
     setScore(result.score)
     setAutosaveRevision((revision) => revision + 1)
+    const actionId = Symbol()
     setUndoStack((entries) => [
       ...entries,
       {
+        actionId,
         command: result.undo,
         inputState: noteInputState,
         selection
@@ -4829,6 +4904,7 @@ export const App = () => {
     }
 
     showDocumentActionResult({
+      actionId,
       tone: 'neutral',
       message: [
         `${pastedEventCount ?? rangeClipboard.eventCount}개 이벤트를 붙여넣었습니다.`,
@@ -5261,6 +5337,13 @@ export const App = () => {
     [activeMeasureId, executeCommand, score.staffTexts, activeMeasureTextRequest, deleteSelectedMeasureText]
   )
 
+  const applyMarkingEdit = useCallback((command: EditorCommand, message: string) => {
+    const actionId = Symbol()
+    if (executeCommand(command, actionId)) {
+      showDocumentActionResult({ actionId, tone: 'neutral', message })
+    }
+  }, [executeCommand, showDocumentActionResult])
+
   const updateActiveSystemText = useCallback(
     (value: string, annotationId?: string) => {
       if (!activeMeasureId) {
@@ -5299,16 +5382,12 @@ export const App = () => {
               }]
           : otherTexts
 
-      executeCommand({
-        type: 'score-system-texts.update',
-        systemTexts: systemTexts.length > 0 ? systemTexts : undefined
-      })
-      setFileStatus({
-        tone: 'neutral',
-        message: text.length > 0 ? '시스템 텍스트를 갱신했습니다.' : '시스템 텍스트를 삭제했습니다.'
-      })
+      applyMarkingEdit(
+        { type: 'score-system-texts.update', systemTexts: systemTexts.length > 0 ? systemTexts : undefined },
+        text ? '시스템 텍스트를 갱신했습니다.' : '시스템 텍스트를 삭제했습니다.'
+      )
     },
-    [activeMeasureId, executeCommand, score.systemTexts, resolveVisibleGlobalTextMeasure, activeMeasureTextRequest, deleteSelectedMeasureText]
+    [activeMeasureId, applyMarkingEdit, score.systemTexts, resolveVisibleGlobalTextMeasure, activeMeasureTextRequest, deleteSelectedMeasureText]
   )
 
   const updateActiveExpressionText = useCallback(
@@ -5354,20 +5433,16 @@ export const App = () => {
               }]
           : otherTexts
 
-      executeCommand({
-        type: 'score-expression-texts.update',
-        expressionTexts: expressionTexts.length > 0 ? expressionTexts : undefined
-      })
-      setFileStatus({
-        tone: 'neutral',
-        message: text.length > 0 ? '표현 텍스트를 갱신했습니다.' : '표현 텍스트를 삭제했습니다.'
-      })
+      applyMarkingEdit(
+        { type: 'score-expression-texts.update', expressionTexts: expressionTexts.length > 0 ? expressionTexts : undefined },
+        text ? '표현 텍스트를 갱신했습니다.' : '표현 텍스트를 삭제했습니다.'
+      )
     },
     [
       selectedAnnotationTick,
       activeMeasureId,
       eventLocation,
-      executeCommand,
+      applyMarkingEdit,
       noteInputState?.tick,
       score.expressionTexts, activeMeasureTextRequest, deleteSelectedMeasureText
     ]
@@ -5395,8 +5470,16 @@ export const App = () => {
         if(!mark||mark.measureId!==activeMeasureId)return
         if(!dynamic){if(value==='')deleteSelectedMeasureText();return}
         if(mark.value===dynamic)return
-        executeCommand({type:'score-dynamics.update',dynamics:currentDynamics.map(item=>item.id===mark.id?{...item,value:dynamic}:item)})
-        setFileStatus({tone:'neutral',message:currentDynamics.find(item=>item.measureId===activeMeasureId)?.id===mark.id?'선택한 셈여림만 수정했습니다. 선택한 보표의 마디 전체에 적용합니다.':'선택한 원본 보관 셈여림만 수정했습니다. 표시·재생 중인 첫 번째 값은 유지합니다.'})
+        const isEffective = currentDynamics.find(item => item.measureId === activeMeasureId)?.id === mark.id
+        applyMarkingEdit(
+          {
+            type: 'score-dynamics.update',
+            dynamics: currentDynamics.map(item => item.id === mark.id ? { ...item, value: dynamic } : item)
+          },
+          isEffective
+            ? '선택한 셈여림만 수정했습니다. 선택한 보표의 마디 전체에 적용합니다.'
+            : '선택한 원본 보관 셈여림만 수정했습니다. 표시·재생 중인 첫 번째 값은 유지합니다.'
+        )
         return
       }
       const existingDynamic = currentDynamics.find(
@@ -5426,7 +5509,7 @@ export const App = () => {
         dynamics: dynamics.length > 0 ? dynamics : undefined
       }))
     },
-    [activeMeasureTextRequest,deleteSelectedMeasureText,activeMeasureId, executeCommand, score, selection.type]
+    [activeMeasureTextRequest,deleteSelectedMeasureText,activeMeasureId, applyMarkingEdit, executeCommand, score, selection.type]
   )
 
   const changeClef = useCallback(
@@ -5793,7 +5876,7 @@ export const App = () => {
   )
 
   const updateHarmonyText = useCallback(
-    (value: string, annotationId?: string) => {
+    (value: string, annotationId?: string): void | false => {
       const text = value.trim()
       const targetMeasureId = eventLocation?.measure.id ?? activeMeasureId
       const targetTick =
@@ -5822,9 +5905,9 @@ export const App = () => {
       if (text.length > 0 && !parsedHarmony) {
         showDocumentActionResult({
           tone: 'error',
-          message: '지원하는 코드 심벌 형식으로 입력해 주세요. 예: C, Cm, C7, C/G'
+          message: invalidHarmonyMessage
         })
-        return
+        return false
       }
 
       const harmonies =
@@ -5841,16 +5924,12 @@ export const App = () => {
               }]
           : otherHarmonies
 
-      executeCommand({
-        type: 'score-harmonies.update',
-        harmonies: harmonies.length > 0 ? harmonies : undefined
-      })
-      showDocumentActionResult({
-        tone: 'neutral',
-        message: parsedHarmony ? '코드 심벌을 갱신했습니다.' : '코드 심벌을 삭제했습니다.'
-      })
+      applyMarkingEdit(
+        { type: 'score-harmonies.update', harmonies: harmonies.length > 0 ? harmonies : undefined },
+        parsedHarmony ? '코드 심벌을 갱신했습니다.' : '코드 심벌을 삭제했습니다.'
+      )
     },
-    [activeMeasureTextRequest, deleteSelectedMeasureText, selectedAnnotationTick, activeMeasureId, eventLocation, executeCommand, noteInputState?.tick, score.harmonies, showDocumentActionResult]
+    [activeMeasureTextRequest, deleteSelectedMeasureText, selectedAnnotationTick, activeMeasureId, eventLocation, applyMarkingEdit, noteInputState?.tick, score.harmonies, showDocumentActionResult]
   )
 
   const updateTempoEvent = useCallback(
@@ -6395,7 +6474,7 @@ export const App = () => {
       address?: VoiceAddress,
       mark?: EventMarkReference
     ) => {
-      if (!allowScoreSelection()) return
+      if (!allowScoreSelection()) return false
       setMode('select')
       setNoteInputState(undefined)
       setMeasureContextMenu(undefined)
@@ -6419,7 +6498,7 @@ export const App = () => {
         setSelection(
           rangeSelection ?? createEventSelection(score, eventId, address)
         )
-        return
+        return true
       }
 
       const next = createEventSelection(score, eventId, address)
@@ -6434,6 +6513,7 @@ export const App = () => {
       } else {
         setEventMarkSelection(undefined)
       }
+      return true
     },
     [allowScoreSelection, score, selection, spanViewKey]
   )
@@ -6748,7 +6828,10 @@ export const App = () => {
     let recentRegistration: StudioFileStatus['recentRegistration']
     let nativeSaveCancelled = false
     try {
-      if (context.noteInputState?.tupletInput) throw new Error(`${tupletInputLabel(context.noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 저장해 주세요.`)
+      if (context.noteInputState?.tupletInput) {
+        showBlockedTupletWrite(context.noteInputState.tupletInput, writeRequest, generation, '저장해')
+        return
+      }
       const project = createNativeSnapshot(context.score, nativeEnvelope.current, context.partPageSetupPreferences, context.scoreViewMode, context.livePartViewPartId)
       const contents = encodeNativeProject(project)
       const source = nativeFile.current
@@ -6821,7 +6904,7 @@ export const App = () => {
       }
       returnFileOperationFocus(saveTrigger, generation, viewportIntent, focusRequest, nativeSaveCancelled ? previousStatus : undefined)
     }
-  }, [allowConfirmedDocumentInput, claimFileWriteFeedback, clearSavedRecovery, describeDocumentWriteCompletion, prepareDetachedRecoveryCleanup, returnFileOperationFocus, writeLatestDirtyRecovery])
+  }, [allowConfirmedDocumentInput, claimFileWriteFeedback, clearSavedRecovery, describeDocumentWriteCompletion, prepareDetachedRecoveryCleanup, returnFileOperationFocus, showBlockedTupletWrite, writeLatestDirtyRecovery])
 
   const importMusicXml = useCallback(async () => {
     if (musicXmlOpenInFlight.current || !allowConfirmedInputForAction(draftActionMessage('악보를 열어 주세요.'))) return
@@ -7129,11 +7212,7 @@ export const App = () => {
     let rememberedView: { filePath: string; view: StoredMusicXmlViewState } | undefined
     try {
       if (noteInputState?.tupletInput) {
-        if (claimFileWriteFeedback(writeRequest, savedGeneration)) setFileStatus({
-          tone: 'error',
-          message:
-            `${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 MusicXML로 저장해 주세요.`
-        })
+        showBlockedTupletWrite(noteInputState.tupletInput, writeRequest, savedGeneration, 'MusicXML로 저장해')
         return
       }
 
@@ -7279,6 +7358,7 @@ export const App = () => {
     prepareDetachedRecoveryCleanup,
     score,
     returnFileOperationFocus,
+    showBlockedTupletWrite,
     writeLatestDirtyRecovery
   ])
 
@@ -7296,7 +7376,8 @@ export const App = () => {
     let exportScoreForDiagnostics = score
     try {
       if (noteInputState?.tupletInput) {
-        throw new Error(`${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 내보내 주세요.`)
+        showBlockedTupletWrite(noteInputState.tupletInput, writeRequest, generation, '내보내')
+        return
       }
       const selectedPart = scoreViewMode === 'part'
         ? score.parts.find(part => part.id === livePartViewPartId)
@@ -7389,7 +7470,7 @@ export const App = () => {
       }
       returnFileOperationFocus(exportTrigger, generation, viewportIntent, focusRequest)
     }
-  }, [claimExportFeedback, describeDocumentWriteCompletion, score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus, showDocumentActionResult])
+  }, [claimExportFeedback, describeDocumentWriteCompletion, score, scoreViewMode, livePartViewPartId, livePartLayout, noteInputState?.tupletInput, returnFileOperationFocus, showBlockedTupletWrite, showDocumentActionResult])
 
   const savePdf = useCallback(async (groupPartRests = false) => {
     const startedWithTupletInput = noteInputState?.tupletInput ? tupletInputLabel(noteInputState.tupletInput) : undefined
@@ -7957,9 +8038,10 @@ export const App = () => {
             setMeasureContextMenu(undefined)
           }
           if (noteInputState?.tupletInput) {
-            setFileStatus({
+            showDocumentActionResult({
               tone: 'neutral',
-              message: `${tupletInputLabel(noteInputState?.tupletInput)} 입력을 취소했습니다.`
+              tupletInputId: noteInputState.tupletInput.id,
+              message: `${tupletInputLabel(noteInputState.tupletInput)} 입력을 취소했습니다.`
             })
           } else if (pendingSlurAnchorEventId) {
             setFileStatus({
@@ -7979,6 +8061,7 @@ export const App = () => {
   }, [
     matchesEditKey,
     allowConfirmedDocumentInput,
+    showDocumentActionResult,
     allowScoreSelection,
     nudgeManualSpan,
     activeEventMark,
@@ -9285,7 +9368,9 @@ export const App = () => {
           onTimingXml={showTimingCopy ? () => void exportMusicXml('timing') : undefined}
           png={{busy:pngBusy,disabled:!window.inC?.png?.save || !measuredLyrics.ready || !measuredHarmonies.ready || Boolean(noteInputState?.tupletInput),scope:pngScope,page:pngPage,dpi:pngDpi,
             message:pngBusy?`PNG ${pngJob?.done ?? 0}/${pngJob?.total || '…'} 페이지 준비 중`:currentPngNotice?.message,details:pngDetailsInTools ? renderOperationDetails(pngDetailsInTools) : undefined,
-            hint:(scoreViewMode==='part'?'현재 파트보의 페이지를 PNG로 저장':'현재 총보의 페이지를 PNG로 저장')+(isTupletInput?` ${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 PNG를 출력해 주세요.`:''),onScope:setPngScope,onPage:setPngPage,onDpi:setPngDpi,onSave:()=>void savePng()}}
+            hint:scoreViewMode==='part'?'현재 파트보의 페이지를 PNG로 저장':'현재 총보의 페이지를 PNG로 저장',
+            inputHint:isTupletInput ? `${tupletInputLabel(noteInputState?.tupletInput)} 입력을 완료하거나 취소한 뒤 PNG를 출력해 주세요.` : undefined,
+            onScope:setPngScope,onPage:setPngPage,onDpi:setPngDpi,onSave:()=>void savePng()}}
           xmlHint={scoreViewMode === 'part' ? '선택 파트보 MusicXML 내보내기' : '총보 MusicXML 사본 내보내기'}/>:null}
         {toolbarCategory === 'measure' && !concertReadOnly ? <StudioMeasureTools key={`measure-tools:${documentGeneration.current}`} theme={studioTheme} enabled={Boolean(activeMeasureId)}
           customMeter={{
@@ -9323,9 +9408,9 @@ export const App = () => {
             <Text>{describeUnsupportedChordTie(warning, 'current')}</Text>
             <Button kind="quiet" onClick={() => {
               const generation = documentGeneration.current
+              if (!selectEvent(warning.fromEventId, false, warning.address)) return
               if (scoreViewMode === 'part') setSelectedScoreViewPartId(warning.address.partId)
               setSpanSelection(undefined); setMeasureTextSelection(undefined)
-              selectEvent(warning.fromEventId, false, warning.address)
               requestAnimationFrame(() => {
                 if (generation === documentGeneration.current) focusScoreLatest.current()
               })
@@ -9433,7 +9518,7 @@ export const App = () => {
               measureScope={`${noteInputState?'입력 커서':'선택'} 기준 · ${activeMeasureId?locateMeasure(score,activeMeasureId)?.measureNumber??'—':'—'}마디${activeMeasureDynamics.length>1?` · 이 마디에 셈여림이 ${activeMeasureDynamics.length}개 있습니다. 현재는 첫 번째 값을 표시·재생합니다. 값을 바꾸면 이 마디의 셈여림을 하나로 설정합니다.`:''}`}
               locationScope={activeLocationDescription}
               fields={[
-                {label:'코드',objects:activeMeasureHarmonies.map(item=>({...item,positionLabel:`${1+item.tick/TICKS_PER_QUARTER}박`})),objectId:activeHarmony?.id??null,objectHelp:'위치는 4분음표 기준입니다.',request:activeMeasureTextRequest?.family==='harmonies'?activeMeasureTextRequest:undefined,onSelectObject:id=>{const item=activeMeasureHarmonies.find(item=>item.id===id);if(item)selectHarmony({...item,edit:true})},help:describeTextPropertyObjects(activeMeasureHarmonies.length),value:activeHarmony?.text,scope:'location',update:updateHarmonyText},
+                {label:'코드',objects:activeMeasureHarmonies.map(item=>({...item,positionLabel:`${1+item.tick/TICKS_PER_QUARTER}박`})),objectId:activeHarmony?.id??null,objectHelp:'위치는 4분음표 기준입니다.',request:activeMeasureTextRequest?.family==='harmonies'?activeMeasureTextRequest:undefined,onSelectObject:id=>{const item=activeMeasureHarmonies.find(item=>item.id===id);if(item)selectHarmony({...item,edit:true})},help:describeTextPropertyObjects(activeMeasureHarmonies.length),value:activeHarmony?.text,scope:'location',update:updateHarmonyText,onDiscardDraft:()=>clearDocumentAction(invalidHarmonyMessage)},
                 {label:'표현 텍스트',objects:activeMeasureExpressionTexts.map(item=>({...item,positionLabel:`${1+item.tick/TICKS_PER_QUARTER}박`})),objectId:activeExpressionText?.id??null,objectHelp:'위치는 4분음표 기준입니다.',request:activeMeasureTextRequest?.family==='expressionTexts'?activeMeasureTextRequest:undefined,onSelectObject:id=>{const item=activeMeasureExpressionTexts.find(item=>item.id===id);if(item)selectExpressionText({id:item.id,measureId:item.measureId,tick:item.tick})},help:describeTextPropertyObjects(activeMeasureExpressionTexts.length),value:activeExpressionText?.text,scope:'location',update:updateActiveExpressionText},
                 {label:'연습표',objects:activeMeasureRehearsalMarks,request:activeMeasureTextRequest?.family==='rehearsalMarks'?activeMeasureTextRequest:undefined,onSelectObject:activeMeasureTextRequest?.family==='rehearsalMarks'?id=>setMeasureTextSelection(current=>current?.family==='rehearsalMarks'&&current.baseSelection===selection?{...current,id}:current):undefined,help:describeTextPropertyObjects(activeMeasureRehearsalMarks.length),value:activeMeasureRehearsalMark?.text,scope:'measure',update:updateActiveRehearsalMark},
                 {label:'보표 글자',objects:activeMeasureStaffTexts,request:activeMeasureTextRequest?.family==='staffTexts'?activeMeasureTextRequest:undefined,onSelectObject:activeMeasureTextRequest?.family==='staffTexts'?id=>setMeasureTextSelection(current=>current?.family==='staffTexts'&&current.baseSelection===selection?{...current,id}:current):undefined,help:describeTextPropertyObjects(activeMeasureStaffTexts.length),value:activeMeasureStaffText?.text,scope:'measure',update:updateActiveStaffText},
@@ -12448,32 +12533,6 @@ function resolveStoredMusicXmlViewState(
   return { mode: 'score' }
 }
 
-// Ephemeral UI identity only;never serialized into a score/project or report DTO.
-let musicXmlReportSequence = 0
-
-function createMusicXmlReportPanelState(
-  kind: MusicXmlReportPanelState['kind'],
-  fileName: string,
-  report: MusicXmlImportReport | MusicXmlExportReport,
-  studioWarnings: readonly MusicXmlReportWarning[] = []
-): MusicXmlReportPanelState | undefined {
-  if (report.warnings.length + studioWarnings.length === 0) {
-    return undefined
-  }
-
-  return {
-    snapshotId: ++musicXmlReportSequence,
-    fileName,
-    kind,
-    warnings: [...report.warnings, ...studioWarnings]
-  }
-}
-
-const memberSpecificChordTieImportMessage = '구성음별 타이는 지원하지 않아 원래 연결 범위를 보존하지 못했습니다. 원본 MusicXML을 함께 보관하고 가져온 화음의 타이와 재생을 확인해 주세요.'
-
-const restStaffPlacementWarning = 'Unrepresented rest staff placement '
-const restStaffPlacementMessage = '쉼표의 원래 세로 위치는 보존하지 못했습니다. Studio는 쉼표를 자동 배치합니다. 원본 MusicXML을 보관하고 화면과 출력의 쉼표 위치를 비교해 주세요.'
-
 function MusicXmlReportPanel({
   report,
   theme
@@ -12492,110 +12551,14 @@ function MusicXmlReportPanel({
       ? `MusicXML 가져오기 경고 ${report.warnings.length}개`
       : `MusicXML 내보내기 경고 ${report.warnings.length}개`
 
-  const hasMemberLoss = report.warnings.some(warning => warning.message.startsWith('Member-specific chord ties'))
-  const hasTechnicalLoss = report.warnings.some(warning => warning.message === 'technical playing instructions are not imported yet.')
-  // Summarize only known losses. Unclassified warnings retain their full visible
-  // instructions rather than disappearing behind a generic disclosure.
-  const repeatedNoteInstrumentLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented note instrument '))
-  const repeatedStaffVisibilityLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented staff visibility '))
-  const repeatedNoteVisibilityLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented note visibility '))
-  const repeatedNotationVisibilityLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented notation visibility '))
-  const repeatedNotationEditorialLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented notation editorial '))
-  const repeatedBarlineEditorialLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented barline editorial '))
-  const repeatedFermataAppearanceLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented fermata appearance '))
-  const repeatedBarlineFermataLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented barline fermata '))
-  const repeatedBarlineNavigationLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented barline navigation marker '))
-  const repeatedNoteLedgerLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented note ledger visibility '))
-  const repeatedNoteDotLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented note dot visibility '))
-  const repeatedRestPlacementLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith(restStaffPlacementWarning))
-  const repeatedCueKindLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented cue note kind '))
-  const repeatedGraceAppearanceLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented grace appearance '))
-  const repeatedGraceTimingLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented grace timing '))
-  const repeatedCreditContentLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented credit content '))
-  const repeatedCreatorMetadataLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented creator metadata '))
-  const repeatedAccidentalAppearanceLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented accidental appearance '))
-  const repeatedLyricVisibilityLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented lyric visibility '))
-  const repeatedLyricFontLoss = report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Unrepresented lyric font-style ') ||
-      warning.message.startsWith('Unrepresented lyric font-weight '))
-  const repeatedKnownLoss = repeatedNoteInstrumentLoss || repeatedCreatorMetadataLoss || repeatedCreditContentLoss || repeatedStaffVisibilityLoss || repeatedNoteVisibilityLoss || repeatedNotationVisibilityLoss || repeatedNotationEditorialLoss || repeatedBarlineEditorialLoss || repeatedFermataAppearanceLoss || repeatedBarlineFermataLoss || repeatedBarlineNavigationLoss || repeatedNoteLedgerLoss || repeatedNoteDotLoss || repeatedRestPlacementLoss || repeatedCueKindLoss || repeatedGraceAppearanceLoss || repeatedGraceTimingLoss || repeatedAccidentalAppearanceLoss || repeatedLyricVisibilityLoss || repeatedLyricFontLoss || (report.kind === 'import' && report.warnings.length > 1 &&
-    report.warnings.every(warning => warning.message.startsWith('Member-specific chord ties') ||
-      warning.message === 'technical playing instructions are not imported yet.'))
-  const lossSummary = repeatedNoteInstrumentLoss
-    ? '원본의 음표별 악기 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 음색과 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedCreatorMetadataLoss
-    ? '원본의 일부 저자 이름·역할은 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 저자 목록과 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedCreditContentLoss
-    ? '원본 페이지의 추가 글자·음악 기호는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 페이지별 내용과 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedLyricFontLoss
-    ? '가사 글자의 굵게·기울임 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 가사 내용·서식과 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedLyricVisibilityLoss
-    ? '원본의 가사 숨김 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 절별 가사와 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedNoteVisibilityLoss
-    ? '원본의 음표·쉼표 숨김 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedNotationVisibilityLoss
-    ? '원본의 표기 기호 숨김 설정은 보존하지 못했습니다. 화면과 출력에 기호가 나타날 수 있으므로 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedNotationEditorialLoss
-    ? '원본의 편집자 주석·편집층 정보는 보존하지 못했습니다. 표시·재생·다시 내보낸 결과가 달라질 수 있으므로 원본 MusicXML을 보관하고 비교해 주세요.'
-    : repeatedBarlineEditorialLoss
-    ? '마디선의 편집자 주석·편집층 정보는 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기·재생·다시 내보낸 결과를 비교해 주세요.'
-    : repeatedFermataAppearanceLoss
-    ? '원본의 페르마타 모양·방향·개수는 보존하지 못했습니다. 현재는 기본형 하나로 표시합니다. 원본 MusicXML을 보관하고 표기·재생·다시 내보낸 파일을 비교해 주세요.'
-    : repeatedBarlineFermataLoss
-    ? '마디선의 페르마타를 가져오지 못했습니다. 원본 MusicXML을 보관하고 기호·재생·다시 내보낸 파일을 비교해 주세요.'
-    : repeatedBarlineNavigationLoss
-    ? '마디선의 세뇨·코다 정보를 가져오지 못했습니다. 원본 MusicXML을 보관하고 기호·재생 이동·다시 내보낸 파일을 비교해 주세요.'
-    : repeatedNoteLedgerLoss
-    ? '음표의 덧줄 숨김 설정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 덧줄과 다시 내보낸 표기를 비교해 주세요.'
-    : repeatedNoteDotLoss
-    ? '음가 점의 숨김 설정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 점 표시와 다시 내보낸 표기를 비교해 주세요.'
-    : repeatedRestPlacementLoss
-    ? restStaffPlacementMessage
-    : repeatedAccidentalAppearanceLoss
-    ? '임시표의 원래 기호나 괄호·크기·주의·편집 지정 일부를 보존하지 못했습니다. 원본 MusicXML을 보관하고 임시표 표시와 다시 내보낸 표기를 비교해 주세요.'
-    : repeatedGraceTimingLoss
-    ? '꾸밈음의 원래 연주 시간 지정은 보존하지 못했습니다. 앞뒤 음에서 차용하거나 추가하는 시간은 현재 재생·사본에 반영되지 않습니다. 원본 MusicXML을 보관하고 꾸밈음 재생과 다시 내보낸 파일을 비교해 주세요.'
-    : repeatedGraceAppearanceLoss
-    ? '꾸밈음의 원래 기보 음가·점 표기는 보존하지 못했습니다. 현재는 기본 8분 모양으로 표시됩니다. 원본 MusicXML을 보관하고 꾸밈음 모양과 다시 내보낸 표기를 비교해 주세요.'
-    : repeatedCueKindLoss
-    ? '원본의 큐 표기 구분은 보존하지 못했습니다. 재생에 포함되는 음과 표기 크기가 원본과 다를 수 있으므로 원본 MusicXML을 보관하고 재생·재출력을 비교해 주세요.'
-    : repeatedStaffVisibilityLoss
-    ? '원본의 보표 숨김 설정은 보존하지 못했습니다. 화면과 출력에 보표가 나타날 수 있으므로 원본 MusicXML을 보관하고 보표와 다시 내보낸 파일을 비교해 주세요.'
-    : hasMemberLoss && hasTechnicalLoss
-    ? '구성음별 타이와 연주 기법 표기를 보존하지 못했습니다. 원본 MusicXML을 보관하고 타이·재생·연주 기법을 확인해 주세요.'
-    : hasTechnicalLoss
-      ? '연주 기법 표기는 가져오지 못했습니다. 원본 MusicXML을 보관하고 연주 기법을 확인해 주세요.'
-      : '구성음별 타이는 보존되지 않았습니다. 원본 MusicXML을 보관하고 타이·재생을 확인해 주세요.'
+  const details = summarizeMusicXmlWarnings(report)
   return <StudioWarningReport key={report.snapshotId} theme={theme} label="MusicXML 경고 상세" title={title} fileName={report.fileName}
-    details={repeatedKnownLoss ? {
-      summary: lossSummary,
-      title: `${repeatedNoteInstrumentLoss ? '악기 지정별' : repeatedCreatorMetadataLoss ? '저자별' : repeatedCreditContentLoss ? '페이지별' : '마디별'} 경고 상세 ${report.warnings.length}개`,
+    details={details ? {
+      ...details,
       open: expandedReport === report,
       onOpenChange: open => setExpandedReport(open ? report : undefined)
     } : undefined}>
-    {report.warnings.map((warning, index) => <li key={`${warning.path}-${index}`}>
-      <Text>{describeMusicXmlWarning(warning)}</Text>
-      <WarningTechnicalDetails warning={warning} meta={formatMusicXmlWarningMeta(warning)} />
-    </li>)}
+    <StudioWarningRows warnings={report.warnings} describe={describeMusicXmlWarning} formatMeta={formatMusicXmlWarningMeta} />
   </StudioWarningReport>
 }
 
@@ -12618,10 +12581,7 @@ function MidiReportPanel({ report, theme }: {
 }) {
   if (!report) return null
   return <StudioWarningReport key={report.requestId} theme={theme} label="MIDI 경고 상세" title={`MIDI 내보내기 경고 ${report.warnings.length}개`} fileName={report.fileName}>
-    {report.warnings.map((warning, index) => <li key={`${warning.path}-${index}`}>
-      <Text>{describeMidiWarning(warning)}</Text>
-      <WarningTechnicalDetails warning={warning} meta={warning.code} />
-    </li>)}
+    <StudioWarningRows warnings={report.warnings} describe={describeMidiWarning} />
   </StudioWarningReport>
 }
 
@@ -12656,339 +12616,6 @@ function describeScoreMeasureTarget(score: Score, warning: { address: Pick<Voice
   return `${createPartOptionLabels(score.parts)[partIndex]} · 보표 ${staffIndex + 1} · ${warning.measureNumber}마디`
 }
 
-function describeUnsupportedChordTie(warning: { measureNumber?: number }, context: 'current' | 'export' = 'export'): string {
-  const position = warning.measureNumber === undefined ? '' : `${warning.measureNumber}마디 · `
-  return context === 'current'
-    ? `${position}서로 다른 화음을 잇는 타이는 지원하지 않습니다. 재생과 MusicXML 결과가 다를 수 있습니다. 원본 프로젝트는 보존됩니다. 음표를 선택하고 T로 타이를 해제해 주세요.`
-    : `${position}서로 다른 화음을 잇는 타이는 지원하지 않습니다. 내보낸 파일에는 기존 타이가 포함되어 재생과 MusicXML 결과가 다를 수 있습니다. 원본 프로젝트를 보관하고, 수정한 내용은 다시 내보내 주세요.`
-}
-
-function describeMidiWarningPosition(warning: MidiExportWarning): string {
-    const owner = /^part\[(\d+)\]\.staff\[(\d+)\]/.exec(warning.path)
-    return (owner ? `${owner[1]}번째 파트 · 보표 ${owner[2]} · ` : '') +
-      (warning.measureNumber === undefined ? '' : `${warning.measureNumber}마디 · `)
-}
-
-function describeMidiWarning(warning: MidiExportWarning): string {
-  if (warning.code === 'unsupported-midi-navigation') {
-    return `${warning.message} MIDI에는 악보 순서와 일반 도돌이표를 적용한 연주가 기록됐습니다.`
-  }
-  if (warning.code === 'unsupported-midi-swing') {
-    if (warning.message.startsWith(partSwingProjectionMessagePrefix)) return partSwingProjectionSummary
-    return '저장된 전역 스윙 설정을 현재 악보에 적용할 수 없어 MIDI는 직선 리듬으로 내보냈습니다. 보표별 박자와 마디 길이를 확인해 주세요. 설정은 프로젝트 또는 MusicXML에 보관됩니다.'
-  }
-  if (warning.code === 'unsupported-midi-grace') {
-    return `${describeMidiWarningPosition(warning)}꾸밈음의 별도 발음은 MIDI에 포함되지 않았습니다. 본음은 유지됩니다. 표기는 프로젝트 또는 MusicXML로 보관해 주세요.`
-  }
-  if (warning.code === 'unsupported-midi-expression') {
-    const expanded = warning.ornament === 'tremolo' ? '트레몰로의 반복 음열'
-      : studioOrnamentOptions.find(option => option.value === warning.ornament)?.label
-    if (expanded && warning.ornamentOmission) {
-      const reasons = {
-        overlap: '같은 MIDI 채널에서 다른 음과 충돌해',
-        resolution: 'MIDI 시간 해상도에 장식 음열을 담을 수 없어',
-        'pitch-range': '보조음이 MIDI 음역을 벗어나'
-      }
-      const reason = reasons[warning.ornamentOmission]
-      const phrase = warning.ornament === 'tremolo' ? expanded : `${expanded}의 장식 음열`
-      return `${describeMidiWarningPosition(warning)}${phrase}은 ${reason} MIDI에 본음으로 기록했습니다.`
-    }
-    const kind = warning.path.endsWith('.tremolo') ? '트레몰로의 반복 음열'
-      : warning.path.endsWith('.ornaments') ? '트릴의 교대 음열' : '장식 기호의 연주 음열'
-    return `${describeMidiWarningPosition(warning)}${kind}은 MIDI에 포함되지 않았습니다. 본음은 유지됩니다. 프로젝트 또는 MusicXML을 보관하고 내보낸 재생을 비교해 주세요.`
-  }
-  if (warning.code === 'unsupported-chord-tie') return describeUnsupportedChordTie(warning)
-  if (warning.code === 'shared-midi-channel') {
-    const part = /^part\[(\d+)\]/.exec(warning.path)?.[1]
-    return `${part ? `${part}번째 파트가` : '일부 파트가'} MIDI 채널을 다른 파트와 공유합니다. 음색·페달·겹치는 음이 서로 영향을 줄 수 있습니다. 파트보를 따로 내보내거나 결과를 비교해 주세요.`
-  }
-  if (warning.message.startsWith('Percussion notation ')) {
-    return '타악기 표기가 있는 마디의 음은 MIDI에 포함되지 않았습니다. 원본은 프로젝트 파일로 보관해 주세요.'
-  }
-  if (warning.message.startsWith('Tab notation ')) {
-    return 'TAB 표기가 있는 마디의 음은 MIDI에 포함되지 않았습니다. 원본은 프로젝트 파일로 보관해 주세요.'
-  }
-  return 'MIDI 지원 범위를 확인해 주세요. 자세한 내용은 기술 정보에서 볼 수 있습니다.'
-}
-
-function describeMusicXmlWarning(warning: MusicXmlReportWarning): string {
-  if (warning.code === 'nested-tuplet-compatibility') {
-    const location = /^part\[(\d+)\]\.staff\[(\d+)\]/.exec(warning.path)
-    const prefix = location ? `${location[1]}번째 파트 · ${location[2]}번째 보표 · ${warning.measureNumber}마디 · ` : ''
-    return `${prefix}다른 앱에서 열면 중첩 잇단음표의 괄호·음가·쉼표가 달라질 수 있습니다. 편집 원본은 Studio 프로젝트(.chromatics)로 보관하고, 상대 앱에서 이 마디의 박자를 확인하세요.`
-  }
-  if (warning.code === 'native-grace-playback') return 'MusicXML에는 꾸밈음 표기가 들어갑니다. 앞꾸밈음 발음 설정을 보관하려면 프로젝트 파일도 저장해 주세요.'
-  if (warning.code === 'converted-volta-passes') return '기존 2번 볼타의 재생을 보존하도록 회차 목록으로 내보냈습니다. 프로젝트의 괄호와 재생은 유지됩니다.'
-  if (warning.code === 'unsupported-chord-tie') return describeUnsupportedChordTie(warning)
-  if (warning.code === 'ambiguous-trailing-grace') {
-    return `${warning.measureNumber}마디의 뒤꾸밈음 위치를 MusicXML에 보존할 수 없어 파일을 쓰지 않았습니다. 악보를 유지하려면 프로젝트 파일로 저장하세요.`
-  }
-  if (warning.code === 'trailing-grace-placement') {
-    return '마디 끝의 뒤꾸밈음은 MusicXML을 여는 앱에 따라 위치가 달라지거나 빠질 수 있습니다. 현재 위치를 보존하려면 프로젝트 파일도 저장하세요.'
-  }
-  if (warning.code === 'studio-part-repeat-projection' || warning.code === 'studio-part-swing-projection' || warning.code === 'studio-repeat-playback') return warning.summary
-  const textPositionScope = /^Unrepresented (staff|system) text position /.exec(warning.message)?.[1]
-  const textPositionMessage = textPositionScope
-    ? `${textPositionScope === 'system' ? '시스템' : '보표'} 글자의 마디 안 위치는 보존하지 못했습니다. 글자 내용은 가져오지만 현재 표기와 사본에서는 마디 단위 위치로 배치합니다. 원본 MusicXML을 보관하고 글자가 붙는 음표와 다시 내보낸 파일을 비교해 주세요.`
-    : undefined
-  const pizzicato = /^Unrepresented (note|sound) pizzicato="(yes|no)"/.exec(warning.message)
-  let pizzicatoMessage: string | undefined
-  if (pizzicato) {
-    const scope = pizzicato[1] === 'note' ? '이 음표' : '이후 음표'
-    const action = pizzicato[2] === 'yes' ? '피치카토' : pizzicato[1] === 'note' ? '피치카토 해제' : '아르코'
-    pizzicatoMessage = 'repeatCondition' in warning && warning.repeatCondition === 'sound-pizzicato'
-      ? `${action}의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 이 주법이 적용되지 않습니다. 원본 MusicXML을 보관하고 각 회차의 재생과 악보에 표시된 글자를 비교해 주세요.`
-      : `${scope}의 ${action} 지정은 보존하지 못했습니다. 현재 재생과 사본에는 이 지정이 적용되지 않습니다. 글자 표기와 연주 방식은 별개입니다. 원본 MusicXML을 보관하고 연주 지시와 다시 내보낸 파일을 비교해 주세요.`
-  }
-  const performanceTimeAttribute = /^Unrepresented note performance (attack|release)=/.exec(warning.message)?.[1]
-  const performanceTimeMessage = performanceTimeAttribute
-    ? `음표의 연주 ${performanceTimeAttribute === 'attack' ? '시작' : '종료'} 시점 조정은 보존하지 못했습니다. 현재 재생과 사본에는 이 추가 조정이 적용되지 않습니다. 원본 MusicXML을 보관하고 음의 시작·끝과 다시 내보낸 파일을 비교해 주세요.`
-    : undefined
-  const passSpecificNoteMessage = warning.message.startsWith('Pass-specific note ')
-    ? '음표를 연주할 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 해당 조건이 적용되지 않습니다. 원본 MusicXML을 보관하고 반복 구간의 재생과 다시 내보낸 파일을 비교해 주세요.'
-    : undefined
-  const passSpecificTieMessage = warning.message.startsWith('Pass-specific tie ')
-    ? '반복 차수별 타이 조건은 보존하지 못했습니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
-    : undefined
-  const passSpecificTempoMessage = 'repeatCondition' in warning && warning.repeatCondition === 'tempo'
-    ? '빠르기의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 해당 조건이 적용되지 않습니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
-    : undefined
-  const passSpecificDamperMessage = 'repeatCondition' in warning && warning.repeatCondition === 'damper-pedal'
-    ? '댐퍼 페달의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에서는 회차 구분 없이 페달이 적용됩니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.'
-    : undefined
-  const repeatCondition = 'repeatCondition' in warning ? warning.repeatCondition : undefined
-  const passSpecificLyricMessage = repeatCondition === 'lyric'
-    ? '가사의 반복 회차 조건은 보존하지 못했습니다. 원래 회차와 가사 위치는 기술 정보에서 확인하세요.'
-    : undefined
-  const lyricExtensionMessage = 'lyricExtensionLoss' in warning && warning.lyricExtensionLoss
-    ? '가사 멜리스마의 이어지는 위치를 보존하지 못했습니다. 원래 시작·이어짐·끝은 기술 정보에서 확인하세요.'
-    : undefined
-  const pedalName = repeatCondition === 'soft-pedal' ? '소프트 페달'
-    : repeatCondition === 'sostenuto-pedal' ? '소스테누토 페달' : undefined
-  const passSpecificOtherPedalMessage = pedalName
-    ? `${pedalName}의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본에는 지원되는 댐퍼 페달 지시만 적용됩니다. 원본 MusicXML을 보관하고 반복 재생을 비교해 주세요.`
-    : undefined
-  const passSpecificDynamicsMessage = repeatCondition === 'sound-dynamics'
-    ? '재생 셈여림의 반복 회차 조건은 보존하지 못했습니다. 현재 재생과 사본은 악보에 표시된 셈여림을 사용합니다. 원본 MusicXML을 보관하고 각 회차의 재생 세기를 비교해 주세요.'
-    : undefined
-  const barlineStyle = /^Explicit barline style "([^"]*)"/.exec(warning.message)?.[1]
-  const barlineNames: Record<string, string> = { 'light-light':'이중 마디선', dashed:'대시 마디선', dotted:'점선 마디선',
-    heavy:'굵은 마디선', 'light-heavy':'끝 마디선', 'heavy-light':'굵고 가는 마디선', 'heavy-heavy':'굵은 이중 마디선',
-    tick:'짧은 마디선', short:'짧은 마디선', none:'숨긴 마디선', regular:'일반 마디선' }
-  const barlineMessage = barlineStyle !== undefined
-    ? `원본의 ${barlineNames[barlineStyle] ?? '마디선'} 모양은 가져오지 못했습니다. 원본 MusicXML을 보관하고 표시·재출력을 비교해 주세요.` : undefined
-  const navigationAttribute = /^Playback navigation sound "([^"]+)"/.exec(warning.message)?.[1]
-  const navigationNames: Record<string, string> = { dacapo: 'D.C. 재생 이동', dalsegno: 'D.S. 재생 이동',
-    segno: '세뇨 재생 위치', coda: '코다 재생 위치', tocoda: '코다로 재생 이동', fine: 'Fine 종료',
-    'forward-repeat': '표시 없는 반복 시작' }
-  const navigationIssue = 'navigationPlaybackIssue' in warning ? warning.navigationPlaybackIssue : undefined
-  const navigationReason = navigationIssue ? ` ${navigationIssue}` : ''
-  const navigationMessage = navigationAttribute
-    ? `MusicXML의 ${navigationNames[navigationAttribute] ?? '재생 이동'} 지시를 가져오지 못했습니다.${navigationReason} 원래 지시와 위치는 기술 정보에서 확인하세요.` : undefined
-  const creditContentPage = /^Unrepresented credit content \(page="([1-9]\d*)"/.exec(warning.message)?.[1]
-  const creditContentMessage = warning.message.startsWith('Unrepresented credit content ')
-    ? `원본 ${creditContentPage ? `${creditContentPage}쪽의` : '페이지의'} 추가 글자·음악 기호는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 페이지별 내용과 다시 내보낸 파일을 비교해 주세요.` : undefined
-  const workMovementField = /^Unrepresented work or movement metadata \(field="(work\.work-number|work\.opus|movement-number|movement-title)"/.exec(warning.message)?.[1]
-  const workMovementSubjects: Record<string, string> = { 'work.work-number':'작품번호는', 'movement-number':'악장번호는', 'movement-title':'별도 악장 제목은' }
-  const workMovementMessage = workMovementField === 'work.opus'
-    ? '원본의 작품 모음 연결 정보는 현재 악보에 보존하지 못했습니다. 원본 MusicXML과 작품 모음 파일을 함께 보관하고 내보낸 결과를 비교해 주세요.'
-    : workMovementField ? `원본 ${workMovementSubjects[workMovementField]} 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 작품·악장 번호와 제목을 다시 내보낸 파일과 비교해 주세요.` : undefined
-  const creatorMetadataMessage = warning.message.startsWith('Unrepresented creator metadata ')
-    ? '원본의 일부 저자 이름·역할은 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 저자 목록과 다시 내보낸 파일을 비교해 주세요.' : undefined
-  const creditImagePage = /^Unrepresented credit image \(page="(\d+)"/.exec(warning.message)?.[1]
-  const creditImageMessage = warning.message.startsWith('Unrepresented credit image ')
-    ? `원본 ${creditImagePage ? `${creditImagePage}쪽의` : '페이지'} 이미지 데이터는 현재 악보에 보존하지 못했습니다. 원본 MusicXML과 이미지 파일을 함께 보관하고 표기·재내보내기를 비교해 주세요.`
-    : undefined
-  const rightsPage = /^Unrepresented rights notice \(scope="credit", page="([1-9]\d*)"/.exec(warning.message)?.[1]
-  const rightsScope = warning.message.includes('scope="identification"') ? '파일 메타데이터'
-    : rightsPage && Number.isSafeInteger(Number(rightsPage)) ? `${rightsPage}쪽 크레디트` : '페이지 크레디트'
-  const rightsNoticeMessage = warning.message.startsWith('Unrepresented rights notice ')
-    ? `원본 저작권 고지(${rightsScope})는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 고지 내용과 다시 내보낸 파일을 비교해 주세요.` : undefined
-  const normalizedTempo = /^Normalized metronome tempo \(source="([^"]+)", applied="([^"]+)", beat-unit="([^"]+)", dots="([^"]+)"/.exec(warning.message)
-  const tempoBeatNames: Record<string, string> = { whole:'온음표',half:'2분음표',quarter:'4분음표',eighth:'8분음표','16th':'16분음표','32nd':'32분음표','64th':'64분음표' }
-  const convertedTempo = /^Converted metronome beat unit \(source-unit="([^"]+)", source-dots="([^"]+)", per-minute=("(?:[^"\\]|\\.)*"), applied-unit="([^"]+)", applied-dots="([^"]+)", applied-bpm="([^"]+)"/.exec(warning.message)
-  const convertedTempoMessage = convertedTempo
-    ? `원래 기준 음가 ${convertedTempo[1]} · 점 ${convertedTempo[2]}개 · 빠르기 ${JSON.parse(convertedTempo[3])}를 ${tempoBeatNames[convertedTempo[4]] ?? convertedTempo[4]} · 점 ${convertedTempo[5]}개 · 빠르기 ${convertedTempo[6]}으로 환산했습니다. 재생 빠르기는 유지되지만 원래 기준 음가 표시는 바뀝니다. 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.` : undefined
-  const normalizedTempoMessage = normalizedTempo
-    ? `원래 메트로놈 빠르기 ${normalizedTempo[1]}은 현재 프로젝트 범위 밖이어서 기존 변환 규칙에 따라 ${normalizedTempo[2]}으로 적용했습니다. 기준 음가: ${tempoBeatNames[normalizedTempo[3]] ?? normalizedTempo[3]} · 점 ${normalizedTempo[4]}개. 원본 MusicXML을 보관하고 빠르기와 재생·재내보내기를 비교해 주세요.` : undefined
-  const playbackMessage=([
-    ['Unrepresented part name display ','별도로 지정된 파트 이름·약칭의 표시 설정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 파트 이름·약칭과 다시 내보낸 파일을 비교해 주세요. 이 안내로 표시 내용이나 서식이 복원되지는 않습니다.'],
-    ['Unresolved XML text reference ','일부 XML 글자 참조를 해석하지 못해 이름이 남았습니다. 원본 MusicXML을 보관하고 제목·파트 이름·가사와 다시 내보낸 파일을 비교해 주세요. 이 안내로 원래 글자가 복원되지는 않습니다.'],
-    ['Source measure identifiers normalized ','문자·0·중복 등이 포함된 원본 마디 번호를 이 파트의 순서 번호로 읽었습니다. 원본 표시번호는 보존하지 못했습니다. 원본 MusicXML을 보관하고 번호와 재내보내기를 비교해 주세요.'],
-    ['Unrepresented measure number text ','원본 마디 번호 문구는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 번호 문구와 재내보내기를 비교해 주세요.'],
-    ['Unrepresented measure numbering setting ','원본 마디 번호 표시설정은 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 번호 표시와 재내보내기를 비교해 주세요.'],
-    ['Unrepresented figured-bass ','원본 숫자저음 데이터는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기·재내보내기를 비교해 주세요.'],
-    ['Unrepresented words components ','여러 조각으로 작성된 글자는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 보표·빠르기 글자와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented dynamic marking ','복합 또는 미지원 셈여림 표기는 그대로 가져오지 못했습니다. 일부 값만 남거나 기호가 빠질 수 있습니다. 원본 MusicXML을 보관하고 셈여림 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented hairpin stop position ', '헤어핀의 원래 종료 위치를 보존하지 못해 끝 음표·쉼표의 시작에 연결했습니다. 원본 MusicXML을 보관하고 기술 정보에서 종료 위치를 확인해 주세요.'],
-    ['Unrepresented hairpin continuation appearance ','줄바꿈 헤어핀의 이어지는 조각에 지정된 서식은 보존하지 못했습니다. 시작·끝은 가져왔으며 조각은 자동으로 배치합니다. 원본 MusicXML을 보관하고 출력과 비교해 주세요.'],
-    ['Unrepresented note-attached dynamics ','음표·쉼표에 직접 붙은 셈여림 기호는 가져오지 못했습니다. 원본 MusicXML을 보관하고 해당 음표·쉼표의 셈여림과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented dynamic scope ','셈여림의 마디 안 위치·성부 지정은 보존하지 못했습니다. 현재 악보는 마디 단위 값으로 저장하며 첫 번째 값을 표시·재생합니다. 원본 MusicXML을 보관하고 셈여림 적용 범위와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented rehearsal components ','여러 조각으로 작성된 연습표 글자는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 연습표와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented words font-family ','글자의 지정 글꼴은 보존하지 못했습니다. 글자 내용과 재생 의미는 유지됩니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented words font-size ','글자의 지정 크기는 보존하지 못했습니다. 글자 내용과 재생 의미는 유지됩니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented words color ','글자의 지정 색은 보존하지 못했습니다. 글자 내용과 재생 의미는 유지됩니다. 원본 MusicXML을 보관하고 글자 색과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented words font-style ','글자의 명시적 기울임 서식은 보존하지 못했습니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented swing playback scope or ratio.','원본의 스윙·스트레이트 재생 지시를 보존하지 못했습니다. 모든 파트의 시작에서 일치하는 8분·16분의 2:1·3:2 스윙을 지원합니다. 원래 지시의 값과 위치는 기술 정보에서 확인하세요.'],
-    ['Swing playback setting retained but staff meters or lengths differ.','스윙 설정은 보존했지만 보표별 박자·마디 길이가 달라 직선 리듬으로 재생합니다. 원본 MusicXML을 보관하고 재생을 비교해 주세요.'],
-    ['Unrepresented staff text font-weight ','보표 글자의 굵게 서식은 보존하지 못했습니다. 글자 내용은 유지됩니다. 원본 MusicXML을 보관하고 글자 서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented individual staff size ','원본의 개별 보표 크기 또는 기보 배율 지정은 보존하지 못했습니다. PDF 전체 보표 크기 설정과는 다릅니다. 원본 MusicXML을 보관하고 보표와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented staff usage ','보표의 대체·큐·편집 용도는 보존하지 못했습니다. 일반 보표로 처리되어 재생과 출력이 원본과 다를 수 있습니다. 원본 MusicXML을 보관하고 재생·보표·다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented staff visibility ','숨김으로 지정된 보표의 표시 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 보표와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented staff line count ','원본의 보표 줄 수는 보존하지 못했습니다. 현재는 5선 보표로 표시됩니다. 원본 MusicXML을 보관하고 보표와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented part-symbol ','다중 보표의 원본 묶음 모양·범위는 보존하지 못했습니다. 원본 MusicXML을 보관하고 괄호·마디선과 다시 내보낸 파일을 비교해 주세요. 이 안내로 원본 배치가 복원되는 것은 아닙니다.'],
-    ['Multiple repeat ends with unresolved ending passes.', '여러 끝 도돌이표에 연결된 볼타의 회차를 확정하지 못했습니다. 가져온 괄호와 도돌이표는 표시됩니다. 원본 MusicXML과 실제 재생 순서를 비교해 주세요.'],
-    ['Volta passes outside the repeat count:', '도돌이표의 반복 횟수를 넘는 볼타 회차는 재생되지 않습니다. 괄호는 악보에 남습니다. 반복 횟수와 볼타 회차를 확인해 주세요.'],
-    ['Volta with unspecified repeat passes:', '회차 번호가 없는 볼타 괄호는 표시합니다. 재생할 회차가 지정되어 있지 않아 이 볼타에서 회차 제한을 적용하지 않습니다. 원본 MusicXML과 재생을 비교해 주세요.'],
-    ['Unrepresented volta appearance ', '볼타의 원래 문구·숨김·열린 끝 설정 중 일부를 보존하지 못했습니다. 원본 MusicXML을 보관하고 화면의 볼타와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented key signature appearance ', '조표 숨김, 기호의 옥타브 또는 조표를 취소하는 제자리표의 표시나 위치를 보존하지 못했습니다. 원본 MusicXML을 보관하고 화면과 다시 내보낸 파일의 조표를 비교해 주세요.'],
-    ['Unrepresented time signature appearance ', '박자표의 표시 숨김이나 기호 모양을 보존하지 못했습니다. 원본 MusicXML을 보관하고 화면과 다시 내보낸 파일의 박자표를 비교해 주세요.'],
-    ['Unrepresented positioned time signature ', '마디 안이나 마지막 마디 끝에서 박자표가 바뀌는 위치는 보존하지 못했습니다. 원본 MusicXML을 보관하고 마디 길이와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented positioned key signature ', '마디 안이나 마지막 마디 끝에서 조표가 바뀌는 위치는 보존하지 못했습니다. 원본 MusicXML을 보관하고 조표와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Moved transposition before first pitched content ', '쉼표 뒤 첫 음부터 적용되는 이조를 마디 시작에 배치했습니다. 재생 음높이는 유지됩니다. 기술 정보에서 원래 위치와 값을 확인해 주세요.'],
-    ['Unrepresented pickup forward duration ', '시간 이동(forward)으로 남긴 무음 구간을 보존하지 못해 못갖춘마디가 짧아졌습니다. 기술 정보에서 길이를 확인하고 재생 시점과 다시 내보낸 파일을 원본과 비교해 주세요.'],
-    ['Unrepresented chord member duration ', '화음 구성음의 개별 길이를 보존하지 못했습니다. 현재는 화음 전체에 같은 길이를 적용합니다. 기술 정보에서 원래 값과 적용된 길이를 확인해 주세요.'],
-    ['Unrepresented in-measure transposition ', '마디 안에서 이조가 바뀌는 위치는 보존하지 못했습니다. 원본 MusicXML을 보관하고 재생 음높이와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented part-group ','원본 파트 묶음 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 묶음·괄호와 다시 내보낸 파일을 비교해 주세요. 이 안내로 괄호가 복원되는 것은 아닙니다.'],
-    ['Unrepresented harmony visibility ','숨김으로 지정된 코드 심벌의 표시 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 사본을 비교해 주세요.'],
-    ['Unrepresented stacked harmony ','한 코드 심벌 안에 쌓은 여러 화음의 구조는 보존하지 못했습니다. 코드 글자도 빠질 수 있습니다. 원본 MusicXML을 보관하고 기술 정보와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented relative harmony ','로마 숫자·숫자 코드의 상대 화성 정보는 보존하지 못했습니다. 표시 글자와 원래 화성 구조는 별개입니다. 원본 MusicXML을 보관하고 기술 정보를 확인해 주세요.'],
-    ['Unrepresented chord degree ','코드 심벌의 추가·변경·생략 구성음 정보는 보존하지 못했습니다. 코드 글자가 같아도 구성음 구조는 다를 수 있습니다. 원본 MusicXML을 보관하고 코드와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented fretboard diagram ','원본 코드 심벌의 프렛보드 그림은 현재 악보에 보존하지 못했습니다. 코드 글자와 그림은 별개입니다. 원본 MusicXML을 보관하고 그림과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented concert-score part settings ','실음 악보에 지정된 파트보의 음자리표·이조 설정을 보존하지 못했습니다. 원본 MusicXML을 보관하고 파트보의 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented multimeasure rest grouping ','원본의 쉼표 묶음 지시는 보존하지 못했습니다. 현재는 각 마디의 쉼표로 표시합니다. 원본 MusicXML을 보관하고 총보·파트보와 재출력을 비교해 주세요.'],
-    ['Unrepresented measure repeat ','원본의 마디 반복 기호는 보존하지 못했습니다. 현재는 XML에 명시된 음표를 사용합니다. 원본 MusicXML을 보관하고 반복 기호·재생·재출력을 비교해 주세요.'],
-    ['Unrepresented beat repeat ','원본의 박 반복 기호는 보존하지 못했습니다. 현재는 XML에 명시된 음표를 사용합니다. 원본 MusicXML을 보관하고 박 반복 기호·재생·재출력을 비교해 주세요.'],
-    ['Unrepresented slash notation ','원본의 박·리듬 슬래시 표기는 보존하지 못했습니다. 현재는 XML에 명시된 음표를 사용합니다. 원본 MusicXML을 보관하고 슬래시 표기·재생·재출력을 비교해 주세요.'],
-    ['Unrepresented additional notation (accidental-mark','원본의 독립 임시표는 현재 악보에 보존하지 못했습니다. 음표의 음높이 임시표와는 다른 표기입니다. 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented additional notation (other-notation','원본의 사용자 확장 표기는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented additional notation ','원본 아르페지오·글리산도 등의 추가 기호는 현재 악보에 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기·재생·재내보내기를 비교해 주세요.'],
-    ['Unrepresented lyric elision ','가사 음절 사이의 연결 기호는 보존하지 못했습니다. 원본 MusicXML을 보관하고 가사 기호와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented lyric font-style ','가사 글자의 기울임 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 가사 내용·서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented lyric font-weight ','가사 글자의 굵게 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 가사 내용·서식과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented lyric visibility ','가사의 숨김 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 절별 가사와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented note visibility ','음표·쉼표의 숨김 설정은 보존하지 못했습니다. 화면과 출력에 나타날 수 있으므로 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented notation visibility ','표기 기호의 숨김 설정은 보존하지 못했습니다. 화면과 출력에 기호가 나타날 수 있으므로 원본 MusicXML을 보관하고 표기와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented notation editorial reference ','원본의 참고용 편집층 지정은 보존하지 못했습니다. 표기와 재생의 원래 구분이 달라질 수 있으므로 원본 MusicXML을 보관하고 비교해 주세요.'],
-    ['Unrepresented notation editorial ','원본의 편집자 주석·편집층 정보를 보존하지 못했습니다. 표시·재생·다시 내보낸 결과가 달라질 수 있으므로 원본 MusicXML을 보관하고 비교해 주세요.'],
-    ['Unrepresented barline editorial reference ','마디선의 참고용 편집층 지정은 보존하지 못했습니다. 표시·재생의 원래 구분이 달라질 수 있으므로 원본 MusicXML을 보관하고 비교해 주세요.'],
-    ['Unrepresented barline editorial ','마디선의 편집자 주석·편집층 정보를 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기·재생·다시 내보낸 결과를 비교해 주세요.'],
-    ['Unrepresented fermata appearance ','원본 페르마타의 모양·방향·개수는 보존하지 못했습니다. 현재는 기본형 하나로 표시합니다. 원본 MusicXML을 보관하고 표기·재생·다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented barline fermata ','마디선의 페르마타를 가져오지 못했습니다. 원본 MusicXML을 보관하고 기호·재생·다시 내보낸 파일을 비교해 주세요.'],
-    ['Navigation appearance ', '반복 이동 표기를 자동 위치와 기본 서식으로 가져왔습니다. 원본의 위치와 꾸밈은 유지되지 않습니다.'],
-    ['Unrepresented barline navigation marker ','마디선의 세뇨·코다 정보를 가져오지 못했습니다. 원본 MusicXML을 보관하고 기호·재생 이동·다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented note ledger visibility ','음표의 덧줄 숨김 설정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 덧줄과 다시 내보낸 표기를 비교해 주세요.'],
-    ['Unrepresented note dot visibility ','음가 점의 숨김 설정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 점 표시와 다시 내보낸 표기를 비교해 주세요.'],
-    [restStaffPlacementWarning, restStaffPlacementMessage],
-    ['Unrepresented accidental appearance ', warning.message.includes('"pitchAlter":')
-      ? '원본의 임시표 기호와 음높이 값이 다릅니다. 음높이 값에 따라 가져왔습니다. 기술 정보에서 원래 기호와 값을 확인해 주세요.'
-      : '임시표의 원래 기호나 괄호·크기·주의·편집 지정 일부를 보존하지 못했습니다. 원본 MusicXML을 보관하고 임시표 표시와 다시 내보낸 표기를 비교해 주세요.'],
-    ['Unrepresented grace timing ','꾸밈음의 원래 연주 시간 지정은 보존하지 못했습니다. 앞뒤 음에서 차용하거나 추가하는 시간은 현재 재생·사본에 반영되지 않습니다. 원본 MusicXML을 보관하고 꾸밈음 재생과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented grace appearance ','꾸밈음의 원래 기보 음가·점 표기는 보존하지 못했습니다. 현재는 기본 8분 모양으로 표시됩니다. 원본 MusicXML을 보관하고 꾸밈음 모양과 다시 내보낸 표기를 비교해 주세요.'],
-    ['Unrepresented cue note kind ','원본의 큐 표기 구분은 보존하지 못했습니다. 재생에 포함되는 음과 표기 크기가 원본과 다를 수 있으므로 원본 MusicXML을 보관하고 재생·재출력을 비교해 주세요.'],
-    ['Unrepresented notehead text ','원본 음표 머리 안의 글자와 임시표는 보존하지 못했습니다. 원본 MusicXML을 보관하고 음표 모양과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Explicit notehead appearance ','원본 음표 머리의 특수 모양·채움·괄호 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 음표 모양과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Full-measure rest duration ','원본 온마디 쉼표의 길이는 현재 마디 길이로 표시·재생됩니다. 원본 MusicXML을 보관하고 박자표·실제 마디 길이와 재생을 비교해 주세요.'],
-    ['Unrepresented pedal sign ', '페달 기호는 화면·PDF에 표시되지 않습니다. 지원하는 댐퍼 페달 재생 정보만 가져옵니다. 원본 MusicXML을 보관하고 표기를 비교해 주세요.'],
-    ['Unrepresented sound pedal ', '소프트·소스테누토 페달 재생 지시는 보존하지 못했습니다. 지원하는 댐퍼 페달 재생은 유지됩니다. 원본 MusicXML을 보관하고 페달 연주와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Converted part identifier ', 'MusicXML 출력용 파트 식별자를 변환했습니다. 원본 프로젝트의 파트와 설정은 유지됩니다. 변환 전후 식별자는 기술 정보에서 확인할 수 있습니다.'],
-    ['Unrepresented note instrument ', '음표별 악기 지정은 보존하지 못했습니다. 현재 파트의 재생 방식은 유지됩니다. 원본 MusicXML을 보관하고 음색과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented MIDI instrument mixer ', '원본의 악기별 음량·공간 배치 값은 보존하지 못했습니다. 현재 믹서 설정과는 별개입니다. 원본 MusicXML을 보관하고 재생과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Explicit MIDI instrument program','MusicXML의 MIDI 악기 프로그램은 별도로 보존하지 않습니다. MIDI 사본의 악기는 파트 이름으로 정합니다. 원본을 보관하고 음색을 비교해 주세요.'],
-    ['Unrepresented MIDI instrument bank ', '원본의 MIDI 뱅크 지정은 보존하지 못했습니다. 현재 파트 이름에 따른 음색과 믹서 설정은 유지합니다. 원본 MusicXML을 보관하고 재생과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented MIDI instrument channel ', '원본의 MIDI 채널 지정은 보존하지 못했습니다. MIDI 사본은 현재 파트 순서에 따라 채널을 배정합니다. 원본 MusicXML을 보관하고 MIDI 사본의 채널과 재생을 비교해 주세요.'],
-    ['Unrepresented MIDI instrument unpitched ', '원본의 MIDI 타악기 음 번호 지정은 보존하지 못했습니다. 현재 재생 방식과 믹서 설정은 유지합니다. 원본 MusicXML을 보관하고 타악기 음 번호와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented playback technique ', '원본의 재생 연주법 지정은 보존하지 못했습니다. 현재 믹서의 음소거와는 다른 설정입니다. 원본 MusicXML을 보관하고 악기 소리와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented MIDI instrument name ', '원본의 MIDI 악기 이름은 보존하지 못했습니다. 현재 재생 방식과 믹서 설정은 유지합니다. 원본 MusicXML을 보관하고 악기 이름·음색과 다시 내보낸 파일을 비교해 주세요.'],
-    ['Unrepresented MIDI device ', '원본의 MIDI 장치 지정은 보존하지 못했습니다. 현재 재생 방식과 믹서 설정은 유지합니다. 원본 MusicXML을 보관하고 장치·포트와 다시 내보낸 파일을 비교해 주세요.'],
-    ['Explicit note dynamics','음표별로 지정된 재생 시작 세기는 가져오지 못했습니다. 원본 MusicXML을 보관하고 재생 세기를 비교해 주세요.'],
-    ['Explicit note end-dynamics','음표별로 지정된 재생 끝 세기는 가져오지 못했습니다. 원본 MusicXML을 보관하고 재생 세기를 비교해 주세요.'],
-    ['Explicit sound dynamics','별도로 지정된 재생 세기는 가져오지 못했습니다. 표시된 셈여림과 다를 수 있으므로 원본 MusicXML을 보관하고 재생 세기를 비교해 주세요.'],
-    ['Direct measure sound tempo','마디에 직접 기록된 빠르기 정보는 별도로 보존하지 못했습니다. 원본 MusicXML을 보관하고 재생 빠르기를 확인해 주세요.'],
-    ['Unrepresented metronome beat unit ', '다른 파트의 기준 음가·빠르기는 총보 공통 빠르기로 적용하지 않습니다. 원본 MusicXML을 보관하고 파트별 표기·재생을 비교해 주세요.'],
-    ['Unrepresented metronome tempo text ', warning.message.includes('secondary-part tempo')
-      ? '다른 파트의 빠르기 문구와 재생 지시는 총보 공통 빠르기로 적용하지 않습니다. 원본 MusicXML을 보관하고 파트별 표기·재생을 비교해 주세요.'
-      : '원래 메트로놈 빠르기 문구의 일부 표기는 보존하지 못했습니다. 기존 명시 문구는 유지합니다. 원본 MusicXML을 보관하고 빠르기 표기·재생·다시 내보낸 파일을 비교해 주세요.'],
-    ['Independent sound tempo','표시 빠르기와 별도로 지정된 재생 빠르기는 지원하지 않습니다. 원본 MusicXML을 함께 보관하고 재생 전에 비교해 주세요.'],
-    ['Independent tempo offset','빠르기 기호와 다른 재생 위치는 지원하지 않습니다. 원본 MusicXML과 재생 위치를 비교해 주세요.']
-  ] as const).find(([prefix])=>warning.message.startsWith(prefix))?.[1]
-  const passSpecificMidiMessage = repeatCondition === 'sound-midi'
-    ? `MIDI 악기·장치 설정의 반복 회차 조건은 보존하지 못했습니다. ${playbackMessage ?? '원래 설정과 회차는 기술 정보에서 확인하세요.'}`
-    : undefined
-  const passSpecificTechniqueMessage = repeatCondition === 'sound-play-technique'
-    ? '재생 연주법의 반복 회차 조건은 보존하지 못했습니다. 현재 믹서의 음소거 설정은 유지됩니다. 원래 연주법과 회차는 기술 정보에서 확인하세요.'
-    : undefined
-  const passSpecificSwingMessage = repeatCondition === 'sound-swing'
-    ? '스윙·스트레이트의 반복 회차 조건은 보존하지 못했습니다. 지원되는 전역 스윙 설정이 있으면 모든 회차에 적용합니다. 원래 설정과 회차는 기술 정보에서 확인하세요.'
-    : undefined
-  const knownMessages: Record<string, string> = {
-    'Only single damper pedal start/stop/change playback is imported; other pedal types and line geometry are not represented.':
-      '페달의 일부 종류와 선 모양은 가져오지 못했습니다. 지원하는 댐퍼 페달 재생 정보만 가져옵니다. 원본 MusicXML을 보관하고 표기를 비교해 주세요.',
-    'Explicit stem hiding is not represented by the current note model. Keep the original MusicXML and compare notation and re-export.':
-      '원본의 줄기 숨김 지정은 보존하지 못했습니다. 원본 MusicXML을 보관하고 표기·재출력을 비교해 주세요.',
-    '마디 안 음자리표 변경의 위치는 보존하지 못합니다. 가져온 악보의 음자리표를 원본과 비교하세요.':
-      '마디 안 음자리표 변경의 위치는 보존하지 못합니다. 원본 MusicXML을 보관하고 음자리표를 비교해 주세요.',
-    'let-ring tie notation is not imported yet.':
-      '울림 유지 타이 표기를 가져오지 못했습니다. 원본 MusicXML을 보관하고 표기를 비교해 주세요.',
-    'Member-specific chord ties are not represented by the event-level tie model. Keep the original MusicXML and compare imported ties and playback.':
-      memberSpecificChordTieImportMessage,
-    'Staff size and system spacing percentages are preserved in projects, not MusicXML page defaults.':
-      '보표 크기와 악보단 간격 비율은 MusicXML에 포함되지 않습니다. 프로젝트 파일을 함께 보관해 주세요.',
-    'Physical page settings require a positive millimeters/tenths scale; no scale was inferred.':
-      '용지 설정의 실제 단위를 확인할 수 없어 가져오지 못했습니다. 원본의 용지·여백 설정을 확인해 주세요.',
-    'Custom or incomplete paper dimensions are not represented by A4/Letter settings.':
-      '원본 용지는 지원하는 A4·Letter 규격과 달라 가져오지 못했습니다. 출력 전에 용지 크기를 확인해 주세요.',
-    'Asymmetric, incomplete or unsupported page margins were not averaged or clamped.':
-      '서로 다르거나 지원 범위를 벗어난 여백은 가져오지 못했습니다. 출력 전에 원본과 여백을 비교해 주세요.',
-    'Page-specific page layout is not represented by the score-wide page settings.':
-      '페이지마다 다른 용지·여백 설정은 가져오지 못했습니다. 전체 악보의 설정만 적용되므로 출력 결과를 확인해 주세요.',
-    'Manual span placement and shape are preserved in Chromatics projects, not MusicXML export.':
-      '슬러·헤어핀의 수동 배치는 프로젝트 파일에 보존됩니다. MusicXML에는 수동 배치가 포함되지 않습니다.',
-    'PDF page setup is not exported to MusicXML yet; MusicXML consumers may use their own page settings.':
-      'PDF 용지·여백 설정은 MusicXML에 포함되지 않습니다. 받는 앱에서 페이지 설정을 확인해 주세요.',
-    'system break has no aligned score measure and was not exported to MusicXML.':
-      '마디 위치를 찾을 수 없어 시스템 나누기를 내보내지 못했습니다. 악보의 마디 배치를 확인해 주세요.',
-    'page break has no aligned score measure and was not exported to MusicXML.':
-      '마디 위치를 찾을 수 없어 페이지 나누기를 내보내지 못했습니다. 악보의 마디 배치를 확인해 주세요.',
-    'technical playing instructions are not imported yet.':
-      '연주 기법 표기를 가져오지 못했습니다. 원본 악보와 비교해 주세요.'
-  }
-  const message = knownMessages[warning.message] ?? textPositionMessage ?? pizzicatoMessage ?? performanceTimeMessage ?? passSpecificNoteMessage ?? workMovementMessage ?? convertedTempoMessage ?? normalizedTempoMessage ?? creatorMetadataMessage ?? creditContentMessage ?? creditImageMessage ?? rightsNoticeMessage ?? passSpecificMidiMessage ?? passSpecificTechniqueMessage ?? passSpecificSwingMessage ?? playbackMessage ?? passSpecificTieMessage ?? passSpecificLyricMessage ?? lyricExtensionMessage ?? passSpecificTempoMessage ?? passSpecificDamperMessage ?? passSpecificOtherPedalMessage ?? passSpecificDynamicsMessage ?? barlineMessage ?? navigationMessage ?? (
-    warning.code === 'unsupported-layout'
-      ? '일부 배치를 MusicXML에 보존하지 못했습니다. 프로젝트 파일을 함께 보관해 주세요.'
-      : warning.code === 'unsupported-direction'
-        ? '일부 지시 기호를 가져오지 못했습니다. 원본 악보와 비교해 주세요.'
-        : warning.code === 'unsupported-notation'
-          ? '일부 표기를 가져오지 못했습니다. 원본 악보와 비교해 주세요.'
-          : 'MusicXML 지원 범위를 확인해 주세요. 자세한 내용은 기술 정보에서 볼 수 있습니다.'
-  )
-  const part = 'partNumber' in warning && warning.partNumber !== undefined
-    ? String(warning.partNumber) : /^part\[(\d+)\]/.exec(warning.path)?.[1]
-  const location = [
-    part ? `${part}번째 파트` : undefined,
-    'measureNumber' in warning && warning.measureNumber !== undefined ? `${warning.measureNumber}마디` : undefined
-  ].filter(Boolean)
-  return location.length ? `${location.join(' · ')} · ${message}` : message
-}
-
-function formatMusicXmlWarningMeta(warning: MusicXmlReportWarning): string {
-  const details: string[] = [warning.code]
-
-  if ('measureNumber' in warning && warning.measureNumber !== undefined) {
-    details.push(`M${warning.measureNumber}`)
-  }
-
-  if ('eventIndex' in warning && warning.eventIndex !== undefined) {
-    details.push(`event ${warning.eventIndex}`)
-  }
-
-  if ('measureId' in warning && warning.measureId) {
-    details.push(warning.measureId)
-  }
-
-  return details.join(' · ')
-}
-
 function importedMusicXmlSaveContext(
   file: ScoreFile & { origin?: MusicXmlOrigin },
   report: MusicXmlImportReport
@@ -13003,344 +12630,6 @@ function importedMusicXmlSaveContext(
   }
 }
 
-function describeMusicXmlImportResult(
-  fileName: string,
-  report: MusicXmlImportReport,
-  reopened = false
-): string {
-  const baseMessage = reopened
-    ? `${fileName}을 다시 열었습니다.`
-    : `${fileName}을 가져왔습니다.`
-
-  if (report.warnings.length === 0) {
-    return baseMessage
-  }
-
-  const repeatNotices = [
-    ['note', '경고 상세에서 음표의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['tie', '경고 상세에서 반복 차수별 타이 조건을 확인해 주세요.'],
-    ['lyric', '경고 상세에서 가사의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['tempo', '경고 상세에서 빠르기의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['damper-pedal', '경고 상세에서 댐퍼 페달의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['soft-pedal', '경고 상세에서 소프트 페달의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sostenuto-pedal', '경고 상세에서 소스테누토 페달의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sound-dynamics', '경고 상세에서 재생 셈여림의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sound-pizzicato', '경고 상세에서 피치카토·아르코의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sound-midi', '경고 상세에서 MIDI 악기·장치 설정의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sound-play-technique', '경고 상세에서 재생 연주법의 반복 회차 조건 손실을 확인해 주세요.'],
-    ['sound-swing', '경고 상세에서 스윙·스트레이트의 반복 회차 조건 손실을 확인해 주세요.']
-  ] as const
-  const repeatNotice = repeatNotices.find(([condition]) =>
-    report.warnings.some(warning => warning.repeatCondition === condition))
-  if (repeatNotice) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. ${repeatNotice[1]} 원본을 보호하기 위해 다른 경로에 저장합니다.`
-  }
-
-  if (report.warnings.some(warning => warning.swingPlaybackLoss)) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 지원 범위를 벗어난 스윙·스트레이트 지시를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
-  }
-
-  if (report.warnings.some(warning => warning.navigationPlaybackLoss)) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 가져오지 못한 반복·재생 이동 지시를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
-  }
-
-  if (report.warnings.some(warning => warning.lyricExtensionLoss)) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개. 경고 상세에서 가사 멜리스마의 이어지는 위치를 확인해 주세요. 원본을 보호하기 위해 다른 경로에 저장합니다.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented pedal sign '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 페달 기호 손실과 재생 지원 범위를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented measure repeat '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 마디 반복 기호 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented beat repeat '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 박 반복 기호 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented slash notation '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 슬래시 표기 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented note instrument '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음표별 악기 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => warning.message.startsWith('Member-specific chord ties'))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 타이를 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => /^Unrepresented (note|sound) pizzicato=/.test(warning.message))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 피치카토·아르코 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => /^Unrepresented (staff|system) text position /.test(warning.message))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보표·시스템 글자의 위치 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => warning.message.startsWith('Unrepresented note performance '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음표의 연주 시점 조정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.some(warning => warning.message === 'let-ring tie notation is not imported yet.')) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 울림 유지 표기를 확인해 주세요.`
-  }
-
-  const dynamicMarkingLoss=(warning:MusicXmlReportWarning)=>warning.message.startsWith('Unrepresented dynamic marking ') ||
-    warning.message.startsWith('Unrepresented note-attached dynamics ')
-  if (report.warnings.some(dynamicMarkingLoss) && report.warnings.every(warning=>dynamicMarkingLoss(warning) ||
-    warning.message.startsWith('Explicit note dynamics (') || warning.message.startsWith('Explicit note end-dynamics (') ||
-    warning.message.startsWith('Explicit sound dynamics ('))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 셈여림 지원 범위와 원본 표기를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented dynamic scope '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 셈여림 적용 범위를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning =>
-    warning.message.startsWith('Explicit sound dynamics (') ||
-    warning.message.startsWith('Explicit note dynamics (') ||
-    warning.message.startsWith('Explicit note end-dynamics ('))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 재생 세기를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Source measure identifiers normalized '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 순서 번호로 읽은 파트와 원본 번호를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented measure number'))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 마디 번호 문구·표시설정을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented rights notice '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 저작권 고지를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented credit content '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 페이지 글자·기호 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented creator metadata '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 저자 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented credit image '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 페이지 이미지를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented figured-bass '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 숫자저음 데이터를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented words components '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 여러 조각의 글자를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented rehearsal components '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 여러 조각의 연습표를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented words font-family ') ||
-    warning.message.startsWith('Unrepresented words font-size '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 글꼴·크기 서식 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented words font-style '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 글자의 기울임 서식 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented words color '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 글자의 지정 색 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented staff text font-weight '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보표 글자의 굵게 서식 손실을 확인해 주세요. 글자 내용은 유지됩니다.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented lyric elision '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 가사 연결 기호 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented lyric font-style ') ||
-    warning.message.startsWith('Unrepresented lyric font-weight '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 가사 글자의 굵게·기울임 서식 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented lyric visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 가사 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented note visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음표·쉼표 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented notation visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 표기 기호 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented notation editorial reference '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 참고용 편집층 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented notation editorial '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 편집자 주석·편집층 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented barline editorial reference '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 마디선 참고용 편집층 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented barline editorial '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 마디선 편집자 주석·편집층 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented fermata appearance '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 페르마타 모양·방향·개수 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented barline fermata '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 마디선 페르마타 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented barline navigation marker '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 마디선 세뇨·코다 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented note ledger visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 덧줄 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented note dot visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 음가 점 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith(restStaffPlacementWarning))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 쉼표 세로 위치 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented accidental appearance '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 임시표 표시 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented work or movement metadata '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 원본 작품·악장 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Converted metronome beat unit '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 기준 음가 환산과 원래 표기 변경을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Normalized metronome tempo '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 원래 빠르기 수치 변환을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented metronome tempo text '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 빠르기 표시 문구 손실·적용 범위를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented grace timing '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 꾸밈음 연주 시간 지정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented grace appearance '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 꾸밈음 기보 음가·점 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented cue note kind '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 큐 표기 구분 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented staff usage '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보표 용도 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented staff visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보표 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented staff line count ') ||
-    warning.message.startsWith('Unrepresented staff visibility ') ||
-    warning.message.startsWith('Unrepresented staff usage ') ||
-    warning.message.startsWith('Unrepresented individual staff size '))) {
-    return baseMessage + ' MusicXML 경고 ' + report.warnings.length + '개: 경고 상세에서 개별 보표 설정 손실을 확인해 주세요.'
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented part-symbol '))) {
-    return baseMessage + ' MusicXML 경고 ' + report.warnings.length + '개: 경고 상세에서 다중 보표의 묶음 모양·범위 손실을 확인해 주세요.'
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented part-group '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 파트 묶음 지정을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented harmony visibility '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 코드 숨김 설정 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented stacked harmony '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 겹친 화음 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented relative harmony '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 상대 화성 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented chord degree '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 코드 구성음 정보 손실을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented fretboard diagram '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 프렛보드 그림을 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message.startsWith('Unrepresented additional notation '))) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 추가 기호를 확인해 주세요.`
-  }
-
-  if (report.warnings.every(warning => warning.message === 'technical playing instructions are not imported yet.')) {
-    return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: 경고 상세에서 보존되지 않은 연주 기법 표기를 확인해 주세요.`
-  }
-
-  const samples = report.warnings
-    .slice(0, 2)
-    .map(describeMusicXmlWarning)
-  const remainingCount = report.warnings.length - samples.length
-  const remainingMessage =
-    remainingCount > 0 ? ` 외 ${remainingCount}개` : ''
-
-  return `${baseMessage} MusicXML 경고 ${report.warnings.length}개: ${samples.join('; ')}${remainingMessage}`
-}
-
-function describeMusicXmlWriteResult(
-  fileName: string,
-  report: MusicXmlExportReport,
-  operation: 'save' | 'export'
-): string {
-  const baseMessage = operation === 'save'
-    ? `${fileName}에 저장했습니다.`
-    : `${fileName}을 MusicXML로 내보냈습니다.`
-
-  if (report.warnings.length === 0) {
-    return baseMessage
-  }
-
-  if (report.warnings.some(warning => warning.code === 'nested-tuplet-compatibility')) {
-    return `${baseMessage} MusicXML 내보내기 경고 ${report.warnings.length}개. 중첩 잇단음표의 교환 안내는 경고 상세를 확인하세요.`
-  }
-
-  const samples = report.warnings
-    .slice(0, 2)
-    .map(describeMusicXmlWarning)
-  const remainingCount = report.warnings.length - samples.length
-  const remainingMessage =
-    remainingCount > 0 ? ` 외 ${remainingCount}개` : ''
-
-  return `${baseMessage} MusicXML 내보내기 경고 ${report.warnings.length}개: ${samples.join('; ')}${remainingMessage}`
-}
-
 function describePendingTupletCopy(initial: string | undefined, current: string | undefined, operation: '출력' | '내보내기'): string {
   if (initial) return ` 미완성 ${initial} 입력은 포함되지 않았습니다.`
   if (current) return ` ${operation} 시작 이후의 미완성 ${current} 입력은 포함되지 않았습니다.`
@@ -13351,42 +12640,6 @@ function sameCopySourceScore(current: Score, source: Score): boolean {
   // Undo applies inverse commands and can restore equal JSON score content
   // without restoring object identity. Do not claim omitted edits in that case.
   return current === source || JSON.stringify(current) === JSON.stringify(source)
-}
-
-function describeMidiExportResult(
-  fileName: string,
-  warnings: MidiExportWarning[]
-): string {
-  const baseMessage = `${fileName}로 MIDI를 내보냈습니다.`
-
-  if (warnings.length === 0) {
-    return baseMessage
-  }
-
-  if (warnings.every(warning => warning.code === 'unsupported-midi-grace')) {
-    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 꾸밈음 발음 누락을 확인해 주세요.`
-  }
-
-  if (warnings.every(warning => warning.code === 'unsupported-midi-expression')) {
-    const kinds = warnings.some(warning => warning.ornament) ? '장식 기호' : '트릴·트레몰로'
-    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 ${kinds} 연주 차이를 확인해 주세요.`
-  }
-  if (warnings.every(warning => warning.code === 'unsupported-midi-grace' || warning.code === 'unsupported-midi-expression')) {
-    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 꾸밈음·장식 기호 연주 차이를 확인해 주세요.`
-  }
-
-  if (warnings.every(warning => warning.code === 'shared-midi-channel')) {
-    return `${baseMessage} MIDI 경고 ${warnings.length}개: 경고 상세에서 파트 간 채널 공유를 확인해 주세요.`
-  }
-
-  const samples = warnings
-    .slice(0, 2)
-    .map(describeMidiWarning)
-  const remainingCount = warnings.length - samples.length
-  const remainingMessage =
-    remainingCount > 0 ? ` 외 ${remainingCount}개` : ''
-
-  return `${baseMessage} MIDI 경고 ${warnings.length}개: ${samples.join('; ')}${remainingMessage}`
 }
 
 function resolvePartMixerSettings(

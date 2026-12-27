@@ -1,13 +1,10 @@
 import { expect, it } from 'vitest'
-import { createMetronomeTextFixture, type MetronomeTextOptions } from '../testing/metronome-text-fixture'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { createMetronomeTextFixture } from '../testing/metronome-text-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { TICKS_PER_QUARTER as q } from '../score-core'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
 
 const cases = [
   { id:'range', text:'90–100', bpm:90, label:'♩ = 90–100' },
@@ -80,19 +77,11 @@ it.each([undefined,0,2000])('does not invent a tempo for unsupported text/sound=
   expect(() => parseMusicXmlWithReport(createMetronomeTextFixture({ text:'ca. 90',soundQuarter }))).toThrow('per-minute')
 })
 
-const schema=resolve('src/musicxml/schema/musicxml-4.0')
-const available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-it.skipIf(!available).each(cases)('validates $id source and normalized copy with full offline XSD', options => {
-  const dir=mkdtempSync(join(tmpdir(),'studio-metronome-text-'))
-  try {
-    const xml=createMetronomeTextFixture(options)
-    // A source can be valid even before its previously rejected import is fixed.
-    const source=join(dir,'source.musicxml');writeFileSync(source,xml)
-    const check=(file:string)=>spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}})
-    const before=check(source);expect(before.status,before.stderr).toBe(0)
-    const copy=join(dir,'copy.musicxml');writeFileSync(copy,serializeMusicXml(parseMusicXmlWithReport(xml).score))
-    const after=check(copy);expect(after.status,after.stderr).toBe(0)
-  }finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(cases)('validates $id source and normalized copy with full offline XSD', options => {
+  const source = createMetronomeTextFixture(options)
+  // Check the input independently, even if the subsequent import fails.
+  validateMusicXml({ source })
+  validateMusicXml({ copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })
 
 it('does not confuse a paired sixteenth tempo label with independent legacy swing words', () => {

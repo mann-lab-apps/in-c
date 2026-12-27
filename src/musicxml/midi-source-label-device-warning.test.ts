@@ -1,8 +1,5 @@
 import { it, expect } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { createMidiSourceLabelDeviceFixture, midiSourceLabelDeviceCases, type MidiSourceLabelDeviceCase } from '../testing/midi-source-label-device-fixture'
 import { parseMusicXmlWithReport } from './parse'
 import { serializeMusicXml } from './serialize'
@@ -54,16 +51,9 @@ it.each(midiSourceLabelDeviceCases)('reports %s source labels/devices without ch
   expect(serializeMusicXml(a.score)).toBe(serializeMusicXml(b.score))
 })
 
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates every source/control/copy against the full pinned MusicXML XSD', () => {
-  const schema = resolve('src/musicxml/schema/musicxml-4.0'), dir = mkdtempSync(join(tmpdir(), 'studio-midi-source-label-device-'))
-  try {
-    for (const kind of midiSourceLabelDeviceCases) {
-      const f = createMidiSourceLabelDeviceFixture(kind)
-      for (const [name, xml] of [['source', f.xml], ['control', f.baselineXml], ['copy', serializeMusicXml(parseMusicXmlWithReport(f.xml).score)]]) {
-        const file = join(dir, `${kind}-${name}.musicxml`); writeFileSync(file, xml)
-        const r = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', timeout: 10000, env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-        expect(r.status, r.stderr).toBe(0)
-      }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('validates every source/control/copy against the full pinned MusicXML XSD', () => {
+  validateMusicXmlCases(midiSourceLabelDeviceCases, kind => {
+    const { xml, baselineXml } = createMidiSourceLabelDeviceFixture(kind)
+    return { source: xml, control: baselineXml, copy: serializeMusicXml(parseMusicXmlWithReport(xml).score) }
+  })
 })

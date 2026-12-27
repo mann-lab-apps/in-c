@@ -24,6 +24,12 @@ function sample(chord = false) {
 }
 
 describe('relative voicing profile v2', () => {
+  it.each(['sources', 'transcriptionModels'])('requires at least one entry in %s', field => {
+    const { request, profile } = sample()
+    const provenance = { ...profile.provenance, [field]: [] }
+    expect(() => parseVoicingProfile({ ...profile, provenance }, request)).toThrow()
+  })
+
   it('neutral predictions preserve every chord command and the exact original timeline', () => {
     const { score, request, profile } = sample(true)
     const timeline = createPlaybackTimeline(score)

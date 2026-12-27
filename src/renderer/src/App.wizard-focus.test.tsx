@@ -3,6 +3,9 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { menuCommand } from './App.menu-command-harness'
+import { fileAction } from './App.warning-harness'
+import { menuButton, noteToolButton } from './App.edit-controls-harness'
 
 describe('deferred new-score focus ownership', () => {
   registerAppTestHooks()
@@ -25,9 +28,9 @@ describe('deferred new-score focus ownership', () => {
       }
       const before = structuredClone(playbackMockState.lastScore)
       if (target !== 'initial') openStudioWorkspace('내보내기')
-      const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' })).getByRole('button', { name: '파일' })
+      const menu = menuButton('파일')
       if (target === 'reopened-menu') { menu.focus(); fireEvent.click(menu) }
-      const destination = target === 'initial' ? screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }) : target === 'reopened-menu' ? screen.getByRole('menuitem', { name: '새 악보 만들기' }) : screen.getByRole('combobox', { name: 'PDF 설정 프리셋' })
+      const destination = target === 'initial' ? noteToolButton('음표 입력 전환, 단축키 N') : target === 'reopened-menu' ? menuCommand('새 악보 만들기') : screen.getByRole('combobox', { name: 'PDF 설정 프리셋' })
       // Flush real FIFO frame order, including stale callbacks and any resulting
       // follow-up work. No timing sleeps or implementation-string matching.
       for (let frame = 0; frame < 4 && frames.size; frame++) {
@@ -58,7 +61,7 @@ describe('deferred new-score focus ownership', () => {
         }
       }
       await flush()
-      const trigger = screen.getByRole('button', { name: '새 악보 만들기' })
+      const trigger = fileAction('새 악보 만들기')
       trigger.focus(); fireEvent.click(trigger)
       const before = structuredClone(playbackMockState.lastScore)
       const dialog = screen.getByRole('dialog', { name: '새 악보 만들기' })
@@ -66,9 +69,9 @@ describe('deferred new-score focus ownership', () => {
       cancelButton.focus(); fireEvent.click(cancelButton)
       let destination: HTMLElement = trigger
       if (target === 'reopened-menu') {
-        const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' })).getByRole('button', { name: '파일' })
+        const menu = menuButton('파일')
         menu.focus(); fireEvent.click(menu)
-        destination = screen.getByRole('menuitem', { name: '새 악보 만들기' })
+        destination = menuCommand('새 악보 만들기')
       } else if (target === 'later-control') {
         destination = screen.getByRole('button', { name: '프로젝트 열기' }); destination.focus()
       } else if (target === 'new-wizard') {
@@ -89,17 +92,16 @@ describe('deferred new-score focus ownership', () => {
       window.history.replaceState({}, '', '/?fixture=release-test')
       const { App } = await import('./App')
       render(<App />)
-      const nav = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
-      const menu = nav.getByRole('button', { name: '파일' })
+      const menu = menuButton('파일')
       let trigger = menu
       if (origin === 'toolbar') {
         openStudioWorkspace('파일')
-        trigger = screen.getByRole('button', { name: '새 악보 만들기' })
+        trigger = fileAction('새 악보 만들기')
         trigger.focus()
         fireEvent.click(trigger)
       } else {
         fireEvent.click(menu)
-        fireEvent.click(nav.getByRole('menuitem', { name: '새 악보 만들기' }))
+        fireEvent.click(menuCommand('새 악보 만들기'))
       }
       const form = screen.getByRole('form', { name: '새 악보 만들기' })
       const count = within(form).getByRole('spinbutton', { name: '마디 수' })
@@ -111,13 +113,13 @@ describe('deferred new-score focus ownership', () => {
         // Reproduce the browser dialog restoring its connected launcher before
         // the editor's first frame. jsdom only toggles the open attribute.
         trigger.focus()
-        const input = screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' })
+        const input = noteToolButton('음표 입력 전환, 단축키 N')
         const newer = screen.getByRole('button', { name: '악보 정보' })
         if (origin === 'reopened-menu') fireEvent.click(menu)
         if (origin === 'later-focus') newer.focus()
         await act(async () => { for (const callback of frames.splice(0)) callback(performance.now()) })
         if (origin === 'reopened-menu') {
-          expect(nav.getByRole('menuitem', { name: '새 악보 만들기' })).toHaveFocus()
+          expect(menuCommand('새 악보 만들기')).toHaveFocus()
         } else {
           expect(origin === 'later-focus' ? newer : input).toHaveFocus()
         }

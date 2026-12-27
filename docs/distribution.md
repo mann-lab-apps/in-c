@@ -31,16 +31,17 @@ npm run package:linux
 산출물은 `release/`에 생성된다. 파일 이름은 제품명, 버전, 운영체제와
 아키텍처를 포함한다.
 
-패키징 전에는 `npm ci`로 빌드 의존성까지 설치한다. Electron 메인·프리로드가
-실행 중 불러오는 패키지는 `dependencies`에 둔다. Studio 렌더러 번들이나
-사이트 빌드에서만 사용하는 패키지는 `devDependencies`에 둔다. 렌더러에
-번들된 외부 라이브러리의 라이선스는 배포 앱의 리소스 디렉터리 아래
-`licenses/`에 포함한다.
+패키징 전에는 `npm ci`로 빌드 의존성까지 설치한다. 메인과 렌더러는
+fast-xml-parser, fflate, Zod에서 사용하는 코드를 번들에 포함한다. 이 패키지들은
+`devDependencies`에 두고, 앱 리소스의 `licenses/`에는 번들 라이브러리와
+하위 의존성의 고지 파일을 포함한다. 별도의 LICENSE 파일을 제공하지 않는
+@nodable/entities와 xml-naming은 라이선스가 표시된 README를 포함한다.
 
-패키지 빌드 뒤 `npm run verify:package-content`로 앱의 ASAR와 라이선스를
-검사한다. 이 검사는 명시된 실행 의존성 누락, 잠금 파일에서 빌드 전용인
-모듈의 유입, 라이선스 누락 또는 원본과의 차이를 감지한다. Release 사전검증과
-정식 패키징에서도 실행한다.
+패키지 검증 도구를 수정하면 `npm run test:package`로 임시 ASAR와 배포 파일을
+사용해 검사 규칙과 CLI를 빠르게 확인할 수 있다. 실제 빌드 뒤 실행하는
+`npm run verify:package-content`는 메인·프리로드·렌더러의 진입 파일과
+패키지의 main 설정을 확인한다. ASAR에 node_modules가 들어가거나 라이선스 파일이
+누락되거나 원본과 다르면 실패한다. Release 사전검증과 정식 패키징에서도 실행한다.
 
 ## GitHub Release
 

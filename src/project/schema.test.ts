@@ -1,3 +1,4 @@
+import { ZodError } from 'zod'
 import { TICKS_PER_QUARTER } from '../score-core'
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -57,6 +58,15 @@ describe('native project schema', () => {
     expect(() => validateNativeProject({ ...project, version: 1 })).toThrow(/version 1/)
     project.score.hairpins![0].engraving.offsetX = 99
     expect(() => validateNativeProject(project)).toThrow()
+  })
+
+  it('preserves the error used to identify malformed Native files in the editor', () => {
+    const project = source()
+    const load = () => validateNativeProject({ ...project, score: { ...project.score, title: false } })
+    expect(load).toThrow(ZodError)
+    expect(load).toThrow(expect.objectContaining({
+      issues: [expect.objectContaining({ code: 'invalid_type', path: ['score', 'title'] })]
+    }))
   })
 
   it('rejects unknown fields instead of losing them on resave', () => {

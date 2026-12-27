@@ -1,8 +1,5 @@
 import { it, expect } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { createMidiUnpitchedMetadataFixture, midiUnpitchedMetadataCases } from '../testing/midi-unpitched-metadata-fixture'
 import { parseMusicXmlWithReport } from './parse'
 import { serializeMusicXml } from './serialize'
@@ -34,16 +31,9 @@ it.each(midiUnpitchedMetadataCases)('reports %s source unpitched assignment with
   expect(serializeMusicXml(a.score)).toBe(serializeMusicXml(b.score))
 })
 
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates all source/control/copy fixtures against the pinned full XSD', () => {
-  const schema = resolve('src/musicxml/schema/musicxml-4.0'), dir = mkdtempSync(join(tmpdir(), 'studio-midi-unpitched-metadata-'))
-  try {
-    for (const kind of midiUnpitchedMetadataCases) {
-      const f = createMidiUnpitchedMetadataFixture(kind)
-      for (const [suffix, xml] of [['source', f.xml], ['control', f.baselineXml], ['copy', serializeMusicXml(parseMusicXmlWithReport(f.xml).score)]]) {
-        const file = join(dir, `${kind}-${suffix}.musicxml`); writeFileSync(file, xml)
-        const r = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', timeout: 10000, env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-        expect(r.status, r.stderr).toBe(0)
-      }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('validates all source/control/copy fixtures against the pinned full XSD', () => {
+  validateMusicXmlCases(midiUnpitchedMetadataCases, kind => {
+    const { xml, baselineXml } = createMidiUnpitchedMetadataFixture(kind)
+    return { source: xml, control: baselineXml, copy: serializeMusicXml(parseMusicXmlWithReport(xml).score) }
+  })
 })

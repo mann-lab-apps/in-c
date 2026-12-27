@@ -1,9 +1,5 @@
 import { expect, it } from 'vitest'
-import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createNote, createScore, type Articulation } from '../score-core'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
@@ -91,17 +87,6 @@ it.each(['rest', 'chord-member', 'grace'] as const)('retains unsupported strong-
   }
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const available = spawnSync('xmllint', ['--version']).status === 0
-it.skipIf(!available).each<Articulation[]>([['marcato'], ['staccato', 'accent', 'tenuto', 'marcato']])('validates generated articulation XML against pinned complete XSD: %j', (...marks) => {
-  const provenance = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8'))
-  for (const file of provenance.files) expect(createHash('sha256').update(readFileSync(join(schema, file.file))).digest('hex')).toBe(file.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-strong-accent-')), file = join(dir, 'score.musicxml')
-  try {
-    writeFileSync(file, serializeMusicXml(score(marks)))
-    const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-      encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-    })
-    expect(result.status, result.stderr).toBe(0)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable).each<Articulation[]>([['marcato'], ['staccato', 'accent', 'tenuto', 'marcato']])('validates generated articulation XML against pinned complete XSD: %j', (...marks) => {
+  validateMusicXml({ score: serializeMusicXml(score(marks)) })
 })

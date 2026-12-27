@@ -7,8 +7,48 @@ import { serializeMusicXml } from '../../musicxml'
 import { createNativeProject, MAX_PROJECT_BYTES } from '../../project/schema'
 import { createPartSpanResetFixture } from '../../testing/part-span-reset-fixture'
 import { chooseScoreView, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { deleteActivePart } from './App.structure-source-harness'
+import { fileAction } from './App.warning-harness'
+import { exportAction, scoreTitleInput } from './App.workspace-harness'
 
 registerAppTestHooks()
+
+function mockRecoveredScore(hasProject: boolean) {
+  const score = createPartSpanResetFixture().score
+  const musicXmlOrigin = { path: '/fixture/original.mxl', fileId: '4:12:1732300624000000000' }
+  vi.mocked(window.inC.autosave.read).mockResolvedValueOnce({
+    score, musicXmlOrigin, ...(hasProject ? { project: createNativeProject(score) } : {}),
+    metadata: { title: score.title, updatedAt: '2026-12-15T06:00:00Z', version: 'test' }
+  })
+  return { score, musicXmlOrigin }
+}
+
+async function renderRecovery() {
+  const { App } = await import('./App')
+  render(<App />)
+  fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+}
+
+async function openTwoPartScore() {
+  const score = createPartSpanResetFixture().score
+  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
+    filePath: '/fixture/two-part.musicxml', fileName: 'two-part.musicxml', contents: serializeMusicXml(score)
+  })
+  const { App } = await import('./App')
+  const first = render(<App />)
+  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+  await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(score.title))
+  return first
+}
+
+function editMetadataTitle(value: string) {
+  const metadata = within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
+  fireEvent.click(metadata.getByRole('button', { name: '악보 정보' }))
+  fireEvent.click(metadata.getByRole('button', { name: '악보 제목 편집' }))
+  const title = scoreTitleInput()
+  fireEvent.change(title, { target: { value } })
+  fireEvent.keyDown(title, { key: 'Enter' })
+}
 
 const openScoreView = () => {
   const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
@@ -17,16 +57,8 @@ const openScoreView = () => {
 }
 
 it.each([false, true])('explains the separate MusicXML destination after recovery with a project: %s', async hasProject => {
-  const score = createPartSpanResetFixture().score
-  const musicXmlOrigin = { path: '/fixture/original.mxl', fileId: '4:12:1732300624000000000' }
-  vi.mocked(window.inC.autosave.read).mockResolvedValueOnce({
-    score, musicXmlOrigin, ...(hasProject ? { project: createNativeProject(score) } : {}),
-    metadata: { title: score.title, updatedAt: '2026-12-15T06:00:00Z', version: 'test' }
-  })
-
-  const { App } = await import('./App')
-  render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+  const { musicXmlOrigin } = mockRecoveredScore(hasProject)
+  await renderRecovery()
   const status = screen.getByRole('status', { name: '편집 및 파일 상태' })
   expect(status).toHaveTextContent('MusicXML 원본은 보호됩니다. MusicXML을 저장하거나 내보낼 때는 별도 경로를 선택해 주세요.')
   if (hasProject) expect(status).toHaveTextContent('새 프로젝트 파일로 저장해 주세요.')
@@ -35,7 +67,7 @@ it.each([false, true])('explains the separate MusicXML destination after recover
     filePath: '/fixture/recovered.mxl', fileName: 'recovered.mxl'
   })
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+  fireEvent.click(fileAction('MusicXML로 저장'))
   const request = vi.mocked(window.inC.musicXml.save).mock.lastCall?.[0]
   expect(request?.filePath).toBeUndefined()
   expect(request?.protectedOrigin).toEqual(musicXmlOrigin)
@@ -44,16 +76,15 @@ it.each([false, true])('explains the separate MusicXML destination after recover
 
   vi.mocked(window.inC.musicXml.exportCopy).mockRejectedValueOnce(new Error('열거나 저장한 원본 악보와 다른 경로로 내보내 주세요.'))
   openStudioWorkspace('내보내기')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 내보내기' }))
+  fireEvent.click(exportAction('MusicXML 내보내기'))
   await screen.findByText('원본 악보를 보존했습니다. 내보내기를 다시 실행하고 별도 경로를 선택해 주세요.')
 })
 
 it.each([
   ['musicxml', 'success'], ['musicxml', 'failure'], ['native', 'success'], ['native', 'failure'],
 ] as const)('ignores the old %s save and recent receipt after opening a different score (%s)', async (format, outcome) => {
-  const score = createPartSpanResetFixture().score
+  const { score, musicXmlOrigin: original } = mockRecoveredScore(format === 'native')
   const other = { ...score, title: 'Next open score' }
-  const original = { path: '/fixture/original.mxl', fileId: '4:12:1732300624000000000' }
   const savedName = format === 'native' ? 'saved-copy.chromatics' : 'saved-copy.mxl'
   const savedFile = { filePath: `/fixture/${savedName}`, fileName: savedName }
   const saved = { ...savedFile, recent: outcome === 'success'
@@ -61,11 +92,6 @@ it.each([
     : { error: 'Saved file recent index failed' }
   }
   const next = { filePath: '/other/other.mxl', fileName: 'other.mxl' }
-  vi.mocked(window.inC.autosave.read).mockResolvedValueOnce({
-    score, musicXmlOrigin: original,
-    ...(format === 'native' ? { project: createNativeProject(score) } : {}),
-    metadata: { title: score.title, updatedAt: '2026-12-15T06:00:00Z', version: 'test' }
-  })
   vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
     ...next, contents: serializeMusicXml(other)
   })
@@ -76,14 +102,12 @@ it.each([
   }))
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 
-  const { App } = await import('./App')
-  render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+  await renderRecovery()
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: format === 'native' ? '프로젝트 저장' : 'MusicXML로 저장' }))
+  fireEvent.click(fileAction(format === 'native' ? '프로젝트 저장' : 'MusicXML로 저장'))
   expect(save).toHaveBeenCalledTimes(1)
   if (format === 'musicxml') expect(save.mock.lastCall?.[0]).toMatchObject({ protectedOrigin: original })
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+  fireEvent.click(fileAction('MusicXML 가져오기'))
   const recent = vi.mocked(window.inC.recentMusicXml.add)
   await waitFor(() => expect(recent).toHaveBeenCalledWith(next))
   expect(playbackMockState.lastScore?.title).toBe(other.title)
@@ -125,7 +149,7 @@ it.each(['success', 'failure'] as const)('refreshes the recovery origin after a 
   }
   await editTitle('Saved snapshot')
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+  fireEvent.click(fileAction('MusicXML로 저장'))
   expect(finishSave).toBeTypeOf('function')
   expect(vi.mocked(window.inC.musicXml.save).mock.lastCall?.[0].contents).toContain('Saved snapshot')
 
@@ -155,34 +179,20 @@ it.each([
 ] as const)(
   'recovers MusicXML view $view with stored part layout $storedLayout',
   async ({ view, storedLayout }) => {
-    const score = createPartSpanResetFixture().score
     const filePath = '/fixture/two-part.musicxml'
     if (storedLayout) {
       window.localStorage.setItem('chromatics.part-page-setup.v1', JSON.stringify({
         [filePath]: { P2: { pageSize: 'letter' } }
       }))
     }
-    vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-      filePath,
-      fileName: 'two-part.musicxml',
-      contents: serializeMusicXml(score)
-    })
-    const { App } = await import('./App')
+    const first = await openTwoPartScore()
     const scoreViewPanel = () => document.querySelector<HTMLElement>('section[aria-label="총보와 파트보 보기"]')!
-    const first = render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
-    await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(score.title))
     openScoreView()
     chooseScoreView('악보 보기', 'part', scoreViewPanel())
     chooseScoreView('파트보 선택', 'P2', scoreViewPanel())
     if (view === 'score') chooseScoreView('악보 보기', 'score', scoreViewPanel())
 
-    const metadata = within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
-    fireEvent.click(metadata.getByRole('button', { name: '악보 정보' }))
-    fireEvent.click(metadata.getByRole('button', { name: '악보 제목 편집' }))
-    const title = screen.getByRole('textbox', { name: '악보 제목' })
-    fireEvent.change(title, { target: { value: 'Edited before recovery' } })
-    fireEvent.keyDown(title, { key: 'Enter' })
+    editMetadataTitle('Edited before recovery')
     const write = vi.mocked(window.inC.autosave.write)
     await waitFor(() => expect(write).toHaveBeenCalled(), { timeout: 3500 })
     const latest = write.mock.lastCall![0]
@@ -201,8 +211,7 @@ it.each([
       score: latest.score, project: latest.project,
       metadata: { title: 'Edited before recovery', updatedAt: '2026-12-05T03:30:00Z', version: 'test' }
     })
-    render(<App />)
-    fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+    await renderRecovery()
     await waitFor(() => expect(playbackMockState.lastScore?.title).toBe('Edited before recovery'))
     openScoreView()
     expect(within(scoreViewPanel()).getByRole('combobox', { name: '악보 보기' }))
@@ -222,22 +231,11 @@ it.each([
 )
 
 it('uses the visible fallback part for MusicXML recovery after deleting the active part', async () => {
-  const score = createPartSpanResetFixture().score
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-    filePath: '/fixture/two-part.musicxml',
-    fileName: 'two-part.musicxml',
-    contents: serializeMusicXml(score)
-  })
-  const { App } = await import('./App')
-  render(<App />)
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
-  await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(score.title))
-
+  await openTwoPartScore()
   openScoreView()
   chooseScoreView('악보 보기', 'part')
   chooseScoreView('파트보 선택', 'P2')
-  openStudioWorkspace('악보')
-  fireEvent.click(screen.getByRole('button', { name: '파트 삭제' }))
+  deleteActivePart()
   await waitFor(() => expect(playbackMockState.lastScore?.parts.map(part => part.id)).toEqual(['P1']))
 
   const write = vi.mocked(window.inC.autosave.write)
@@ -258,19 +256,13 @@ it('writes score-only recovery when staff text alone exceeds the Native limit', 
     score, musicXmlOrigin,
     metadata: { title: score.title, updatedAt: '2026-12-07T00:00:00Z', version: 'test' }
   })
-  const { App } = await import('./App')
-  render(<App />)
-  fireEvent.click(await screen.findByRole('button', { name: '복구본 열기' }))
+  await renderRecovery()
   await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(score.title))
   openScoreView()
   chooseScoreView('악보 보기', 'part')
   chooseScoreView('파트보 선택', 'P2')
 
-  fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
-  fireEvent.click(screen.getByRole('button', { name: '악보 제목 편집' }))
-  const title = screen.getByRole('textbox', { name: '악보 제목' })
-  fireEvent.change(title, { target: { value: 'Edited oversized score' } })
-  fireEvent.keyDown(title, { key: 'Enter' })
+  editMetadataTitle('Edited oversized score')
 
   const write = vi.mocked(window.inC.autosave.write)
   await waitFor(() => expect(write.mock.lastCall?.[0].title).toBe('Edited oversized score'), { timeout: 3500 })

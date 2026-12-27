@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { XMLParser } from 'fast-xml-parser'
 import { createNativePartIdFixture } from '../../testing/native-part-id-fixture'
-import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
+import { createNativeProject, encodeNativeProject } from '../../project/schema'
+import { openPartFixture } from './App.part-output-harness'
+import { fileAction, saveFromFileTools } from './App.warning-harness'
+import { exportAction } from './App.workspace-harness'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
 
@@ -13,14 +16,11 @@ it.each(['MusicXML로 저장', 'MusicXML 내보내기', '반복 펼치기 MusicX
   const score = createNativePartIdFixture(['Piano One', 'P1']), project = createNativeProject(score)
   project.view = view === 'part' ? { mode: 'part', partId: 'Piano One' } : { mode: 'score' }
   const contents = encodeNativeProject(project)
-  vi.mocked(window.inC.project.open).mockResolvedValueOnce({ fileName: 'ids.chromatics', filePath: '/fixture/ids.chromatics', contents })
-  const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
+  await openPartFixture('ids.chromatics', contents, score)
   const before = JSON.stringify(playbackMockState.lastScore), selection = screen.getByTestId('notation-preview').getAttribute('data-selected-event-address')
   const bridge = label === 'MusicXML로 저장' ? window.inC.musicXml.save : window.inC.musicXml.exportCopy
   vi.mocked(bridge).mockResolvedValueOnce({ fileName: 'ids.musicxml', filePath: '/fixture/ids.musicxml' })
-  openStudioWorkspace(label === 'MusicXML로 저장' ? '파일' : '내보내기'); await act(async () => fireEvent.click(screen.getByRole('button', { name: label })))
+  openStudioWorkspace(label === 'MusicXML로 저장' ? '파일' : '내보내기'); await act(async () => fireEvent.click(label === 'MusicXML로 저장' ? fileAction(label) : exportAction(label)))
   await waitFor(() => expect(bridge).toHaveBeenCalledOnce())
   const xml = vi.mocked(bridge).mock.calls[0][0].contents
   const root = new XMLParser({ ignoreAttributes: false }).parse(xml)['score-partwise']
@@ -38,9 +38,8 @@ it.each(['MusicXML로 저장', 'MusicXML 내보내기', '반복 펼치기 MusicX
   expect(screen.getByTestId('notation-preview').getAttribute('data-selected-event-address')).toBe(selection)
   expect(screen.getByText(/^0회 수정$/)).toBeVisible()
   expect(document.querySelector('.studio-document')).toHaveTextContent('변경 없음')
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
-  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  const saved = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents)
+  openStudioWorkspace('파일')
+  const { project: saved } = await saveFromFileTools()
   expect(saved.score).toEqual(score)
   expect(saved.view).toEqual(project.view)
 })

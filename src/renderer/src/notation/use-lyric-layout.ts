@@ -61,7 +61,7 @@ export function minimumLyricScoreWidths(score:Score,widths:ReadonlyMap<string,nu
   return minimumTextScoreWidths(score,widths)
 }
 
-export function useMinimumTextScoreWidths(score:Score|undefined,widths:ReadonlyMap<string,number>,harmonies?:HarmonySpacingWidths):MeasureWidthRequirements {
+export function useMinimumTextScoreWidths(score:Score|undefined,widths:ReadonlyMap<string,number>,harmonies?:HarmonySpacingWidths, reserveRhythm = false):MeasureWidthRequirements {
   const [fontRevision,setFontRevision]=useState(0)
   useEffect(()=>{
     const fonts=document.fonts
@@ -74,7 +74,7 @@ export function useMinimumTextScoreWidths(score:Score|undefined,widths:ReadonlyM
   },[])
   const lastWidths = useRef<MeasureWidthRequirements>(empty)
   return useMemo(() => {
-    const next: MeasureWidthRequirements = score ? minimumTextScoreWidths(score, widths, harmonies) : empty
+    const next: MeasureWidthRequirements = score ? minimumTextScoreWidths(score, widths, harmonies, reserveRhythm) : empty
     const previous = lastWidths.current
     // A newly loaded font may leave every width unchanged. Keep the existing
     // requirements in that case so the notation does not rebuild during playback.
@@ -82,7 +82,7 @@ export function useMinimumTextScoreWidths(score:Score|undefined,widths:ReadonlyM
       lastWidths.current = next
     }
     return lastWidths.current
-  }, [score, widths, harmonies, fontRevision])
+  }, [score, widths, harmonies, fontRevision, reserveRhythm])
 }
 
 function sameWidths(left: ReadonlyMap<string, number>, right: ReadonlyMap<string, number>): boolean {
@@ -94,7 +94,7 @@ function sameWidths(left: ReadonlyMap<string, number>, right: ReadonlyMap<string
   return true
 }
 
-export function minimumTextScoreWidths(score:Score,widths:ReadonlyMap<string,number>,harmonies?:HarmonySpacingWidths):MeasureWidthRequirements {
+export function minimumTextScoreWidths(score:Score,widths:ReadonlyMap<string,number>,harmonies?:HarmonySpacingWidths, reserveRhythm = false):MeasureWidthRequirements {
   if(!supportsAutomaticLyricSpacing(score))return empty
   const minima=new Map<string,number>(),primary=score.parts[0]?.staves[0]?.measures??[]
   const staves = score.parts.flatMap(part => part.staves)
@@ -105,9 +105,10 @@ export function minimumTextScoreWidths(score:Score,widths:ReadonlyMap<string,num
       const bar = staff.measures[index]
       return bar ? [{...bar, repeat:repeatBarlines ? repeatBarlines.get(bar.id) : bar.repeat}] : []
     })
+    const previousMeasures = staves.flatMap(staff => staff.measures[index] ? [staff.measures[index - 1]] : [])
     systemStart.set(measure.id, minimumLyricColumnWidth(column, widths,
       (event, bar, voice) => createStaveNote(event, bar, voice, new Set()), harmonies,
-      { isSystemStart:true, previousMeasures:staves.flatMap(staff => staff.measures[index] ? [staff.measures[index - 1]] : []) }))
+      { isSystemStart:true, previousMeasures }))
     const changedHeader = index > 0 && staves.some(staff => {
       const bar = staff.measures[index], previous = staff.measures[index - 1]
       return bar && previous && (
@@ -118,7 +119,15 @@ export function minimumTextScoreWidths(score:Score,widths:ReadonlyMap<string,num
     // A repeat-begin or changed signature consumes space even without text.
     // Reuse the existing formatter minimum rather than letting its final notes
     // spill into the next measure. Match the renderer's shared marking owners.
-    if(!widths.size&&!changedHeader&&!column.some(m=>harmonies?.has(m.id)||m.repeat?.start))return
+    if (!widths.size && !changedHeader && !column.some(m => harmonies?.has(m.id) || m.repeat?.start)) {
+      // Dense secondary parts need their own width even in columns without text.
+      if (reserveRhythm && index > 0) {
+        minima.set(measure.id, minimumLyricColumnWidth(column, widths,
+          (event, bar, voice) => createStaveNote(event, bar, voice, new Set()), harmonies,
+          { isSystemStart: false, previousMeasures }))
+      }
+      return
+    }
     minima.set(measure.id, minimumLyricColumnWidth(column, widths,
       (event, bar, voice) => createStaveNote(event, bar, voice, new Set()),harmonies))
   })

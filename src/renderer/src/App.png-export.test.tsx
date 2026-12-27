@@ -3,19 +3,19 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerAppTestHooks, playbackMockState } from './App.test-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
+import { exportAction } from './App.workspace-harness'
+import { holdNext } from './App.document-intent-harness'
 import { createNativeProject, encodeNativeProject } from '../../project/schema'
-import type { PngExportResult } from '../../image-export/png'
 import { PngPageRangeError } from './image-export/pages'
-const state=vi.hoisted(()=>({raster:vi.fn()}))
+const state=vi.hoisted(()=>({raster:vi.fn<typeof import('./image-export/raster').rasterizePngPages>()}))
 vi.mock('./image-export/raster',()=>({rasterizePngPages:state.raster}))
 const bytes=()=>new Uint8Array([137,80,78,71]) // Renderer adapter is mocked;real bytes are checked separately.
 const output=()=>({pages:[{pageNumber:1,bytes:bytes()}],totalPages:1})
 
-const fileMenu = () => within(document.querySelector<HTMLElement>('nav[aria-label="앱 메뉴"]')!)
 const metadataActions = () => within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
 const exportTools = () => within(document.querySelector<HTMLElement>('section[aria-label="내보내기 작업"]')!)
-function menu(label:string){fireEvent.click(fileMenu().getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:label}))}
-async function openTools(){menu('PNG 출력 설정');await waitFor(()=>expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeEnabled())}
+async function openTools(){chooseMenuCommand('파일', 'PNG 출력 설정');await waitFor(()=>expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeEnabled())}
 async function start(){const button=exportTools().getByRole('button',{name:'PNG 내보내기'});act(()=>button.focus());fireEvent.click(button);await waitFor(()=>expect(state.raster).toHaveBeenCalled());return button}
 function changeTitle(value:string){fireEvent.click(metadataActions().getByRole('button',{name:'악보 정보'}));fireEvent.click(metadataActions().getByRole('button',{name:'악보 제목 편집'}));const n=screen.getByRole('textbox',{name:'악보 제목'});fireEvent.change(n,{target:{value}});fireEvent.keyDown(n,{key:'Enter'});fireEvent.blur(n)}
 
@@ -60,8 +60,7 @@ describe('PNG file output ownership',()=>{
     const original = await app()
     changeTitle('Current PNG diagnostic')
     const edited = structuredClone(playbackMockState.lastScore!)
-    let finishMidi!: (result: { fileName: string }) => void
-    vi.mocked(window.inC.midi.save).mockImplementationOnce(() => new Promise(resolve => { finishMidi = resolve }))
+    const midi = holdNext(window.inC.midi.save)
     const diagnostic = 'EISDIR: owned PNG destination /fixture/current.png'
     vi.mocked(window.inC.png.save).mockRejectedValueOnce(new Error(diagnostic))
 
@@ -74,7 +73,7 @@ describe('PNG file output ownership',()=>{
     expect(screen.getAllByRole('group', { name: 'PNG 출력 기술 정보' })).toHaveLength(1)
     expect(within(tools).queryByRole('group', { name: 'PNG 출력 기술 정보' })).toBeNull()
 
-    await act(async () => finishMidi({ fileName: 'older.mid' }))
+    await act(async () => midi.resolve({ fileName: 'older.mid' }))
     expect(document.querySelector('.studio-status__result')).toHaveTextContent('older.mid')
     const local = within(tools).getByRole('group', { name: 'PNG 출력 기술 정보' })
     expect(screen.getAllByRole('group', { name: 'PNG 출력 기술 정보' })).toEqual([local])
@@ -98,7 +97,7 @@ describe('PNG file output ownership',()=>{
         contents: encodeNativeProject(createNativeProject(replacement))
       })
       vi.spyOn(window, 'confirm').mockReturnValueOnce(true)
-      menu('프로젝트 열기')
+      chooseMenuCommand('파일', '프로젝트 열기')
       await waitFor(() => expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
       await openTools()
       expect(playbackMockState.lastScore).toEqual(replacement)
@@ -112,15 +111,14 @@ describe('PNG file output ownership',()=>{
     ['PDF', 'diagnostic'], ['PDF', 'page count']
   ] as const)('keeps a readable PNG diagnostic when %s fails with %s focus', async (format, focusOwner) => {
     const score = await app()
-    let failOther!: (error: Error) => void
     const saveOther = format === 'MIDI' ? window.inC.midi.save : window.inC.pdf.save
-    vi.mocked(saveOther).mockImplementationOnce(() => new Promise<never>((_resolve, reject) => { failOther = reject }))
+    const otherReply = format === 'MIDI' ? holdNext(window.inC.midi.save) : holdNext(window.inC.pdf.save)
     const pngError = 'PNG destination unavailable'
     const otherError = `${format} destination unavailable`
     vi.mocked(window.inC.png.save).mockRejectedValueOnce(new Error(pngError))
 
     await openTools()
-    fireEvent.click(screen.getByRole('button', { name: format === 'MIDI' ? 'MIDI 내보내기' : 'PDF 변환' }))
+    fireEvent.click(exportAction(format === 'MIDI' ? 'MIDI 내보내기' : 'PDF 변환'))
     await waitFor(() => expect(saveOther).toHaveBeenCalledOnce())
     const retry = await start()
     const oldGroup = within(await screen.findByRole('group', { name: 'PNG 출력 기술 정보' }))
@@ -131,7 +129,7 @@ describe('PNG file output ownership',()=>{
     const pageCount = screen.getByRole('spinbutton', { name: 'PDF 목표 장수' })
     if (focusOwner === 'page count') act(() => pageCount.focus())
 
-    await act(async () => failOther(new Error(otherError)))
+    await act(async () => otherReply.reject(new Error(otherError)))
 
     const tools = within(screen.getByRole('region', { name: '내보내기 작업' }))
     const groups = screen.getAllByRole('group', { name: 'PNG 출력 기술 정보' })
@@ -159,11 +157,10 @@ describe('PNG file output ownership',()=>{
   it.each(['PNG text', 'forward range', 'backward range', 'foreign range', 'PDF field', 'outside scroll'] as const)('preserves the active reader when a late MIDI success moves PNG details with %s active', async owner => {
     const score = await app()
     const diagnostic = 'Could not write the selected PNG page to the destination.'
-    let completeMidi!: (value: { fileName: string }) => void
-    vi.mocked(window.inC.midi.save).mockImplementationOnce(() => new Promise(resolve => { completeMidi = resolve }))
+    const midi = holdNext(window.inC.midi.save)
     vi.mocked(window.inC.png.save).mockRejectedValueOnce(new Error(diagnostic))
     await openTools()
-    fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+    fireEvent.click(exportAction('MIDI 내보내기'))
     const retry = await start()
     const original = within(await screen.findByRole('group', { name: 'PNG 출력 기술 정보' }))
     fireEvent.click(original.getByRole('button', { name: '기술 정보' }))
@@ -192,7 +189,7 @@ describe('PNG file output ownership',()=>{
 
     const field = screen.getByRole('spinbutton', { name: 'PDF 목표 장수' })
     if (owner === 'PDF field') act(() => field.focus())
-    await act(async () => completeMidi({ fileName: 'late.mid' }))
+    await act(async () => midi.resolve({ fileName: 'late.mid' }))
 
     expect(document.querySelector('.studio-status__result')).toHaveTextContent('late.mid')
     const exportTools = within(screen.getByRole('region', { name: '내보내기 작업' }))
@@ -228,28 +225,29 @@ describe('PNG file output ownership',()=>{
   }, 15_000)
 
   it('captures the old immutable source while retaining edits made during rasterization',async()=>{
-    const before=await app();let resolve!: (value:ReturnType<typeof output>)=>void
-    state.raster.mockImplementationOnce(()=>new Promise(r=>{resolve=r}))
+    const before=await app()
+    const raster = holdNext(state.raster)
     vi.mocked(window.inC.png.save).mockResolvedValue({fileName:'old-source.png',filePath:'/tmp/old-source.png',pageCount:1,kind:'file'})
     await openTools();await start();expect(document.querySelector('.studio-image-snapshot .metadata-display--title')).toHaveTextContent(before.title!)
     changeTitle('Changed during image output');const edited=structuredClone(playbackMockState.lastScore!)
     expect(document.querySelector('.studio-image-snapshot .metadata-display--title')).toHaveTextContent(before.title!)
-    await act(async()=>resolve(output()))
+    await act(async()=>raster.resolve(output()))
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('수정이나 보기 변경은 포함되지 않았습니다'))
     expect(playbackMockState.lastScore).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
   })
   it.each(['resolve','reject']as const)('isolates an old %s from a newer document and PNG request',async outcome=>{
-    const before=await app();let resolveOld!: (value:PngExportResult|null)=>void,rejectOld!: (value:unknown)=>void,resolveNew!: (value:PngExportResult|null)=>void
-    vi.mocked(window.inC.png.save).mockImplementationOnce(()=>new Promise((yes,no)=>{resolveOld=yes;rejectOld=no})).mockImplementationOnce(()=>new Promise(yes=>{resolveNew=yes}))
+    const before=await app()
+    const oldReply = holdNext(window.inC.png.save)
+    const newReply = holdNext(window.inC.png.save)
     await openTools();await start();await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(1))
     const replacement={...before,title:'New PNG document'}
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/tmp/new.chromatics',fileName:'new.chromatics',contents:encodeNativeProject(createNativeProject(replacement))})
-    menu('프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
+    chooseMenuCommand('파일', '프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
     await openTools();fireEvent.click(exportTools().getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(2))
-    await act(async()=>outcome==='resolve'?resolveOld({fileName:'old.png',filePath:'/tmp/old.png',pageCount:1,kind:'file'}):rejectOld(new Error('old failure')))
+    await act(async()=>outcome==='resolve'?oldReply.resolve({fileName:'old.png',filePath:'/tmp/old.png',pageCount:1,kind:'file'}):oldReply.reject(new Error('old failure')))
     expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
     expect(document.querySelector('.editor-status')).not.toHaveTextContent('old.png');expect(playbackMockState.lastScore).toEqual(replacement)
-    await act(async()=>resolveNew({fileName:'new.png',filePath:'/tmp/new.png',pageCount:1,kind:'file'}))
+    await act(async()=>newReply.resolve({fileName:'new.png',filePath:'/tmp/new.png',pageCount:1,kind:'file'}))
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('new.png'))
     expect(playbackMockState.lastScore).toEqual(replacement)
   },15_000)
@@ -277,28 +275,28 @@ describe('PNG file output ownership',()=>{
     expect(playbackMockState.lastScore).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
   },15_000)
   it('ignores an old measured-range failure while a newer document is saving PNG',async()=>{
-    const before=await app();let rejectOld!:(reason:unknown)=>void,resolveNew!:(value:PngExportResult|null)=>void
-    state.raster.mockImplementationOnce(()=>new Promise((_resolve,reject)=>{rejectOld=reject}))
+    const before=await app()
+    const oldReply = holdNext(state.raster)
     await openTools();await start()
     const replacement={...before,title:'New range owner'}
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/tmp/range-owner.chromatics',fileName:'range-owner.chromatics',contents:encodeNativeProject(createNativeProject(replacement))})
-    menu('프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
-    vi.mocked(window.inC.png.save).mockImplementationOnce(()=>new Promise(resolve=>{resolveNew=resolve}))
+    chooseMenuCommand('파일', '프로젝트 열기');await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent(replacement.title))
+    const newReply = holdNext(window.inC.png.save)
     await openTools();fireEvent.click(exportTools().getByRole('button',{name:'PNG 내보내기'}));await waitFor(()=>expect(window.inC.png.save).toHaveBeenCalledTimes(1))
-    await act(async()=>rejectOld(new PngPageRangeError(3)))
+    await act(async()=>oldReply.reject(new PngPageRangeError(3)))
     expect(exportTools().getByRole('button',{name:'PNG 내보내기'})).toBeDisabled()
     expect(document.querySelector('.studio-image-snapshot')).not.toBeNull();expect(document.querySelector('.editor-status')).not.toHaveTextContent('출력 시작 시점의 악보는 3쪽')
-    await act(async()=>resolveNew({fileName:'new-owner.png',filePath:'/tmp/new-owner.png',pageCount:1,kind:'file'}))
+    await act(async()=>newReply.resolve({fileName:'new-owner.png',filePath:'/tmp/new-owner.png',pageCount:1,kind:'file'}))
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('new-owner.png'));expect(playbackMockState.lastScore).toEqual(replacement)
   },15_000)
 
   it('describes the immutable export range after edits to the same document',async()=>{
-    const before=await app();let reject!:(reason:unknown)=>void
-    state.raster.mockImplementationOnce(()=>new Promise((_resolve,no)=>{reject=no}))
+    const before=await app()
+    const raster = holdNext(state.raster)
     await openTools();await start()
     expect(document.querySelector('.studio-image-snapshot .metadata-display--title')).toHaveTextContent(before.title!)
     changeTitle('Edited while range was measured');const edited=structuredClone(playbackMockState.lastScore!)
-    await act(async()=>reject(new PngPageRangeError(3)))
+    await act(async()=>raster.reject(new PngPageRangeError(3)))
     await waitFor(()=>expect(document.querySelector('.studio-status__result')).toHaveTextContent('출력 시작 시점의 악보는 3쪽입니다.'))
     expect(document.querySelector('.studio-status__result')).toHaveTextContent('1–3')
     expect(playbackMockState.lastScore).toEqual(edited);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
@@ -322,13 +320,8 @@ describe('PNG result during a later project save', () => {
     changeTitle('Current project edit')
     const edited = structuredClone(playbackMockState.lastScore!)
 
-    let completePng!: (result: PngExportResult) => void
-    let rejectPng!: (error: Error) => void
     const exportPng = vi.mocked(window.inC.png.save)
-    exportPng.mockImplementationOnce(() => new Promise((resolve, reject) => {
-      completePng = resolve
-      rejectPng = reject
-    }))
+    const png = holdNext(exportPng)
     await openTools()
     await start()
     await waitFor(() => expect(exportPng).toHaveBeenCalledOnce())
@@ -345,13 +338,13 @@ describe('PNG result during a later project save', () => {
       fireEvent.keyDown(titleInput, {key: 's', code: 'KeyS', ctrlKey: true})
     } else {
       vi.mocked(window.inC.project.save).mockRejectedValueOnce(new Error('Native project changed on disk. Reopen it or save to another file.'))
-      menu('프로젝트 저장')
+      chooseMenuCommand('파일', '프로젝트 저장')
     }
     await waitFor(() => expect(status).toHaveTextContent(notice))
 
     await act(async () => {
-      if (result === 'success') completePng({ fileName: 'older.png', filePath: '/fixture/older.png', pageCount: 1, kind: 'file' })
-      else rejectPng(new Error('Earlier PNG export failed'))
+      if (result === 'success') png.resolve({ fileName: 'older.png', filePath: '/fixture/older.png', pageCount: 1, kind: 'file' })
+      else png.reject(new Error('Earlier PNG export failed'))
     })
 
     expect(status).toHaveTextContent(notice)

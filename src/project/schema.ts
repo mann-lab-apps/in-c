@@ -1,4 +1,5 @@
-import { z } from 'zod'
+import { parse } from 'zod'
+import { z } from 'zod/mini'
 import { LEGACY_TICK_SCALE, rescaleScoreTicks, scoreNeedsExtendedTuplets, scoreNeedsFineTicks } from './tick-resolution'
 import { MAX_TUPLET_COUNT, measureDurationTicks, resolveTremoloPairs, validateMeasureRhythm, validateTieRelations, validateVoiceTuplets, type Measure, type Score, type Staff } from '../score-core'
 
@@ -12,121 +13,131 @@ const nativeVersions = [NATIVE_VERSION, TIME_HAIRPIN_NATIVE_VERSION, EXTENDED_RH
 export const MAX_PROJECT_BYTES = 16 * 1024 * 1024
 export const NATIVE_PROJECT_SIZE_LIMIT_ERROR = 'Chromatics project exceeds the 16 MiB limit.'
 
-const id = z.string().min(1).max(256)
-const text = z.string().max(8192)
-const integer = z.number().int().safe()
-const tick = integer.min(0)
-const positive = integer.min(1)
+const id = z.string().check(z.minLength(1), z.maxLength(256))
+const text = z.string().check(z.maxLength(8192))
+// Keep both checks from int().safe() so out-of-range diagnostics retain their issue list.
+const integer = z.number().check(z.int(), z.int())
+const tick = integer.check(z.gte(0))
+const positive = integer.check(z.gte(1))
+const optionalFlag = z.optional(z.boolean())
+const dots = z.optional(integer.check(z.gte(0), z.lte(3)))
+function nonemptyList<T extends z.ZodMiniType>(item: T, limit: number) {
+  return z.array(item).check(z.minLength(1), z.maxLength(limit))
+}
+function optionalList<T extends z.ZodMiniType>(item: T, limit = 10000) {
+  return z.optional(z.array(item).check(z.maxLength(limit)))
+}
+
 const step = z.enum(['C', 'D', 'E', 'F', 'G', 'A', 'B'])
 const alter = z.union([z.literal(-2), z.literal(-1), z.literal(0), z.literal(1), z.literal(2)])
-const harmonyPitch = z.strictObject({ step, alter: alter.optional() })
-const pitch = harmonyPitch.extend({ octave: integer.min(-1).max(9) })
+const harmonyPitch = z.strictObject({ step, alter: z.optional(alter) })
+const pitch = z.extend(harmonyPitch, { octave: integer.check(z.gte(-1), z.lte(9)) })
 const durationValue = z.enum(['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'])
-const ratio = { actualNotes: positive.max(MAX_TUPLET_COUNT), normalNotes: positive.max(MAX_TUPLET_COUNT) }
-const duration = z.strictObject({ value: durationValue, dots: integer.min(0).max(3), tuplet: z.strictObject(ratio).optional() })
+const ratio = { actualNotes: positive.check(z.lte(MAX_TUPLET_COUNT)), normalNotes: positive.check(z.lte(MAX_TUPLET_COUNT)) }
+const duration = z.strictObject({ value: durationValue, dots: integer.check(z.gte(0), z.lte(3)), tuplet: z.optional(z.strictObject(ratio)) })
 const eventBase = {
   id, position: z.strictObject({ tick }), duration,
-  fermata: z.boolean().optional(), breathMark: z.enum(['breath', 'caesura']).optional()
+  fermata: optionalFlag, breathMark: z.optional(z.enum(['breath', 'caesura']))
 }
 const event = z.discriminatedUnion('type', [
   z.strictObject({
-    ...eventBase, type: z.literal('note'), pitch, pitches: z.array(pitch).min(1).max(128).optional(),
-    ties: z.strictObject({ start: z.boolean().optional(), stop: z.boolean().optional() }).optional(),
-    articulations: z.array(z.enum(['staccato', 'accent', 'tenuto', 'marcato'])).max(4).optional(),
-    tremolo: z.strictObject({ type: z.literal('single'), marks: z.union([z.literal(1), z.literal(2), z.literal(3)]) }).optional(),
-    lyrics: z.array(z.strictObject({ number: positive.optional(), syllabic: z.enum(['single', 'begin', 'middle', 'end']).optional(), text, extend: z.boolean().optional() })).max(100).optional(),
-    graceNotes: z.array(z.strictObject({
-      pitch, slash: z.boolean().optional(), chord: z.literal(true).optional(), after: z.literal(true).optional()
-    })).max(128).refine(notes => notes.every((note, index) => {
+    ...eventBase, type: z.literal('note'), pitch, pitches: z.optional(nonemptyList(pitch, 128)),
+    ties: z.optional(z.strictObject({ start: optionalFlag, stop: optionalFlag })),
+    articulations: optionalList(z.enum(['staccato', 'accent', 'tenuto', 'marcato']), 4),
+    tremolo: z.optional(z.strictObject({ type: z.literal('single'), marks: z.union([z.literal(1), z.literal(2), z.literal(3)]) })),
+    lyrics: optionalList(z.strictObject({ number: z.optional(positive), syllabic: z.optional(z.enum(['single', 'begin', 'middle', 'end'])), text, extend: optionalFlag }), 100),
+    graceNotes: z.optional(z.array(z.strictObject({
+      pitch, slash: optionalFlag, chord: z.optional(z.literal(true)), after: z.optional(z.literal(true))
+    })).check(z.maxLength(128), z.refine(notes => notes.every((note, index) => {
       const previous = notes[index - 1]
       if (note.chord && (!previous || previous.after !== note.after)) return false
       return !previous?.after || note.after === true
-    }), 'Grace chords must follow their lead note on the same side of the host.').optional(),
-    ornaments: z.array(z.enum(['trill', 'mordent', 'inverted-mordent', 'turn'])).max(4).optional()
+    }), 'Grace chords must follow their lead note on the same side of the host.'))),
+    ornaments: optionalList(z.enum(['trill', 'mordent', 'inverted-mordent', 'turn']), 4)
   }),
-  z.strictObject({ ...eventBase, type: z.literal('rest'), fullMeasure: z.boolean().optional() })
+  z.strictObject({ ...eventBase, type: z.literal('rest'), fullMeasure: optionalFlag })
 ])
 const voice = z.strictObject({
-  id, events: z.array(event).max(4096),
-  tremoloPairs: z.array(z.strictObject({ startEventId: id, endEventId: id, marks: z.literal([1, 2, 3]) })).min(1).max(2048).optional(),
-  tuplets: z.array(z.strictObject({ id, parentId: id.optional(), eventIds: z.array(id).min(1).max(4096), ...ratio })).max(4096).optional()
+  id, events: z.array(event).check(z.maxLength(4096)),
+  tremoloPairs: z.optional(z.array(z.strictObject({ startEventId: id, endEventId: id, marks: z.literal([1, 2, 3]) })).check(z.minLength(1), z.maxLength(2048))),
+  tuplets: optionalList(z.strictObject({ id, parentId: z.optional(id), eventIds: nonemptyList(id, 4096), ...ratio }), 4096)
 })
-const voltaEndpoints = { start: z.boolean().optional(), end: z.boolean().optional() }
+const voltaEndpoints = { start: optionalFlag, end: optionalFlag }
 const volta = z.union([
   z.strictObject({ number: z.union([z.literal(1), z.literal(2)]), ...voltaEndpoints }),
-  z.strictObject({ passes: z.array(positive).refine(
-    passes => !(passes.length === 1 && passes[0] === 1),
-    'Use the legacy encoding for a single 1st ending.'
-  ), ...voltaEndpoints })
+  z.strictObject({ passes: z.array(positive).check(z.refine(passes => !(passes.length === 1 && passes[0] === 1), 'Use the legacy encoding for a single 1st ending.')), ...voltaEndpoints })
 ])
-const navigationPasses = z.array(positive).min(1).max(100).optional()
-const navigationLabel = z.string().trim().min(1).max(1024)
-const navigationDisplay = z.strictObject({ words: z.string().min(1).max(1024), coda: z.literal(true).optional() }).optional()
+const navigationPasses = z.optional(nonemptyList(positive, 100))
+const navigationLabel = z.string().check(z.trim(), z.minLength(1), z.maxLength(1024))
+const navigationDisplay = z.optional(z.strictObject({ words: z.string().check(z.minLength(1), z.maxLength(1024)), coda: z.optional(z.literal(true)) }))
 const navigationMark = z.union([
-  z.strictObject({ type: z.enum(['segno', 'coda']), label: navigationLabel, symbol: z.literal(true).optional() }),
+  z.strictObject({ type: z.enum(['segno', 'coda']), label: navigationLabel, symbol: z.optional(z.literal(true)) }),
   z.strictObject({ type: z.enum(['dacapo', 'fine']), passes: navigationPasses, display: navigationDisplay }),
   z.strictObject({ type: z.enum(['dalsegno', 'tocoda']), label: navigationLabel, passes: navigationPasses, display: navigationDisplay })
 ])
 const measure = z.strictObject({
   id, number: positive,
   timing: z.discriminatedUnion('type', [z.strictObject({ type: z.literal('regular') }), z.strictObject({ type: z.literal('pickup'), durationTicks: positive })]),
-  timeSignature: z.strictObject({ beats: positive.max(128), beatType: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }),
-  keySignature: z.strictObject({ fifths: integer.min(-7).max(7), mode: z.enum(['major', 'minor']).optional() }),
-  clef: z.strictObject({ sign: z.enum(['G', 'F', 'C', 'percussion', 'tab']), line: positive.max(6), octaveChange: integer.min(-3).max(3).optional() }),
-  transposition: z.strictObject({ diatonic: integer.min(-28).max(28).optional(), chromatic: integer.min(-48).max(48), octaveChange: integer.min(-4).max(4).optional() }).optional(),
-  repeat: z.strictObject({ start: z.boolean().optional(), end: z.boolean().optional(), times: positive.max(100).optional(), afterJump: z.boolean().optional() }).optional(),
-  volta: volta.optional(),
-  navigation: z.array(navigationMark).min(1).max(100).optional(),
-  voices: z.array(voice).min(1).max(4)
+  timeSignature: z.strictObject({ beats: positive.check(z.lte(128)), beatType: z.union([z.literal(1), z.literal(2), z.literal(4), z.literal(8), z.literal(16), z.literal(32), z.literal(64)]) }),
+  keySignature: z.strictObject({ fifths: integer.check(z.gte(-7), z.lte(7)), mode: z.optional(z.enum(['major', 'minor'])) }),
+  clef: z.strictObject({ sign: z.enum(['G', 'F', 'C', 'percussion', 'tab']), line: positive.check(z.lte(6)), octaveChange: z.optional(integer.check(z.gte(-3), z.lte(3))) }),
+  transposition: z.optional(z.strictObject({ diatonic: z.optional(integer.check(z.gte(-28), z.lte(28))), chromatic: integer.check(z.gte(-48), z.lte(48)), octaveChange: z.optional(integer.check(z.gte(-4), z.lte(4))) })),
+  repeat: z.optional(z.strictObject({ start: optionalFlag, end: optionalFlag, times: z.optional(positive.check(z.lte(100))), afterJump: optionalFlag })),
+  volta: z.optional(volta),
+  navigation: z.optional(nonemptyList(navigationMark, 100)),
+  voices: nonemptyList(voice, 4)
 })
-const tempo = z.strictObject({ bpm: z.number().finite().positive().max(1000), beatUnit: durationValue.optional(), dots: integer.min(0).max(3).optional(), text: text.optional(), transparent: z.boolean().optional() })
+const tempo = z.strictObject({ bpm: z.number().check(z.positive(), z.lte(1000)), beatUnit: z.optional(durationValue), dots, text: z.optional(text), transparent: optionalFlag })
 const measureMark = z.strictObject({ id, measureId: id, text })
 const span = { id, startEventId: id, endEventId: id }
 export const spanEngravingSchema = z.strictObject({
-  placement: z.enum(['above', 'below']).optional(),
-  offsetX: z.number().finite().min(-8).max(8).optional(),
-  offsetY: z.number().finite().min(-8).max(8).optional(),
-  height: z.number().finite().min(0.5).max(8).optional()
+  placement: z.optional(z.enum(['above', 'below'])),
+  offsetX: z.optional(z.number().check(z.gte(-8), z.lte(8))),
+  offsetY: z.optional(z.number().check(z.gte(-8), z.lte(8))),
+  height: z.optional(z.number().check(z.gte(0.5), z.lte(8)))
 })
 export const pageSetupSchema = z.strictObject({
-  pageSize: z.enum(['a4', 'letter']).optional(), orientation: z.enum(['portrait', 'landscape']).optional(),
-  pageMarginMm: z.number().finite().min(0).max(100).optional(),
-  staffSizePercent: z.number().finite().min(25).max(300).optional(),
-  systemSpacingPercent: z.number().finite().min(25).max(300).optional()
+  pageSize: z.optional(z.enum(['a4', 'letter'])), orientation: z.optional(z.enum(['portrait', 'landscape'])),
+  pageMarginMm: z.optional(z.number().check(z.gte(0), z.lte(100))),
+  staffSizePercent: z.optional(z.number().check(z.gte(25), z.lte(300))),
+  systemSpacingPercent: z.optional(z.number().check(z.gte(25), z.lte(300)))
 })
 const layoutSchema = z.strictObject({
-  systemBreakBeforeMeasureIds: z.array(id).max(10000).optional(),
-  pageBreakBeforeMeasureIds: z.array(id).max(10000).optional(), pageSetup: pageSetupSchema.optional()
+  systemBreakBeforeMeasureIds: optionalList(id),
+  pageBreakBeforeMeasureIds: optionalList(id), pageSetup: z.optional(pageSetupSchema)
 })
 const hairpinType = z.enum(['crescendo', 'diminuendo'])
 
 // This annotation model is the existing score model, not a lossy XML payload.
-export const scoreSchema: z.ZodType<Score> = z.strictObject({
-  id, title: text, composer: text.optional(), tempo: tempo.optional(),
-  tempoEvents: z.array(tempo.extend({ id, measureId: id, tick })).max(10000).optional(),
-  pedalEvents: z.array(z.strictObject({ id, partId: id, staffId: id, measureId: id,
-    tick, value: integer.min(0).max(127) })).max(10000).optional(),
-  rhythmFeel: z.strictObject({ unit: z.enum(['eighth', '16th']), text: text.optional() }).optional(),
-  swingPlayback: z.strictObject({ unit: z.enum(['eighth', '16th']), ratio: z.enum(['2:1', '3:2']) }).optional(),
-  gracePlayback: z.boolean().optional(),
-  octaveShifts: z.array(z.strictObject({ ...span, type: z.enum(['8va', '8vb', '15ma', '15mb']) })).max(10000).optional(),
-  harmonies: z.array(measureMark.extend({ tick, root: harmonyPitch.optional(), bass: harmonyPitch.optional(), kind: text.optional() })).max(10000).optional(),
-  rehearsalMarks: z.array(measureMark).max(10000).optional(), staffTexts: z.array(measureMark).max(10000).optional(),
-  systemTexts: z.array(measureMark).max(10000).optional(), expressionTexts: z.array(measureMark.extend({ tick })).max(10000).optional(),
-  dynamics: z.array(z.strictObject({ id, measureId: id, value: z.enum(['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'sfz']) })).max(10000).optional(),
-  hairpins: z.array(z.union([
-    z.strictObject({ ...span, type: hairpinType, endAnchor: z.enum(['onset', 'release']).optional(), engraving: spanEngravingSchema.optional() }),
+export const scoreSchema: z.ZodMiniType<Score> = z.strictObject({
+  id, title: text, composer: z.optional(text), tempo: z.optional(tempo),
+  tempoEvents: optionalList(z.extend(tempo, { id, measureId: id, tick })),
+  pedalEvents: optionalList(z.strictObject({ id, partId: id, staffId: id, measureId: id,
+    tick, value: integer.check(z.gte(0), z.lte(127)) })),
+  rhythmFeel: z.optional(z.strictObject({ unit: z.enum(['eighth', '16th']), text: z.optional(text) })),
+  swingPlayback: z.optional(z.strictObject({ unit: z.enum(['eighth', '16th']), ratio: z.enum(['2:1', '3:2']) })),
+  gracePlayback: optionalFlag,
+  octaveShifts: optionalList(z.strictObject({ ...span, type: z.enum(['8va', '8vb', '15ma', '15mb']) })),
+  harmonies: optionalList(z.extend(measureMark, { tick, root: z.optional(harmonyPitch), bass: z.optional(harmonyPitch), kind: z.optional(text) })),
+  rehearsalMarks: optionalList(measureMark), staffTexts: optionalList(measureMark),
+  systemTexts: optionalList(measureMark), expressionTexts: optionalList(z.extend(measureMark, { tick })),
+  dynamics: optionalList(z.strictObject({ id, measureId: id, value: z.enum(['ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'sfz']) })),
+  hairpins: optionalList(z.union([
+    z.strictObject({ ...span, type: hairpinType, endAnchor: z.optional(z.enum(['onset', 'release'])), engraving: z.optional(spanEngravingSchema) }),
     z.strictObject({ id, startEventId: id, endTime: z.strictObject({ measureId: id, voiceId: id, tick }),
-      type: hairpinType, engraving: spanEngravingSchema.optional() })
-  ])).max(10000).optional(),
-  slurs: z.array(z.strictObject({ ...span, number: positive.optional(), engraving: spanEngravingSchema.optional() })).max(10000).optional(),
-  layout: layoutSchema.optional(),
-  parts: z.array(z.strictObject({ id, name: text, abbreviation: text.optional(), staves: z.array(z.strictObject({ id, measures: z.array(measure).min(1).max(10000) })).min(1).max(8) })).min(1).max(128)
+      type: hairpinType, engraving: z.optional(spanEngravingSchema) })
+  ])),
+  slurs: optionalList(z.strictObject({ ...span, number: z.optional(positive), engraving: z.optional(spanEngravingSchema) })),
+  layout: z.optional(layoutSchema),
+  parts: nonemptyList(z.strictObject({
+    id, name: text, abbreviation: z.optional(text),
+    staves: nonemptyList(z.strictObject({ id, measures: nonemptyList(measure, 10000) }), 8)
+  }), 128)
 })
 
 export const nativeProjectSchema = z.strictObject({
   format: z.literal(NATIVE_FORMAT), version: z.literal(nativeVersions), score: scoreSchema,
-  partLayouts: z.array(z.strictObject({ partId: id, title: text.optional(), layout: layoutSchema })).max(128),
+  partLayouts: z.array(z.strictObject({ partId: id, title: z.optional(text), layout: layoutSchema })).check(z.maxLength(128)),
   view: z.discriminatedUnion('mode', [z.strictObject({ mode: z.literal('score') }), z.strictObject({ mode: z.literal('part'), partId: id })]),
   settings: z.strictObject({ inputMode: z.enum(['duration-first', 'pitch-first']) })
 })
@@ -137,7 +148,7 @@ export function validateNativeProject(input: unknown, units: 'editor' | 'file' =
   // Version 1 had no portable span geometry. Reject invented v1 geometry rather
   // than treating it as an authorized migration payload.
   if (input && typeof input === 'object' && 'format' in input && input.format === NATIVE_FORMAT && 'version' in input && input.version === 1) {
-    const legacy = nativeProjectSchema.extend({ version: z.literal(1) }).parse(input)
+    const legacy = parse(z.extend(nativeProjectSchema, { version: z.literal(1) }), input)
     if ([...(legacy.score.slurs ?? []), ...(legacy.score.hairpins ?? [])].some(item => item.engraving !== undefined)) {
       throw new Error('Span engraving is not supported in Chromatics project version 1.')
     }
@@ -150,7 +161,7 @@ export function validateNativeProject(input: unknown, units: 'editor' | 'file' =
     const version = typeof input.version === 'number' && Number.isSafeInteger(input.version) ? `: ${input.version}` : ' value'
     throw new Error(`Unsupported Chromatics project version${version}. Original file was not modified.`)
   }
-  const project = nativeProjectSchema.parse(input)
+  const project = parse(nativeProjectSchema, input)
   if (units === 'file' && project.version !== NESTED_RHYTHM_NATIVE_VERSION) rescaleScoreTicks(project.score, LEGACY_TICK_SCALE)
   validateReferences(project)
   const expectedVersion = nativeProjectVersion(project.score)

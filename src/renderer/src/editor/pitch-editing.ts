@@ -41,27 +41,8 @@ export function buildPitchStepCommand(
     return undefined
   }
 
-  const voice = location.measure.voices.find(
-    (candidate) => candidate.id === location.address.voiceId
-  )
-
-  if (!voice) {
-    return undefined
-  }
-
-  const pitch = nearestPitchAt({
-    measure: location.measure,
-    voice,
-    tick: location.event.position.tick,
-    excludeEventId: location.event.id,
-    step,
-    reference:
-      location.event.type === 'note'
-        ? resolveNotePitch(location.measure, voice, location.event)
-        : findReferencePitch(score, location)
-  })
-
-  if (!isPersistablePitch(pitch)) return undefined
+  const pitch = resolvePitchStep(score, location, step)
+  if (!pitch) return undefined
 
   // A-G retains the existing single-note replacement policy. Preserve all
   // other event metadata; discard only chord pitches / rest-only fullMeasure.
@@ -86,6 +67,30 @@ export function buildPitchStepCommand(
       pitch
     }
   })
+}
+
+export function resolvePitchStep(score: Score, location: EventLocation, step: PitchStep) {
+  const voice = location.measure.voices.find(
+    (candidate) => candidate.id === location.address.voiceId
+  )
+
+  if (!voice) {
+    return undefined
+  }
+
+  const pitch = nearestPitchAt({
+    measure: location.measure,
+    voice,
+    tick: location.event.position.tick,
+    excludeEventId: location.event.id,
+    step,
+    reference:
+      location.event.type === 'note'
+        ? resolveNotePitch(location.measure, voice, location.event)
+        : findReferencePitch(score, location)
+  })
+
+  return isPersistablePitch(pitch) ? pitch : undefined
 }
 
 function findReferencePitch(

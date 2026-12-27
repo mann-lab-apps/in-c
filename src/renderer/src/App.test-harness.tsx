@@ -823,7 +823,10 @@ const openStudioWorkspace = (label: string) => {
   const [menu,item]=mapping[label]!
   const nav=within(document.querySelector<HTMLElement>('nav[aria-label="앱 메뉴"]')!)
   fireEvent.click(nav.getByRole('button',{name:menu}))
-  fireEvent.click(nav.getByRole('menuitem',{name:item}))
+  // Locate the unique caption first. Only its entry needs an accessible-name calculation.
+  const caption = nav.getByText(item, { selector: '.studio-application-menu__label' })
+  const entry = caption.closest<HTMLElement>('.studio-application-menu__entry')!
+  fireEvent.click(within(entry).getByRole('menuitem', { name: item }))
 }
 
 const openNotationSettings = (entry:'clef'|'range'|'repeat') => {

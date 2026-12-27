@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { TICKS_PER_QUARTER } from '../score-core'
 import { createMetronomeBeatUnitFixture } from '../testing/metronome-beat-unit-fixture'
 import { createMetronomeTextFixture } from '../testing/metronome-text-fixture'
@@ -7,10 +8,6 @@ import { createNativeProject, decodeNativeProject, encodeNativeProject } from '.
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 import { tempoMarkingToQuarterBpm, createPlaybackTimeline } from '../renderer/src/playback/timeline'
 import { createPianoCommands } from '../renderer/src/playback/piano-transport'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
 
 const cases = [
   { unit:'128th', source:90, q:2.8125, bpm:2.8125, beatUnit:'quarter', dots:0 },
@@ -90,16 +87,7 @@ it('inspects hidden secondary words without trying to materialize their unrepres
   expect(result.report.warnings).toEqual([expect.objectContaining({ partNumber:2, message:expect.stringContaining('Unrepresented metronome beat unit ') })])
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const fullXsdAvailable = spawnSync('xmllint', ['--version'], { encoding:'utf8' }).status === 0
-it.skipIf(!fullXsdAvailable).each(cases)('validates $unit=$source source and converted copy against the full pinned offline XSD', entry => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-unit-conversion-'))
-  try {
-    const xml = createMetronomeBeatUnitFixture(entry.unit, { text:String(entry.source), soundQuarter:entry.q })
-    for (const [name, contents] of [['source', xml], ['copy', serializeMusicXml(parseMusicXmlWithReport(xml).score)]]) {
-      const file = join(dir, name + '.musicxml'); writeFileSync(file, contents)
-      const checked = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding:'utf8', env:{ ...process.env, XML_CATALOG_FILES:join(schema, 'catalog.xml') } })
-      expect(checked.status, checked.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive:true, force:true }) }
+it.skipIf(!xmllintAvailable).each(cases)('validates $unit=$source source and converted copy against the full pinned offline XSD', entry => {
+  const source = createMetronomeBeatUnitFixture(entry.unit, { text: String(entry.source), soundQuarter: entry.q })
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

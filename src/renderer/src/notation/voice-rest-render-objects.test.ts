@@ -78,3 +78,21 @@ it('separates a whole rest covering the quarter rest in another voice', () => {
   expect(lower.getTicks().toString()).toBe(duration)
   expect(clearSameStaffRestHeadCollisions(voices, stave)).toBe(0)
 })
+
+it.each(['wr', 'qr'])('keeps separate touch targets for simultaneous %s rests only when requested', duration => {
+  const stave = new Stave(0, 0, 400).addClef('treble')
+  const voices = [1, -1].map((stemDirection, i) => ({
+    voiceId: 'voice-' + (i + 1),
+    notes: [new StaveNote({ keys: ['b/4'], duration, stemDirection })]
+  }))
+  formatNotationVoices(voices.map(v =>
+    new Voice({ numBeats: 4, beatValue: 4 }).setMode(Voice.Mode.SOFT).addTickables(v.notes)
+  ), stave)
+  const [upper, lower] = voices.map(v => v.notes[0])
+  clearSameStaffRestHeadCollisions(voices, stave)
+  expect(lower.renderOptions.draw).toBe(false)
+  clearSameStaffRestHeadCollisions(voices, stave, true)
+  expect(lower.renderOptions.draw).toBe(true)
+  expect(upper.getKeyLine(0)).toBeGreaterThan(lower.getKeyLine(0))
+  expect(clearSameStaffRestHeadCollisions(voices, stave, true)).toBe(0)
+})

@@ -1,9 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { createPlayTechniqueFixture, playTechniqueCases } from '../testing/play-technique-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
@@ -39,21 +35,11 @@ it.each(playTechniqueCases)('reports %s source playback technique loss while pre
   expect(copy).not.toMatch(/<play(?:\s|>)/)
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates every source, control and copy with the pinned offline full XSD', () => {
-  const pin = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8')) as { files: { file: string; sha256: string }[] }
-  for (const file of pin.files) expect(createHash('sha256').update(readFileSync(join(schema, file.file))).digest('hex')).toBe(file.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-play-technique-'))
-  try {
-    for (const kind of playTechniqueCases) {
-      const fixture = createPlayTechniqueFixture(kind)
-      for (const [name, xml] of [['source', fixture.xml], ['control', fixture.baselineXml], ['copy', serializeMusicXml(parseMusicXmlWithReport(fixture.xml).score)]]) {
-        const file = join(dir, kind + '-' + name + '.musicxml'); writeFileSync(file, xml)
-        const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', timeout: 10000, env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-        expect(result.status, result.stderr).toBe(0)
-      }
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('validates every source, control and copy with the pinned offline full XSD', () => {
+  validateMusicXmlCases(playTechniqueCases, kind => {
+    const { xml, baselineXml } = createPlayTechniqueFixture(kind)
+    return { source: xml, control: baselineXml, copy: serializeMusicXml(parseMusicXmlWithReport(xml).score) }
+  })
 })
 
 it.each([

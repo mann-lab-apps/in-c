@@ -1,26 +1,25 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createPartSpanResetFixture } from '../../testing/part-span-reset-fixture'
 import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { registerAppTestHooks, openStudioWorkspace, chooseScoreView, playbackMockState } from './App.test-harness'
+import { openPartFixture } from './App.part-output-harness'
+import { fileAction } from './App.warning-harness'
 
 registerAppTestHooks()
 
 async function setup(){
   window.history.replaceState({},'','/?fixture=demo')
   const source=createPartSpanResetFixture()
-  vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/fixture/page.chromatics',fileName:'page.chromatics',contents:encodeNativeProject(source)})
   vi.mocked(window.inC.project.save).mockResolvedValue({filePath:'/fixture/page.chromatics',fileName:'page.chromatics'})
-  const {App}=await import('./App');render(<App />)
-  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
-  await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source.score))
+  await openPartFixture('page.chromatics', encodeNativeProject(source), source.score)
   openStudioWorkspace('내보내기')
   return source
 }
 async function save(){
   const count=vi.mocked(window.inC.project.save).mock.calls.length
-  openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}))
+  openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'))
   await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(count+1))
   await waitFor(()=>expect(document.querySelector('.studio-document')).toHaveTextContent('변경 없음'))
   return decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[count][0].contents)

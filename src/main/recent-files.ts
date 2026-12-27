@@ -1,16 +1,23 @@
-import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { z } from 'zod'
+import { parse, safeParse } from 'zod'
+import { z } from 'zod/mini'
 import {
   invalidRecentIndexMessage, invalidRecentRegistrationTargetMessage, recentRegistrationRevisionMismatchMessage
 } from '../desktop-recent-index'
+import { createFileQueue, replaceFromTemporary } from './file-operations'
 import { encodeNativeProject } from '../project/schema'
 import { assertSaveTargetUnchanged, fileRevision, readSaveTarget } from './file-revision'
 import { readMusicXmlFile } from './musicxml-files'
 import { readNativeProjectFile } from './project-files'
 
-const entry = z.object({ filePath: z.string().min(1).max(4096), fileName: z.string().min(1).max(1024), openedAt: z.string().max(64), format: z.literal('native').optional() })
+const entry = z.object({
+  filePath: z.string().check(z.minLength(1), z.maxLength(4096)),
+  fileName: z.string().check(z.minLength(1), z.maxLength(1024)),
+  openedAt: z.string().check(z.maxLength(64)),
+  format: z.optional(z.literal('native'))
+})
 export type RecentScoreFile = z.infer<typeof entry>
 export type RecentFileInput = Omit<RecentScoreFile, 'openedAt'> & { requireExistingFile?: boolean; expectedRevision?: string }
 export type RecentSaveReceipt = { files: RecentScoreFile[] } | { error: string }
@@ -45,11 +52,11 @@ export async function assertSavedScoreFile(file: Pick<RecentScoreFile, 'filePath
 }
 
 export class RecentFileStore {
-  private pending: Promise<void> = Promise.resolve()
+  private readonly enqueue = createFileQueue()
   constructor(private readonly path: () => string) {}
   list(): Promise<RecentScoreFile[]> { return this.enqueue(() => this.read()) }
   add({ requireExistingFile, expectedRevision, ...file }: RecentFileInput): Promise<RecentScoreFile[]> {
-    const next = entry.parse({ ...file, openedAt: new Date().toISOString() })
+    const next = parse(entry, { ...file, openedAt: new Date().toISOString() })
     return this.enqueue(async () => {
       const rows = [next, ...(await this.read()).filter(row => row.filePath !== next.filePath)].slice(0, 5)
       if (requireExistingFile === true || expectedRevision !== undefined) {
@@ -89,7 +96,7 @@ export class RecentFileStore {
       let parsed: unknown
       try { parsed = JSON.parse(text) } catch (error) { throw new InvalidRecentIndexError(error) }
       if (!Array.isArray(parsed)) throw new InvalidRecentIndexError('Recent file index must be an array.')
-      return parsed.flatMap(value => { const result = entry.safeParse(value); return result.success ? [result.data] : [] }).slice(0, 5)
+      return parsed.flatMap(value => { const result = safeParse(entry, value); return result.success ? [result.data] : [] }).slice(0, 5)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
       throw error
@@ -99,20 +106,6 @@ export class RecentFileStore {
     const path = this.path()
     await mkdir(dirname(path), { recursive: true })
     const temporary = join(dirname(path), `.recent-${randomUUID()}.tmp`)
-    let removeTemporary = false
-    try {
-      const handle = await open(temporary, 'wx', 0o600)
-      removeTemporary = true
-      try { await handle.writeFile(JSON.stringify(rows)) } finally { await handle.close() }
-      await rename(temporary, path)
-      removeTemporary = false
-    } finally {
-      if (removeTemporary) await rm(temporary, { force: true })
-    }
-  }
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(operation)
-    this.pending = result.then(() => {}, () => {})
-    return result
+    await replaceFromTemporary(temporary, path, handle => handle.writeFile(JSON.stringify(rows)))
   }
 }

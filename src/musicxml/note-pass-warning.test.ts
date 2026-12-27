@@ -1,9 +1,5 @@
 import { expect, it } from 'vitest'
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { createNotePassFixture, notePassCases } from '../testing/note-pass-fixture'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
 import { readTestMidiEvents } from '../testing/midi-events'
@@ -38,15 +34,9 @@ it('keeps the existing unconditional MIDI explicit instead of pretending that th
   expect(events.filter(e => e.track === 1 && e.status >> 4 === 9 && e.data[1] > 0).map(e => [e.tick, e.data[0]])).toEqual([[0, 60], [960, 62], [1920, 60], [2880, 62]])
 })
 
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates every source and current copy against pinned complete MusicXML XSD', () => {
-  const schema = resolve('src/musicxml/schema/musicxml-4.0'), source = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8'))
-  for (const f of source.files) expect(createHash('sha256').update(readFileSync(join(schema, f.file))).digest('hex')).toBe(f.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-note-pass-xsd-'))
-  try {
-    for (const kind of notePassCases) for (const [mode, text] of [['source', createNotePassFixture(kind).xml], ['copy', serializeMusicXml(parseMusicXml(createNotePassFixture(kind).xml))]]) {
-      const file = join(dir, `${kind}-${mode}.musicxml`); writeFileSync(file, text)
-      const checked = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }, timeout: 10000 })
-      expect(checked.status, checked.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive: true }) }
+it.skipIf(!xmllintAvailable)('validates every source and current copy against pinned complete MusicXML XSD', () => {
+  validateMusicXmlCases(notePassCases, kind => {
+    const { xml } = createNotePassFixture(kind)
+    return { source: xml, copy: serializeMusicXml(parseMusicXml(xml)) }
+  })
 })

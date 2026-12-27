@@ -14,6 +14,18 @@ function sample() {
 }
 
 describe('experimental expression playback contract', () => {
+  it('allows empty provenance lists in version 1 while checking any supplied entries', () => {
+    const { request, profile } = sample()
+    const provenance = {
+      checkpointMetadataSha256: 'a'.repeat(64), labelType: 'pseudo-label',
+      sources: [], transcriptionModels: []
+    }
+    expect(parseExpressionProfile({ ...profile, provenance }, request).provenance).toEqual(provenance)
+    expect(() => parseExpressionProfile({
+      ...profile, provenance: { ...provenance, sources: [{}] }
+    }, request)).toThrow()
+  })
+
   it('applies model timing and velocity without mutating the original timeline', () => {
     const { score, request, profile } = sample()
     const basic = createPlaybackTimeline(score)

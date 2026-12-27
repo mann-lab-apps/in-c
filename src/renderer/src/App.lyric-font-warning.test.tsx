@@ -1,19 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createLyricFontFixture, createRepeatedLyricFontFixture } from '../../testing/lyric-font-fixture'
 import { parseMusicXml } from '../../musicxml'
-import { decodeNativeProject } from '../../project/schema'
-import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { expectSaveFromFileTools, importWarningReport } from './App.warning-harness'
 registerAppTestHooks()
 it.each(['single','repeated','mixed'] as const)('explains %s lyric emphasis loss without changing its words/history',async kind=>{
- window.history.replaceState({},'', '/?fixture=release-test')
  const source=createLyricFontFixture('italic'),xml=kind==='repeated'?createRepeatedLyricFontFixture():kind==='mixed'?source.replace('<type>whole</type>','<type>whole</type><notehead>none</notehead>'):source
- vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({filePath:'/fixture/lyric-font.musicxml',fileName:'lyric-font.musicxml',contents:xml})
- const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일')
- fireEvent.click(screen.getByRole('button',{name:'MusicXML 가져오기'}))
- const report=within(await screen.findByRole('region',{name:'MusicXML 경고 상세'}))
+ const report = await importWarningReport('lyric-font.musicxml', xml)
  if(kind==='repeated') {
   const toggle=report.getByRole('button',{name:'마디별 경고 상세 30개'})
   expect(toggle).toHaveAttribute('aria-expanded','false');expect(report.queryByRole('button',{name:'기술 정보'})).not.toBeInTheDocument()
@@ -32,8 +28,7 @@ it.each(['single','repeated','mixed'] as const)('explains %s lyric emphasis loss
  expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(/part\[|Unrepresented/)
  expect(playbackMockState.lastScore).toEqual(parseMusicXml(xml));expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
  vi.mocked(window.inC.project.save).mockResolvedValueOnce({filePath:'/fixture/font.chromatics',fileName:'font.chromatics'})
- fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
- expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(parseMusicXml(xml))
+ await expectSaveFromFileTools(parseMusicXml(xml))
  await waitFor(()=>expect(window.inC.recentMusicXml.add).toHaveBeenCalledWith(expect.objectContaining({filePath:'/fixture/font.chromatics',format:'native'})))
  expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
 })

@@ -319,6 +319,35 @@ it('cuts complete neighboring measures with one history entry and preserves othe
   expect(playbackMockState.lastScore).toEqual(pasted)
 })
 
+it.each(['cut', 'delete', 'paste', 'newer copy'] as const)(
+  'clears only the reverted edit notice on undo after %s', async action => {
+    const { project } = await setup()
+    const shortcut = (key: string) => fireEvent.keyDown(window, { key, code: `Key${key.toUpperCase()}`, ctrlKey: true })
+    const status = () => document.querySelector('.editor-status')!.textContent
+    if (action === 'delete') {
+      fireEvent.keyDown(window, { key: 'Delete', code: 'Delete' })
+    } else if (action === 'paste') {
+      shortcut('c')
+      selectNote('lower-note-4')
+      shortcut('v')
+    } else {
+      shortcut('x')
+    }
+    const result = action === 'delete' ? '음표를 지웠습니다.' : action === 'paste' ? '붙여넣었습니다.' : '잘라냈습니다.'
+    expect(status()).toContain(result)
+    expect(playbackMockState.lastScore).not.toEqual(project.score)
+    if (action === 'newer copy') {
+      selectNote('upper-note-1')
+      shortcut('c')
+      expect(status()).toContain('복사했습니다.')
+    }
+    shortcut('z')
+    expect(playbackMockState.lastScore).toEqual(project.score)
+    expect(status()).not.toContain(result)
+    if (action === 'newer copy') expect(status()).toContain('복사했습니다.')
+  }
+)
+
 it('cuts a partial cross-bar range without changing the following notes', async () => {
   const { project } = await setup()
   selectNote('upper-note-1')

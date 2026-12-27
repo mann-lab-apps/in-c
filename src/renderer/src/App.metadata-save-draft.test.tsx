@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
 import { deactivateWindow } from './test-window-focus'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { partLabelSaveDraftFixture } from '../../testing/part-label-save-draft-fixture'
-import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
+import { encodeNativeProject } from '../../project/schema'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { chooseMenuCommand, menuCommand } from './App.menu-command-harness'
+import { fileAction } from './App.warning-harness'
+import { workspaceButton, menuButton } from './App.edit-controls-harness'
+import { draftGuidance, firstDraftSave, openDraftProject, pressDraftSave } from './App.save-draft-harness'
 
 registerAppTestHooks()
-const guidance = 'Enter로 값을 확정하거나 Escape로 취소한 뒤 저장하세요.'
 const fields = [ ['title', '악보 제목'], ['composer', '작곡가'], ['partTitle', '파트보 제목 입력'] ] as const
 async function setup() {
   window.history.replaceState({}, '', '/?fixture=release-test')
@@ -16,31 +19,27 @@ async function setup() {
   source.score.composer = 'Original composer'
   source.view = { mode: 'part', partId: source.score.parts[0]!.id }
   source.partLayouts = [{ partId: source.score.parts[0]!.id, title: 'Original part title', layout: {} }]
-  vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/metadata.chromatics', fileName: 'metadata.chromatics', contents: encodeNativeProject(source) })
-  vi.mocked(window.inC.project.save).mockResolvedValue({ filePath: '/fixture/confirmed.chromatics', fileName: 'confirmed.chromatics' })
-  const { App } = await import('./App'); render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await waitFor(() => expect(playbackMockState.lastScore).toEqual(source.score))
+  await openDraftProject('metadata.chromatics', source)
   return source
 }
 function edit(label: string) {
-  fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
-  fireEvent.click(screen.getByRole('button', { name: label === '파트보 제목 입력' ? '파트보 제목 편집' : `${label} 편집` }))
+  fireEvent.click(workspaceButton('악보 정보'))
+  const metadata = within(document.querySelector<HTMLElement>('.studio-metadata-actions')!)
+  fireEvent.click(metadata.getByRole('button', { name: label === '파트보 제목 입력' ? '파트보 제목 편집' : `${label} 편집` }))
   const input = screen.getByRole<HTMLInputElement>('textbox', { name: label }); input.focus(); return input
 }
 async function save() {
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
-  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  return decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)
+  await pressDraftSave(window)
+  return firstDraftSave()
 }
 it.each(fields)('studio.metadata-save-draft %s blocks shortcut before IO without changing the paper and confirms one command', async (field, label) => {
   const source = await setup(), input = edit(label)
   fireEvent.change(input, { target: { value: '새 정보' } })
-  await act(async () => fireEvent.keyDown(input, { key: 's', code: 'KeyS', metaKey: true, shiftKey: true }))
+  await pressDraftSave(input, { metaKey: true, shiftKey: true })
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(playbackMockState.lastScore).toEqual(source.score)
-  expect(input).toHaveFocus(); expect(input).toHaveValue('새 정보'); expect(input).toHaveAccessibleDescription(guidance)
-  expect(document.querySelector('.studio-status__result')).toHaveTextContent(guidance)
-  expect(document.querySelector('.score-canvas')).not.toHaveTextContent(guidance)
+  expect(input).toHaveFocus(); expect(input).toHaveValue('새 정보'); expect(input).toHaveAccessibleDescription(draftGuidance)
+  expect(document.querySelector('.studio-status__result')).toHaveTextContent(draftGuidance)
+  expect(document.querySelector('.score-canvas')).not.toHaveTextContent(draftGuidance)
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
   input.setSelectionRange(1, 3, 'backward')
   deactivateWindow(input)
@@ -48,7 +47,7 @@ it.each(fields)('studio.metadata-save-draft %s blocks shortcut before IO without
   expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([1, 3, 'backward'])
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
   expect(input).toHaveFocus()
-  expect(input).toHaveAccessibleDescription(guidance)
+  expect(input).toHaveAccessibleDescription(draftGuidance)
   expect(playbackMockState.lastScore).toEqual(source.score)
   fireEvent.keyDown(input, { key: 'Enter' }); fireEvent.blur(input)
   expect(window.inC.project.save).not.toHaveBeenCalled()
@@ -57,17 +56,17 @@ it.each(fields)('studio.metadata-save-draft %s blocks shortcut before IO without
   else expected.score[field] = '새 정보'
   expect(await save()).toEqual(expected)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true }); expect(playbackMockState.lastScore).toEqual(source.score)
-  const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' })); fireEvent.click(menus.getByRole('button', { name: '편집' })); expect(menus.getByRole('menuitem', { name: '실행 취소' })).toBeDisabled()
+  fireEvent.click(menuButton('편집')); expect(menuCommand('실행 취소')).toBeDisabled()
 })
 it.each(fields)('studio.metadata-save-draft %s Escape cancels without a deferred save or history', async (_field, label) => {
   const source = await setup(), input = edit(label)
   fireEvent.change(input, { target: { value: '취소할 초안' } })
-  await act(async () => fireEvent.keyDown(input, { key: 's', code: 'KeyS', ctrlKey: true }))
+  await pressDraftSave(input)
   expect(window.inC.project.save).not.toHaveBeenCalled()
   deactivateWindow(input)
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
   expect(input).toHaveFocus()
-  expect(input).toHaveAccessibleDescription(guidance)
+  expect(input).toHaveAccessibleDescription(draftGuidance)
   fireEvent.keyDown(input, { key: 'Escape' }); fireEvent.blur(input)
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(await save()).toEqual(source)
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -77,27 +76,27 @@ it.each(fields)('studio.metadata-save-draft %s permits semantically unchanged wh
   const value = field === 'partTitle' ? source.partLayouts[0]!.title! : source.score[field]!
   fireEvent.change(input, { target: { value: `  ${value}  ` } })
   expect(await save()).toEqual(source)
-  expect(input).toHaveValue(`  ${value}  `); expect(input).not.toHaveAccessibleDescription(guidance)
+  expect(input).toHaveValue(`  ${value}  `); expect(input).not.toHaveAccessibleDescription(draftGuidance)
   expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
 })
 it('studio.metadata-save-draft composing title cannot launch a save or steal focus, then fresh save gives guidance', async () => {
   const source = await setup(), input = edit('악보 제목')
   fireEvent.compositionStart(input); fireEvent.change(input, { target: { value: '조합 제목' } })
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
-  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(guidance)
+  await pressDraftSave(window)
+  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(draftGuidance)
   deactivateWindow(input)
   await act(async () => fireEvent.compositionEnd(input))
   expect(input).toHaveFocus()
   expect(document.querySelector('.studio-document__state')).toHaveTextContent('변경 없음')
-  await act(async () => fireEvent.keyDown(input, { key: 's', code: 'KeyS', ctrlKey: true }))
-  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveAccessibleDescription(guidance)
+  await pressDraftSave(input)
+  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveAccessibleDescription(draftGuidance)
   fireEvent.keyDown(input, { key: 'Escape' }); expect(await save()).toEqual(source)
 })
 it.each(fields)('studio.metadata-save-draft %s keeps its existing empty-value contract after explicit blur', async (field, label) => {
   const source = await setup(), input = edit(label)
   fireEvent.change(input, { target: { value: '' } })
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
-  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveAccessibleDescription(guidance)
+  await pressDraftSave(window)
+  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveAccessibleDescription(draftGuidance)
   act(() => input.blur()); expect(window.inC.project.save).not.toHaveBeenCalled()
   const expected = structuredClone(source)
   if (field === 'title') expected.score.title = '제목 없는 악보'
@@ -105,20 +104,20 @@ it.each(fields)('studio.metadata-save-draft %s keeps its existing empty-value co
   else delete expected.partLayouts[0]!.title
   expect(await save()).toEqual(expected)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true }); expect(playbackMockState.lastScore).toEqual(source.score)
-  const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' })); fireEvent.click(menus.getByRole('button', { name: '편집' })); expect(menus.getByRole('menuitem', { name: '실행 취소' })).toBeDisabled()
+  fireEvent.click(menuButton('편집')); expect(menuCommand('실행 취소')).toBeDisabled()
 })
 it('studio.metadata-save-draft does not create an inherited part-title override just by opening and saving', async () => {
   const source = await setup(), inherited = structuredClone(source); delete inherited.partLayouts[0]!.title
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/inherited.chromatics', fileName: 'inherited.chromatics', contents: encodeNativeProject(inherited) })
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  openStudioWorkspace('파일'); fireEvent.click(fileAction('프로젝트 열기'))
   await waitFor(() => expect(screen.getByRole('button', { name: '파트보 제목 수정' })).toHaveTextContent(inherited.score.parts[0]!.name))
   const input = edit('파트보 제목 입력'); expect(input).toHaveValue(inherited.score.parts[0]!.name)
-  expect(await save()).toEqual(inherited); expect(input).not.toHaveAccessibleDescription(guidance)
+  expect(await save()).toEqual(inherited); expect(input).not.toHaveAccessibleDescription(draftGuidance)
 })
 it('studio.metadata-save-draft an unmodified composition blocks document save without forcing confirmation', async () => {
   await setup(); const input = edit('악보 제목'); fireEvent.compositionStart(input)
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true }))
-  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(guidance)
+  await pressDraftSave(window)
+  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(input).toHaveFocus(); expect(document.querySelector('.studio-status__result')).not.toHaveTextContent(draftGuidance)
   fireEvent.compositionEnd(input); await save()
 })
 
@@ -143,10 +142,8 @@ it.each(['before restore', 'during backup read'] as const)(
       fireEvent.change(input, { target: { value: '조합 중인 제목' } })
       return input
     }
-    const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
     const restore = async () => {
-      fireEvent.click(menus.getByRole('button', { name: '파일' }))
-      fireEvent.click(menus.getByRole('menuitem', { name: '프로젝트 백업' }))
+      chooseMenuCommand('파일', '프로젝트 백업')
       const dialog = screen.getByRole('dialog', { name: '프로젝트 백업' })
       fireEvent.click(await within(dialog).findByRole('button', { name: 'Backup title 복구' }))
     }
@@ -179,10 +176,8 @@ it('keeps a composing title when opening the new score wizard is attempted', asy
   const input = edit('악보 제목')
   fireEvent.compositionStart(input)
   fireEvent.change(input, { target: { value: '조합 중인 제목' } })
-  const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
   const newScore = () => {
-    fireEvent.click(menus.getByRole('button', { name: '파일' }))
-    fireEvent.click(menus.getByRole('menuitem', { name: '새 악보 만들기' }))
+    chooseMenuCommand('파일', '새 악보 만들기')
   }
   newScore()
   expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument()

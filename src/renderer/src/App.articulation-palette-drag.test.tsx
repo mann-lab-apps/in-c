@@ -8,11 +8,13 @@ import {createPracticeLoopFixture} from '../../testing/practice-loop-fixture'
 import {createNativeProject,decodeNativeProject,encodeNativeProject} from '../../project/schema'
 import {serializeMidi} from './midi/serialize-midi'
 import {playbackMockState,registerAppTestHooks,chooseSpanReference,chooseScoreView,openStudioWorkspace} from './App.test-harness'
+import { previewButton } from './App.edit-controls-harness'
+import { getScoreCanvas } from './App.workspace-harness'
+import { trackedTransfer as transfer } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 import {createRest,type Articulation} from '../../score-core'
 registerAppTestHooks()
 const names={staccato:'스타카토',accent:'악센트',tenuto:'테누토',marcato:'마르카토'} as const
-function transfer(){const values:Record<string,string>={};return{effectAllowed:'none',dropEffect:'none',get types(){return Object.keys(values)},setData:vi.fn((type:string,value:string)=>{values[type]=value}),getData:(type:string)=>values[type]??''}}
-const appMenu = () => within(screen.getByRole('navigation', { name: '앱 메뉴' }))
 const articulationPalette = () => within(screen.getByRole('region', { name: '표현 기호 팔레트' }))
 
 async function setup(value:Articulation='staccato',already=false,attached=false){
@@ -27,13 +29,11 @@ async function setup(value:Articulation='staccato',already=false,attached=false)
  vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'articulation.chromatics',filePath:'/fixture/articulation.chromatics',contents:encodeNativeProject(project)})
  const{App}=await import('./App')
  render(<App/>)
- fireEvent.click(appMenu().getByRole('button', { name: '파일' }))
- fireEvent.click(appMenu().getByRole('menuitem', { name: '프로젝트 열기' }))
+ chooseMenuCommand('파일', '프로젝트 열기')
  await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
  const preview = within(screen.getByTestId('notation-preview'))
  fireEvent.click(preview.getByRole('button', { name: first.id + ' 선택' }))
- fireEvent.click(appMenu().getByRole('button', { name: '추가' }))
- fireEvent.click(appMenu().getByRole('menuitem', { name: '표기 팔레트 열기' }))
+ chooseMenuCommand('추가', '표기 팔레트 열기')
  const dock = within(screen.getByRole('complementary', { name: '고정 팔레트' }))
  fireEvent.click(dock.getByRole('button', { name: '표현 기호' }))
  const tile=articulationPalette().getByRole('button',{name:names[value]+' 적용 또는 해제'}),node=document.createElementNS('http://www.w3.org/2000/svg','g');node.classList.add('notation-event','vf-stavenote');node.dataset.eventId=target.id;node.dataset.measureId=bar.id;node.getBoundingClientRect=()=>({x:100,y:200,left:100,top:200,right:120,bottom:240,width:20,height:40,toJSON(){}});screen.getByTestId('notation-preview').append(node)
@@ -54,7 +54,7 @@ it.each(['dragend','blur']as const)('cancels hover on %s and refuses a late drop
  const{project,tile,node}=await setup(),data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.dragOver(node,{dataTransfer:data});expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument();if(phase==='dragend')fireEvent.dragEnd(tile);else fireEvent.blur(window);expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument();fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score)
 })
 it('rejects external/forged data and yields tooltip ownership to the stable canvas',async()=>{
- const{project,tile,node}=await setup(),data=transfer();data.setData('text/plain','staccato');fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);act(()=>tile.focus());fireEvent.mouseEnter(tile.closest('.dd-tooltip-wrap')!);expect(screen.getByRole('tooltip')).toBeVisible();fireEvent.dragStart(tile,{dataTransfer:data});expect(screen.getByLabelText('악보 캔버스')).toHaveFocus();expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();data.setData(data.types.find(t=>t!=='text/plain')!,'forged');fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score)
+ const{project,tile,node}=await setup(),data=transfer();data.setData('text/plain','staccato');fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);act(()=>tile.focus());fireEvent.mouseEnter(tile.closest('.dd-tooltip-wrap')!);expect(screen.getByRole('tooltip')).toBeVisible();fireEvent.dragStart(tile,{dataTransfer:data});expect(getScoreCanvas()).toHaveFocus();expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();data.setData(data.types.find(t=>t!=='text/plain')!,'forged');fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score)
 })
 it('rejects a nested grace glyph and a rest without moving selection',async()=>{
  const{project,tile,node,first}=await setup(),grace=document.createElementNS('http://www.w3.org/2000/svg','g');grace.classList.add('vf-stavenote');node.append(grace)
@@ -62,10 +62,10 @@ it('rejects a nested grace glyph and a rest without moving selection',async()=>{
  const bar=project.score.parts[0].staves[0].measures[0],rest=bar.voices[0].events[3];node.dataset.eventId=rest.id;node.dataset.measureId=bar.id;data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score);expect(rest.type).toBe('rest');expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',first.id)
 })
 it('keeps input, range and span-selection drag disabled',async()=>{
- const{project,tile,node}=await setup();fireEvent.keyDown(window,{key:'n',code:'KeyN'});expect(tile.draggable).toBe(false);let data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();fireEvent.keyDown(window,{key:'Escape'});chooseSpanReference('slur:drag-slur');expect(tile.draggable).toBe(false);data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();expect(playbackMockState.lastScore).toEqual(project.score);fireEvent.click(screen.getByRole('button',{name:'upper-note-0 선택'}));fireEvent.click(screen.getByRole('button',{name:'upper-note-4 선택'}),{shiftKey:true});expect(tile.draggable).toBe(false);data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();expect(playbackMockState.lastScore).toEqual(project.score)
+ const{project,tile,node}=await setup();fireEvent.keyDown(window,{key:'n',code:'KeyN'});expect(tile.draggable).toBe(false);let data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();fireEvent.keyDown(window,{key:'Escape'});chooseSpanReference('slur:drag-slur');expect(tile.draggable).toBe(false);data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();expect(playbackMockState.lastScore).toEqual(project.score);fireEvent.click(previewButton('upper-note-0 선택'));fireEvent.click(previewButton('upper-note-4 선택'),{shiftKey:true});expect(tile.draggable).toBe(false);data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(data.setData).not.toHaveBeenCalled();expect(playbackMockState.lastScore).toEqual(project.score)
 })
 it('invalidates a drag when a new document starts',async()=>{
- const{tile,node}=await setup(),data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.dragOver(node,{dataTransfer:data});fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'새 악보 만들기'}));expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument();fireEvent.submit(screen.getByRole('form',{name:'새 악보 만들기'}));await waitFor(()=>expect(screen.queryByRole('dialog',{name:'새 악보 만들기'})).not.toBeInTheDocument());const fresh=structuredClone(playbackMockState.lastScore!);fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(fresh)
+ const{tile,node}=await setup(),data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.dragOver(node,{dataTransfer:data});chooseMenuCommand('파일', '새 악보 만들기');expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument();fireEvent.submit(screen.getByRole('form',{name:'새 악보 만들기'}));await waitFor(()=>expect(screen.queryByRole('dialog',{name:'새 악보 만들기'})).not.toBeInTheDocument());const fresh=structuredClone(playbackMockState.lastScore!);fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(fresh)
 })
 it('retains click-to-toggle on the selected source while leaving a different target untouched',async()=>{
  const{project,tile}=await setup('staccato',true);fireEvent.click(tile);const added=structuredClone(playbackMockState.lastScore!),first=added.parts[0].staves[0].measures[0].voices[0].events[0];if(first.type!=='note')throw Error('Note');expect(first.articulations).toEqual(['tenuto','staccato']);expect(added.parts[1]).toEqual(project.score.parts[1]);fireEvent.click(tile);expect(playbackMockState.lastScore).toEqual(project.score);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(added);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score)
@@ -85,7 +85,7 @@ it('preserves an attached grace group, existing tie and fermata on the dropped h
 it('rejects a hidden neighboring part target in part view and accepts the current part host',async()=>{
  const{project,tile,node}=await setup(),source=project.score.parts[0].staves[0].measures[0].voices[0].events[0]
  chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택',project.score.parts[0].id)
- fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}))
+ chooseMenuCommand('추가', '표기 팔레트 열기')
  let data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data});expect(playbackMockState.lastScore).toEqual(project.score)
  node.dataset.eventId=source.id;node.dataset.measureId=project.score.parts[0].staves[0].measures[0].id
  data=transfer();fireEvent.dragStart(tile,{dataTransfer:data});fireEvent.drop(node,{dataTransfer:data})

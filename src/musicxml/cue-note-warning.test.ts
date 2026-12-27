@@ -1,8 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createCueNoteFixture, createRepeatedCueNoteFixture } from '../testing/cue-note-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
@@ -55,21 +52,7 @@ it('keeps independent visibility loss and all repeated cue source addresses', ()
   expect(new Set(repeated.map(warning => warning.path)).size).toBe(30)
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const available = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!available).each(cases)('validates actual $id cue source and copy against complete offline XSD', options => {
-  const directory = mkdtempSync(join(tmpdir(), 'studio-cue-xsd-'))
-  try {
-    const xml = createCueNoteFixture({ ...options, partCount: 2, targetPart: 2, targetMeasure: 2 })
-    for (const [name, contents] of [['source', xml], ['copy', serializeMusicXml(parseMusicXmlWithReport(xml).score)]]) {
-      const file = join(directory, name + '.musicxml')
-      writeFileSync(file, contents)
-      const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-        encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-      })
-      expect(result.status, result.stderr).toBe(0)
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
+it.skipIf(!xmllintAvailable).each(cases)('validates actual $id cue source and copy against complete offline XSD', options => {
+  const source = createCueNoteFixture({ ...options, partCount: 2, targetPart: 2, targetMeasure: 2 })
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

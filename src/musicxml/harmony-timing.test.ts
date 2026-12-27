@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { parseMusicXml, serializeMusicXml } from './index'
 import { TICKS_PER_QUARTER } from '../score-core'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
@@ -24,8 +23,6 @@ const cases=[
   {kind:'inherited-divisions',source:xml(bar(480,code(480)+quarters(480))+bar(480,note(480)+code(240)+note(480).repeat(3),2,false)),ticks:[q,q*1.5]},
   {kind:'lower-staff',source:xml('<measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'+quarters(1).replaceAll('</type>','</type><staff>1</staff>')+'<backup><duration>4</duration></backup>'+note(1).replace('<octave>4','<octave>3').replace('<voice>1','<voice>5').replace('</type>','</type><staff>2</staff>')+code(0).replace('</harmony>','<staff>2</staff></harmony>')+note(1).repeat(3).replaceAll('<octave>4','<octave>3').replaceAll('<voice>1','<voice>5').replaceAll('</type>','</type><staff>2</staff>')+'</measure>'),ticks:[q]}
 ]
-const schema=resolve('src/musicxml/schema/musicxml-4.0')
-const available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
 it.each(cases)('reads source divisions and current cursor for harmony $kind',({kind,source,ticks})=>{
   const score=parseMusicXml(source)
   expect(score.harmonies?.map(h=>h.tick)).toEqual(ticks)
@@ -46,8 +43,6 @@ it('does not round a source offset to the nearest Studio tick',()=>{
   const score=xml(bar(1,code(1)+quarters(1))).replace('<offset>1</offset>','<offset>0.9999999999999999999</offset>')
   expect(()=>parseMusicXml(score)).toThrow('MusicXML harmony offset을 유효한 tick으로 변환할 수 없습니다.')
 })
-it.skipIf(!available).each(cases)('validates foreign input $kind against the pinned complete XSD',({source})=>{
-  const dir=mkdtempSync(join(tmpdir(),'studio-harmony-time-')),file=join(dir,'input.musicxml')
-  try{writeFileSync(file,source);const r=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}});expect(r.status,r.stderr).toBe(0)}
-  finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(cases)('validates foreign input $kind against the pinned complete XSD', ({source}) => {
+  validateMusicXml({ source })
 })

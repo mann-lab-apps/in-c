@@ -73,24 +73,16 @@ export function buildInsertMeasureBefore(
   return buildInsertMeasure(score, measureId, 'before', createId, inputState)
 }
 
-function buildInsertMeasure(
-  score: Score,
-  measureId: string,
-  placement: 'before' | 'after',
-  createId: (kind: 'event' | 'measure') => string,
-  inputState?: NoteInputState
-): MeasureEditResult | undefined {
-  const location = locateMeasureForEdit(score, measureId)
-
-  if (!location || !hasAlignedMeasures(score)) {
-    return undefined
-  }
-
-  const insertionIndex =
-    placement === 'before' ? location.measureIndex : location.measureIndex + 1
-  const makeMeasure = (source: Measure, voices: Measure['voices']) => createMeasure({
+// Inherit staff attributes and voice IDs, but never copy a pickup, repeat or music.
+export function createEmptyMeasureFrom(
+  source: Measure,
+  voices: Measure['voices'],
+  number: number,
+  createId: (kind: 'event' | 'measure') => string
+): Measure {
+  return createMeasure({
     id: createId('measure'),
-    number: insertionIndex + 1,
+    number,
     clef: { ...source.clef },
     transposition: source.transposition,
     keySignature: { ...source.keySignature },
@@ -106,11 +98,28 @@ function buildInsertMeasure(
       })
     )
   })
+}
+
+function buildInsertMeasure(
+  score: Score,
+  measureId: string,
+  placement: 'before' | 'after',
+  createId: (kind: 'event' | 'measure') => string,
+  inputState?: NoteInputState
+): MeasureEditResult | undefined {
+  const location = locateMeasureForEdit(score, measureId)
+
+  if (!location || !hasAlignedMeasures(score)) {
+    return undefined
+  }
+
+  const insertionIndex =
+    placement === 'before' ? location.measureIndex : location.measureIndex + 1
   let newMeasure: Measure | undefined
   const parts = score.parts.map(part => ({ ...part, staves: part.staves.map(staff => {
     // Attributes follow the music before the insertion, not a later signature change.
     const source = staff.measures[Math.max(0, insertionIndex - 1)]!
-    const inserted = makeMeasure(source, staff.measures[location.measureIndex]!.voices)
+    const inserted = createEmptyMeasureFrom(source, staff.measures[location.measureIndex]!.voices, insertionIndex + 1, createId)
     if (part.id === location.staffAddress.partId && staff.id === location.staffAddress.staffId) newMeasure = inserted
     const measures = [...staff.measures]
     measures.splice(insertionIndex, 0, inserted)
@@ -250,17 +259,29 @@ function buildStructuralCommand(score: Score, nextParts: Part[]): ScoreCommand {
   const oldMeasureIds = new Set(score.parts.flatMap(part => part.staves.flatMap(staff => staff.measures.map(measure => measure.id))))
   const measureIds = new Set(parts.flatMap(part => part.staves.flatMap(staff => staff.measures.map(measure => measure.id))))
   const eventIds = new Set(parts.flatMap(part => part.staves.flatMap(staff => staff.measures.flatMap(measure => measure.voices.flatMap(voice => voice.events.map(event => event.id))))))
-  const primary = parts[0]!.staves[0]!.measures
+  const primary = new Map(parts[0]!.staves[0]!.measures.map(measure => [measure.id, measure.number]))
   // Imported system directions can use ordinal aliases instead of concrete measure IDs.
+  const sharedOwners = new Map<string, string>()
   const aliases = new Map<string, string | undefined>(score.parts[0]!.staves[0]!.measures.map(measure => {
-    const index = primary.findIndex(next => next.id === measure.id)
-    return [`measure-${measure.number}`, index < 0 ? undefined : `measure-${index + 1}`] as const
+    const number = primary.get(measure.id)
+    const alias = number === undefined ? undefined : `measure-${number}`
+    // A different surviving bar can have the new ordinal as its literal ID.
+    // Prefer the original owner's ID in that case, including on removal.
+    const target = alias && measureIds.has(alias) ? measure.id : alias
+    const previousAlias = `measure-${measure.number}`
+    // A previous edit may have stored a shared direction on the primary
+    // bar itself because its ordinal was taken. Restore shared scope as
+    // soon as the new ordinal is free, including after a native reopen.
+    if (target && oldMeasureIds.has(previousAlias) && previousAlias !== measure.id) {
+      sharedOwners.set(measure.id, target)
+    }
+    return [previousAlias, target] as const
   }))
   const reference = (id: string): string | undefined => oldMeasureIds.has(id)
     ? measureIds.has(id) ? id : undefined
     : aliases.has(id) ? aliases.get(id) : id
-  const markings = <T extends { measureId: string }>(items: T[] | undefined) => items?.flatMap(item => {
-    const measureId = reference(item.measureId)
+  const markings = <T extends { measureId: string }>(items: T[] | undefined, shared = false) => items?.flatMap(item => {
+    const measureId = (shared && sharedOwners.get(item.measureId)) || reference(item.measureId)
     return measureId ? [{ ...item, measureId }] : []
   })
   const spans = <T extends { startEventId: string; endEventId: string }>(items: T[] | undefined) => items?.filter(item => eventIds.has(item.startEventId) && eventIds.has(item.endEventId))
@@ -269,9 +290,9 @@ function buildStructuralCommand(score: Score, nextParts: Part[]): ScoreCommand {
   if (score.pedalEvents) commands.push({ type: 'score-pedal-events.update', pedalEvents: markings(score.pedalEvents) })
   if (score.dynamics) commands.push({ type: 'score-dynamics.update', dynamics: markings(score.dynamics) })
   if (score.harmonies) commands.push({ type: 'score-harmonies.update', harmonies: markings(score.harmonies) })
-  if (score.rehearsalMarks) commands.push({ type: 'score-rehearsal-marks.update', rehearsalMarks: markings(score.rehearsalMarks) })
+  if (score.rehearsalMarks) commands.push({ type: 'score-rehearsal-marks.update', rehearsalMarks: markings(score.rehearsalMarks, true) })
   if (score.staffTexts) commands.push({ type: 'score-staff-texts.update', staffTexts: markings(score.staffTexts) })
-  if (score.systemTexts) commands.push({ type: 'score-system-texts.update', systemTexts: markings(score.systemTexts) })
+  if (score.systemTexts) commands.push({ type: 'score-system-texts.update', systemTexts: markings(score.systemTexts, true) })
   if (score.expressionTexts) commands.push({ type: 'score-expression-texts.update', expressionTexts: markings(score.expressionTexts) })
   if (score.hairpins) commands.push({ type: 'score-hairpins.update', hairpins: score.hairpins.filter(span =>
     eventIds.has(span.startEventId) && (span.endTime ? measureIds.has(span.endTime.measureId) : eventIds.has(span.endEventId))) })

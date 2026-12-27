@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { encodeNativeProject } from '../../project/schema'
 import { selectedTextSaveDraftFixture } from '../../testing/selected-text-save-draft-fixture'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { fileAction } from './App.warning-harness'
+import { exportAction } from './App.workspace-harness'
+import { fileStatus } from './App.report-harness'
+import { holdNext } from './App.document-intent-harness'
 
 registerAppTestHooks()
 
@@ -20,34 +24,28 @@ it.each([
   vi.mocked(window.inC.project.open)
     .mockResolvedValueOnce({ filePath: '/fixture/A/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject(previous) })
     .mockResolvedValueOnce({ filePath: '/fixture/B/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject(current) })
-  type CopyResult = Awaited<ReturnType<typeof window.inC.musicXml.exportCopy>>
-  let settleOld!: (result: CopyResult) => void
-  let rejectOld!: (error: Error) => void
-  let settleNew!: (result: CopyResult) => void
   const copy = vi.mocked(window.inC.musicXml.exportCopy)
-  copy
-    .mockImplementationOnce(() => new Promise((resolve, reject) => { settleOld = resolve; rejectOld = reject }))
-    .mockImplementationOnce(() => new Promise(resolve => { settleNew = resolve }))
+  const oldReply = holdNext(copy)
+  const newReply = holdNext(copy)
 
   const { App } = await import('./App')
   render(<App />)
   const load = async (project: typeof previous) => {
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    fireEvent.click(fileAction('프로젝트 열기'))
     await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
   }
   const start = () => {
     openStudioWorkspace('내보내기')
-    const button = screen.getByRole('button', { name: 'MusicXML 내보내기' })
+    const button = exportAction('MusicXML 내보내기')
     expect(button).toBeEnabled()
     fireEvent.click(button)
     return button
   }
-  const status = () => screen.getByRole('status', { name: '편집 및 파일 상태' })
   const finishOld = () => outcome === 'failure'
-    ? rejectOld(new Error('previous copy failed'))
-    : settleOld({ filePath: '/export/a.mxl', fileName: 'a.mxl' })
-  const finishNew = () => settleNew({ filePath: '/export/b.mxl', fileName: 'b.mxl' })
+    ? oldReply.reject(new Error('previous copy failed'))
+    : oldReply.resolve({ filePath: '/export/a.mxl', fileName: 'a.mxl' })
+  const finishNew = () => newReply.resolve({ filePath: '/export/b.mxl', fileName: 'b.mxl' })
 
   await load(previous)
   start()
@@ -63,16 +61,16 @@ it.each([
   if (first === 'old') {
     await act(async () => finishOld())
     expect(button).toBeDisabled()
-    expect(status()).toHaveTextContent('MusicXML 사본을 내보내는 중입니다.')
+    expect(fileStatus()).toHaveTextContent('MusicXML 사본을 내보내는 중입니다.')
     await act(async () => finishNew())
   } else {
     await act(async () => finishNew())
     expect(button).toBeEnabled()
-    expect(status()).toHaveTextContent('b.mxl')
+    expect(fileStatus()).toHaveTextContent('b.mxl')
     await act(async () => finishOld())
   }
   expect(button).toBeEnabled()
-  expect(status()).toHaveTextContent('b.mxl')
-  expect(status()).not.toHaveTextContent(/a\.mxl|previous copy failed/)
+  expect(fileStatus()).toHaveTextContent('b.mxl')
+  expect(fileStatus()).not.toHaveTextContent(/a\.mxl|previous copy failed/)
   expect(playbackMockState.lastScore).toEqual(current.score)
 })

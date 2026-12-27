@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { invalidRecentIndexMessage } from '../../desktop-recent-index'
 import { savedScoreFileUnavailableMessage } from '../../desktop-save-status'
@@ -8,60 +8,71 @@ import { serializeMusicXml } from '../../musicxml'
 import { encodeNativeProject } from '../../project/schema'
 import { selectedTextSaveDraftFixture } from '../../testing/selected-text-save-draft-fixture'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { fileStatus } from './App.report-harness'
+import { fileAction } from './App.warning-harness'
+import { scoreTitleInput } from './App.workspace-harness'
+import { holdNext } from './App.document-intent-harness'
 
 registerAppTestHooks()
 
-const openDocument = async (title: string) => {
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+function queueDocuments(first: string, second: string) {
+  const project = selectedTextSaveDraftFixture('staffTexts', 'change').project
+  return [first, second].map((title, index) => {
+    const directory = index === 0 ? 'A' : 'B'
+    const file = { filePath: `/scores/${directory}/same.chromatics`, fileName: 'same.chromatics' }
+    vi.mocked(window.inC.project.open).mockResolvedValueOnce({
+      ...file, contents: encodeNativeProject({ ...project, score: { ...project.score, title } })
+    })
+    return file
+  })
+}
+
+const openDocument = async (title: string, from: 'start' | 'files' = 'files') => {
+  const open = from === 'start'
+    ? screen.getByRole('button', { name: '프로젝트 열기' })
+    : fileAction('프로젝트 열기')
+  fireEvent.click(open)
   await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(title))
 }
 
 const editTitle = (title: string) => {
-  fireEvent.click(screen.getByRole('button', { name: '악보 제목 수정' }))
-  const input = screen.getByRole('textbox', { name: '악보 제목' })
+  const heading = within(document.querySelector<HTMLElement>('.score-title')!)
+  fireEvent.click(heading.getByRole('button', { name: '악보 제목 수정' }))
+  const input = scoreTitleInput()
   fireEvent.change(input, { target: { value: title } })
   fireEvent.keyDown(input, { key: 'Enter' })
 }
 
-const fileStatus = () => screen.getByRole('status', { name: '편집 및 파일 상태' })
-
 it('allows the first MusicXML save after switching documents before a Native save responds', async () => {
   window.history.replaceState({}, '', '/?fixture=release-test')
-  const project = selectedTextSaveDraftFixture('staffTexts', 'change').project
-  vi.mocked(window.inC.project.open)
-    .mockResolvedValueOnce({ filePath: '/scores/A/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'Old score' } }) })
-    .mockResolvedValueOnce({ filePath: '/scores/B/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'Current score' } }) })
-  type NativeSave = NonNullable<Awaited<ReturnType<typeof window.inC.project.save>>>
-  let finishOld!: (result: NativeSave) => void
-  type MusicXmlSave = NonNullable<Awaited<ReturnType<typeof window.inC.musicXml.save>>>
-  let finishCurrent!: (result: MusicXmlSave) => void
+  queueDocuments('Old score', 'Current score')
   const saveNative = vi.mocked(window.inC.project.save)
   const saveMusicXml = vi.mocked(window.inC.musicXml.save)
-  saveNative.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-  saveMusicXml.mockImplementationOnce(() => new Promise(resolve => { finishCurrent = resolve }))
+  const previousReply = holdNext(saveNative)
+  const currentReply = holdNext(saveMusicXml)
 
   const { App } = await import('./App')
   render(<App />)
   openStudioWorkspace('파일')
   await openDocument('Old score')
-  const native = screen.getByRole('button', { name: '프로젝트 저장' })
+  const native = fileAction('프로젝트 저장')
   fireEvent.click(native)
   await waitFor(() => expect(saveNative).toHaveBeenCalledOnce())
   await openDocument('Current score')
   editTitle('Edited current score')
-  const xml = screen.getByRole('button', { name: 'MusicXML로 저장' })
+  const xml = fileAction('MusicXML로 저장')
   expect(xml).toBeEnabled()
   fireEvent.click(xml)
   await waitFor(() => expect(saveMusicXml).toHaveBeenCalledOnce())
   expect(saveMusicXml.mock.calls[0]![0].contents).toContain('Edited current score')
-  await act(async () => finishOld({ filePath: '/scores/A/same.chromatics', fileName: 'same.chromatics' }))
+  await act(async () => previousReply.resolve({ filePath: '/scores/A/same.chromatics', fileName: 'same.chromatics' }))
   expect(xml).toBeDisabled()
   expect(native).toBeDisabled()
   expect(fileStatus()).toHaveTextContent('MusicXML을 저장하는 중입니다.')
   fireEvent.click(native)
   expect(saveNative).toHaveBeenCalledOnce()
 
-  await act(async () => finishCurrent({ filePath: '/scores/B/same.musicxml', fileName: 'same.musicxml' }))
+  await act(async () => currentReply.resolve({ filePath: '/scores/B/same.musicxml', fileName: 'same.musicxml' }))
   expect(xml).toBeEnabled()
   expect(fileStatus()).toHaveTextContent('same.musicxml')
   expect(window.inC.autosave.clear).not.toHaveBeenCalled()
@@ -69,26 +80,18 @@ it('allows the first MusicXML save after switching documents before a Native sav
 
 it.each([false,true])('late cleanup only rewrites recovery for a newer unsaved edit (newer edit=%s)', async newerEdit => {
   window.history.replaceState({}, '', '/?fixture=release-test')
-  const project = selectedTextSaveDraftFixture('staffTexts', 'change').project
-  const documents = [{ directory: 'A', title: 'Old score' }, { directory: 'B', title: 'Current score' }]
-  for (const { directory, title } of documents) {
-    const file = { filePath: `/scores/${directory}/same.chromatics`, fileName: 'same.chromatics' }
-    vi.mocked(window.inC.project.open).mockResolvedValueOnce({
-      ...file, contents: encodeNativeProject({ ...project, score: { ...project.score, title } })
-    })
+  for (const file of queueDocuments('Old score', 'Current score')) {
     vi.mocked(window.inC.project.save).mockResolvedValueOnce(file)
   }
-  let finishOld!: () => void
-  let finishCurrent!: () => void
   const clear = vi.mocked(window.inC.autosave.clear)
-  clear.mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve }))
-  clear.mockImplementationOnce(() => new Promise(resolve => { finishCurrent = resolve }))
+  const previousReply = holdNext(clear)
+  const currentReply = holdNext(clear)
 
   const { App } = await import('./App')
   render(<App />)
   openStudioWorkspace('파일')
   await openDocument('Old score')
-  const save = screen.getByRole('button', { name: '프로젝트 저장' })
+  const save = fileAction('프로젝트 저장')
   fireEvent.click(save)
   await waitFor(() => expect(clear).toHaveBeenCalledOnce())
   await openDocument('Current score')
@@ -98,7 +101,7 @@ it.each([false,true])('late cleanup only rewrites recovery for a newer unsaved e
   await waitFor(() => expect(clear).toHaveBeenCalledTimes(2))
   if (newerEdit) editTitle('Newer unsaved edit')
 
-  await act(async () => finishOld())
+  await act(async () => previousReply.resolve())
   const write = vi.mocked(window.inC.autosave.write)
   if (newerEdit) {
     expect(write).toHaveBeenCalledOnce()
@@ -107,7 +110,7 @@ it.each([false,true])('late cleanup only rewrites recovery for a newer unsaved e
     expect(write).not.toHaveBeenCalled()
   }
   expect(save).toBeDisabled()
-  await act(async () => finishCurrent())
+  await act(async () => currentReply.resolve())
   expect(save).toBeEnabled()
   if (newerEdit) {
     expect(fileStatus()).toHaveTextContent('저장 중 변경사항은 아직 저장되지 않았습니다.')
@@ -119,25 +122,20 @@ it.each([false,true])('late cleanup only rewrites recovery for a newer unsaved e
 
 
 it.each([false, true])('late success requests cleanup for only the saved document recovery (next score edited=%s)', async editNext => {
-  const project = selectedTextSaveDraftFixture('staffTexts', 'change').project
-  vi.mocked(window.inC.project.open)
-    .mockResolvedValueOnce({ filePath: '/scores/A/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'First score' } }) })
-    .mockResolvedValueOnce({ filePath: '/scores/B/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'Second score' } }) })
-  type Result = NonNullable<Awaited<ReturnType<typeof window.inC.project.save>>>
-  let finish!: (result: Result) => void
+  queueDocuments('First score', 'Second score')
   const save = vi.mocked(window.inC.project.save)
-  save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const saveReply = holdNext(save)
   const write = vi.mocked(window.inC.autosave.write)
 
   const { App } = await import('./App')
   render(<App />)
-  await openDocument('First score')
+  await openDocument('First score', 'start')
   editTitle('Same edited score')
   await waitFor(() => expect(write).toHaveBeenCalledOnce(), { timeout: 3000 })
   const firstId = write.mock.calls[0]![0].recoveryId
   expect(firstId).toEqual(expect.any(String))
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  fireEvent.click(fileAction('프로젝트 저장'))
   await waitFor(() => expect(save).toHaveBeenCalledOnce())
   await openDocument('Second score')
   if (editNext) {
@@ -148,7 +146,7 @@ it.each([false, true])('late success requests cleanup for only the saved documen
 
   const filePath = '/scores/A/same.chromatics'
   const revision = 'committed-source'
-  await act(async () => finish({ filePath, fileName: 'same.chromatics', revision }))
+  await act(async () => saveReply.resolve({ filePath, fileName: 'same.chromatics', revision }))
   expect(window.inC.autosave.clear).toHaveBeenCalledExactlyOnceWith({
     expectedRecoveryId: firstId, savedFile: { filePath, revision, format: 'native' }
   })
@@ -158,17 +156,14 @@ it.each([false, true])('late success requests cleanup for only the saved documen
 
 
 it('saving the current document before its first autosave only requests its own recovery cleanup', async () => {
-  const project = selectedTextSaveDraftFixture('staffTexts', 'change').project
   const filePath = '/scores/B/same.chromatics'
-  vi.mocked(window.inC.project.open)
-    .mockResolvedValueOnce({ filePath: '/scores/A/same.chromatics', fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'First score' } }) })
-    .mockResolvedValueOnce({ filePath, fileName: 'same.chromatics', contents: encodeNativeProject({ ...project, score: { ...project.score, title: 'Second score' } }) })
+  queueDocuments('First score', 'Second score')
   vi.mocked(window.inC.project.save).mockResolvedValue({ filePath, fileName: 'same.chromatics', revision: 'stored' })
   const write = vi.mocked(window.inC.autosave.write)
 
   const { App } = await import('./App')
   render(<App />)
-  await openDocument('First score')
+  await openDocument('First score', 'start')
   editTitle('First unsaved edit')
   await waitFor(() => expect(write).toHaveBeenCalledOnce(), { timeout: 3000 })
   const firstDocument = write.mock.calls[0]![0].recoveryDocumentId
@@ -177,7 +172,7 @@ it('saving the current document before its first autosave only requests its own 
   openStudioWorkspace('파일')
   await openDocument('Second score')
   editTitle('Second saved edit')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+  fireEvent.click(fileAction('프로젝트 저장'))
   await waitFor(() => expect(fileStatus()).toHaveTextContent('same.chromatics에 저장했습니다.'))
   expect(write).toHaveBeenCalledOnce()
   const clear = vi.mocked(window.inC.autosave.clear)
@@ -217,12 +212,9 @@ it.each([
       ...persisted, origin: undefined, contents: serializeMusicXml(project.score)
     })
   }
-  let finishSave!: () => void
-  const save = () => new Promise<typeof persisted>(resolve => {
-    finishSave = () => resolve(persisted)
-  })
-  if (format === 'native') vi.mocked(window.inC.project.save).mockImplementationOnce(save)
-  else vi.mocked(window.inC.musicXml.save).mockImplementationOnce(save)
+  const pendingSave = format === 'native'
+    ? holdNext(window.inC.project.save)
+    : holdNext(window.inC.musicXml.save)
   const verify = vi.mocked(window.inC.verifySavedScoreFile)
   verify.mockRejectedValueOnce(new Error(savedScoreFileUnavailableMessage))
 
@@ -231,16 +223,16 @@ it.each([
   openStudioWorkspace('파일')
   if (openNative) await openDocument(title)
   else {
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+    fireEvent.click(fileAction('MusicXML 가져오기'))
     await waitFor(() => expect(playbackMockState.lastScore?.title).toBe(title))
   }
   editTitle('First edited title')
-  fireEvent.click(screen.getByRole('button', { name: format === 'native' ? '프로젝트 저장' : 'MusicXML로 저장' }))
-  await waitFor(() => expect(finishSave).toBeTypeOf('function'))
+  fireEvent.click(fileAction(format === 'native' ? '프로젝트 저장' : 'MusicXML로 저장'))
+  await waitFor(() => expect(pendingSave.resolve).toBeTypeOf('function'))
   if (newestEdit) editTitle('Newer title before the response')
   const write = vi.mocked(window.inC.autosave.write)
   if (recoveryFailed) write.mockRejectedValueOnce(new Error('Read-only recovery directory'))
-  await act(async () => finishSave())
+  await act(async () => pendingSave.resolve(persisted))
 
   if (recoveryFailed) expect(write).toHaveBeenCalledWith(expect.objectContaining({ musicXmlOrigin: persisted.origin }))
 

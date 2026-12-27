@@ -9,13 +9,6 @@ const platformByDownload = new Map([
   ['in-c-Windows', 'win32'],
   ['in-c-Linux', 'linux']
 ])
-const { values: { 'all-platforms': allPlatforms, 'stage-platform-artifacts': downloadedArtifacts } } = parseArgs({
-  options: {
-    'all-platforms': { type: 'boolean' },
-    'stage-platform-artifacts': { type: 'string' }
-  }
-})
-const releaseDirectory = resolve(process.env.PACKAGE_DIRECTORY || resolve(__dirname, '../release'))
 const artifactNames = platform => desktopPackageInfo(packageJson, platform).artifacts
 
 function verifyArtifactFiles(directory, expectedNames, exact) {
@@ -39,7 +32,7 @@ function verifyArtifactFiles(directory, expectedNames, exact) {
   }
 }
 
-function stagePlatformArtifacts(downloadDirectory) {
+function stagePlatformArtifacts(downloadDirectory, releaseDirectory) {
   const unexpected = readdirSync(downloadDirectory).filter(name => !platformByDownload.has(name))
   if (unexpected.length > 0) {
     throw new Error(`Unexpected platform artifact downloads: ${unexpected.join(', ')}`)
@@ -65,9 +58,24 @@ function stagePlatformArtifacts(downloadDirectory) {
   }
 }
 
-if (downloadedArtifacts !== undefined) {
-  stagePlatformArtifacts(resolve(downloadedArtifacts))
-} else {
-  const platforms = allPlatforms ? [...platformByDownload.values()] : [process.env.PACKAGE_PLATFORM || process.platform]
+function verifyReleaseArtifacts(releaseDirectory, platform, allPlatforms = false) {
+  const platforms = allPlatforms ? [...platformByDownload.values()] : [platform]
   verifyArtifactFiles(releaseDirectory, platforms.flatMap(artifactNames), allPlatforms)
+}
+
+module.exports = { stagePlatformArtifacts, verifyReleaseArtifacts }
+
+if (require.main === module) {
+  const { values: { 'all-platforms': allPlatforms, 'stage-platform-artifacts': downloadedArtifacts } } = parseArgs({
+    options: {
+      'all-platforms': { type: 'boolean' },
+      'stage-platform-artifacts': { type: 'string' }
+    }
+  })
+  const releaseDirectory = resolve(process.env.PACKAGE_DIRECTORY || resolve(__dirname, '../release'))
+  if (downloadedArtifacts !== undefined) {
+    stagePlatformArtifacts(resolve(downloadedArtifacts), releaseDirectory)
+  } else {
+    verifyReleaseArtifacts(releaseDirectory, process.env.PACKAGE_PLATFORM || process.platform, allPlatforms)
+  }
 }

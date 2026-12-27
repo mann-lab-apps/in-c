@@ -1,20 +1,22 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { createMixedWarningReportFixture } from '../../testing/mixed-warning-report-fixture'
 import { parseMusicXml } from '../../musicxml'
 import { decodeNativeProject } from '../../project/schema'
+import { createMixedWarningReportFixture } from '../../testing/mixed-warning-report-fixture'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { fileAction, importMusicXmlFixture } from './App.warning-harness'
+import { scoreButton } from './App.report-harness'
+
 registerAppTestHooks()
+
 async function setup(){
- window.history.replaceState({},'', '/?fixture=release-test')
  const xml=createMixedWarningReportFixture(),score=parseMusicXml(xml)
- vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({filePath:'/fixture/mixed.musicxml',fileName:'mixed.musicxml',contents:xml})
- const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'MusicXML 가져오기'}))
+ await importMusicXmlFixture('mixed.musicxml', xml)
  await waitFor(()=>expect(playbackMockState.lastScore).toEqual(score))
  const event=score.parts[0].staves[0].measures[0].voices[0].events[0]
- fireEvent.click(screen.getByRole('button',{name:event.id+' 선택'}))
+ fireEvent.click(scoreButton(event.id))
  return{score,eventId:event.id,reader:screen.getByRole('group',{name:'MusicXML 경고 상세 목록 읽기'})}
 }
 it('keeps reading navigation away from the selected note and playback',async()=>{
@@ -27,7 +29,7 @@ it('keeps reading navigation away from the selected note and playback',async()=>
 it('retains the explicit reader focus after an older native-save response',async()=>{
  const{score,eventId,reader}=await setup();let finish!:(value:{filePath:string;fileName:string})=>void
  vi.mocked(window.inC.project.save).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
- openStudioWorkspace('파일');const trigger=screen.getByRole('button',{name:'프로젝트 저장'})
+ openStudioWorkspace('파일');const trigger=fileAction('프로젝트 저장')
  act(()=>trigger.focus());fireEvent.click(trigger);await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
  act(()=>reader.focus());expect(reader).toHaveFocus();expect(trigger).toBeDisabled()
  await act(async()=>finish({filePath:'/fixture/owned.chromatics',fileName:'owned.chromatics'}))

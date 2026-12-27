@@ -9,9 +9,12 @@ import {createPianoCommands} from './playback/piano-transport'
 import {createPlaybackTimeline} from './playback/timeline'
 import {createFullMeasureRest,createVoice,pitchToMidi,resolveNotePitch,type Score,type Note} from '../../score-core'
 import {openStudioWorkspace,registerAppTestHooks,playbackMockState,selectedSpanReference} from './App.test-harness'
+import { menuButton, menuItem, previewButton, workspaceButton } from './App.edit-controls-harness'
+import { getScoreCanvas } from './App.workspace-harness'
+import { fileAction } from './App.warning-harness'
 registerAppTestHooks()
 const midi=(score:Score)=>{const m=score.parts[0].staves[0].measures[0],v=m.voices[0];return pitchToMidi(resolveNotePitch(m,v,v.events[0] as Note))}
-async function open(source = createStudioEditingFixture()){window.history.replaceState({},'', '/?fixture=release-test');vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/fixture/keys.chromatics',fileName:'keys.chromatics',contents:encodeNativeProject(source)});const{App}=await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source.score));return source.score}
+async function open(source = createStudioEditingFixture()){window.history.replaceState({},'', '/?fixture=release-test');vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/fixture/keys.chromatics',fileName:'keys.chromatics',contents:encodeNativeProject(source)});const{App}=await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source.score));return source.score}
 it.each(['up','down','ctrl-octave','cmd-octave','diatonic-down'] as const)('MuseScore pitch shortcut %s edits a selected note and undoes exactly',async kind=>{
  const before=await open(),down=kind==='down'||kind==='diatonic-down',octave=kind.includes('octave')
  fireEvent.keyDown(window,{key:down?'ArrowDown':'ArrowUp',code:down?'ArrowDown':'ArrowUp',ctrlKey:kind==='ctrl-octave',metaKey:kind==='cmd-octave',altKey:kind==='diatonic-down',shiftKey:kind==='diatonic-down'})
@@ -31,14 +34,14 @@ it('Alt+Down navigates staff without changing pitch; IME and text fields keep th
  expect(playbackMockState.lastScore).toEqual(before)
  expect(screen.getByTestId('notation-preview')).not.toHaveAttribute('data-selected-event-id','editing-source')
  fireEvent.keyDown(window,{key:'ArrowUp',code:'ArrowUp',isComposing:true});expect(playbackMockState.lastScore).toEqual(before)
- fireEvent.click(screen.getByRole('button',{name:'악보 정보'}));fireEvent.click(screen.getByRole('button',{name:'악보 제목 편집'}));fireEvent.keyDown(screen.getByRole('textbox',{name:'악보 제목'}),{key:'ArrowUp',code:'ArrowUp'});expect(playbackMockState.lastScore).toEqual(before)
+ fireEvent.click(workspaceButton('악보 정보'));fireEvent.click(screen.getByRole('button',{name:'악보 제목 편집'}));fireEvent.keyDown(screen.getByRole('textbox',{name:'악보 제목'}),{key:'ArrowUp',code:'ArrowUp'});expect(playbackMockState.lastScore).toEqual(before)
 })
 
 it('moves by measure in the same voice without adding a measure or an undo step', async () => {
  const source = createStudioEditingFixture()
  source.view = { mode: 'score' }
  const before = await open(source)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const measures = before.parts[0].staves[0].measures
  const startId = measures[0].voices[0].events[0].id
  const nextId = measures[1].voices[0].events[0].id
@@ -78,7 +81,7 @@ it('extends by measure while preserving the anchor and shrinks back to it', asyn
  const nextId = measures[1].voices[0].events[0].id
  const lastId = measures[2].voices[0].events[0].id
  const preview = () => screen.getByTestId('notation-preview')
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  canvas.focus()
  const selectByMeasure = (key: 'ArrowLeft' | 'ArrowRight', modifier: 'ctrlKey' | 'metaKey') =>
    fireEvent.keyDown(canvas, { key, [modifier]: true, shiftKey: true })
@@ -108,8 +111,8 @@ it('stays in the selected voice and stops when the adjacent measure has no event
    }))
  }
  const before = await open(source)
- const canvas = screen.getByLabelText('악보 캔버스')
- fireEvent.click(screen.getByRole('button', { name: 'navigation-voice-two-0 선택' }))
+ const canvas = getScoreCanvas()
+ fireEvent.click(previewButton('navigation-voice-two-0 선택'))
  canvas.focus()
  fireEvent.keyDown(canvas, { key: 'ArrowRight', ctrlKey: true })
  expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id', 'navigation-voice-two-1')
@@ -124,7 +127,7 @@ it('keeps text focus, composition and pending note input out of measure navigati
  const before = await open(project)
  const selected = () => screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
  const original = selected()
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  canvas.focus()
  fireEvent.keyDown(canvas, { key: 'ArrowRight', metaKey: true, isComposing: true })
  expect(selected()).toBe(original)
@@ -134,7 +137,7 @@ it('keeps text focus, composition and pending note input out of measure navigati
  fireEvent.keyDown(canvas, { key: 'ArrowLeft', metaKey: true })
  expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-input-measure-id', cursor!)
  fireEvent.keyDown(canvas, { key: 'Escape' })
- fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
+ fireEvent.click(workspaceButton('악보 정보'))
  fireEvent.click(screen.getByRole('button', { name: '악보 제목 편집' }))
  const input = screen.getByRole('textbox', { name: '악보 제목' })
  expect(fireEvent.keyDown(input, { key: 'ArrowRight', metaKey: true, shiftKey: true })).toBe(true)
@@ -146,7 +149,7 @@ it('shrinks to the original mid-measure note without including earlier notes', a
  const project = createStudioEditingFixture()
  project.view = { mode: 'score' }
  await open(project)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const preview = () => screen.getByTestId('notation-preview')
  canvas.focus()
  fireEvent.keyDown(canvas, { key: 'ArrowRight' })
@@ -164,11 +167,11 @@ it('navigates through dynamics and chord symbols using Alt and the arrow keys', 
  project.score.dynamics = [{ id: 'keyboard-dynamic', measureId, value: 'mf' }]
  project.score.harmonies = [{ id: 'keyboard-chord', measureId, tick: 0, text: 'C7' }]
  const before = await open(project)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  canvas.focus()
  const move = (key: 'ArrowLeft' | 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
- const dynamic = () => screen.getByRole('button', { name: '셈여림 mf 속성 열기' })
- const chord = () => screen.getByRole('button', { name: '코드 심벌 C7 속성 열기' })
+ const dynamic = () => previewButton('셈여림 mf 속성 열기')
+ const chord = () => previewButton('코드 심벌 C7 속성 열기')
  const selectedEvent = () => screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
 
  move('ArrowRight')
@@ -196,10 +199,10 @@ it('visits a hairpin once at its start and continues in either direction', async
    id: 'navigation-hairpin', startEventId: 'editing-source', endEventId: 'editing-fourth', type: 'crescendo'
  }]
  const before = await open(project)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  canvas.focus()
  const move = (key: 'ArrowLeft' | 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
- const chord = () => screen.getByRole('button', { name: '코드 심벌 F7 속성 열기' })
+ const chord = () => previewButton('코드 심벌 F7 속성 열기')
  move('ArrowRight')
  expect(chord()).toHaveAttribute('aria-pressed', 'true')
  move('ArrowRight')
@@ -221,18 +224,18 @@ it('keeps notation navigation in the visible part and leaves text editing and IM
  const initial = measures[0].voices[0].events[0].id
  const final = measures.at(-1)!.voices[0].events.at(-1)!.id
  const before = await open(project)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const selected = () => screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
  const key = { altKey: true, key: 'ArrowRight' }
  canvas.focus()
  expect(selected()).toBe(initial)
  fireEvent.keyDown(canvas, { ...key, isComposing: true })
  expect(selected()).toBe(initial)
- fireEvent.click(screen.getByRole('button', { name: `${final} 선택` }))
+ fireEvent.click(previewButton(`${final} 선택`))
  canvas.focus()
  fireEvent.keyDown(canvas, key)
  expect(selected()).toBe(final)
- fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
+ fireEvent.click(workspaceButton('악보 정보'))
  fireEvent.click(screen.getByRole('button', { name: '악보 제목 편집' }))
  const input = screen.getByRole('textbox', { name: '악보 제목' })
  expect(fireEvent.keyDown(input, { altKey: true, key: 'ArrowLeft' })).toBe(true)
@@ -250,7 +253,7 @@ it('visits a slur that shares its starting note with a hairpin', async () => {
  }]
  project.score.slurs = [{ id: 'shared-slur', startEventId: 'editing-source', endEventId: 'editing-third' }]
  const before = await open(project)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  canvas.focus()
  const move = (key: 'ArrowLeft' | 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
  move('ArrowRight')
@@ -272,11 +275,11 @@ it('visits individual articulations on the same note and deletes only the select
  note.articulations = ['staccato', 'accent']
  source.score.dynamics = undefined
  const before = await open(source)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const preview = screen.getByTestId('notation-preview')
  const move = (key: 'ArrowLeft' | 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
- const staccato = () => screen.getByRole('button', { name: '스타카토 선택' })
- const accent = () => screen.getByRole('button', { name: '악센트 선택' })
+ const staccato = () => previewButton('스타카토 선택')
+ const accent = () => previewButton('악센트 선택')
 
  move('ArrowRight')
  expect(staccato()).toHaveAttribute('aria-pressed', 'true')
@@ -301,7 +304,9 @@ it('visits individual articulations on the same note and deletes only the select
  expect(preview).toHaveAttribute('data-selected-event-id', 'editing-source')
  const after = playbackMockState.lastScore!.parts[0].staves[0].measures[0].voices[0].events
  expect(after).toEqual([{ ...note, articulations: ['staccato'] }, ...events.slice(1)])
+ expect(document.querySelector('.editor-status')).toHaveTextContent('선택한 악센트 기호를 지웠습니다.')
  fireEvent.keyDown(canvas, { key: 'z', code: 'KeyZ', ctrlKey: true })
+ expect(document.querySelector('.editor-status')).not.toHaveTextContent('선택한 악센트 기호를 지웠습니다.')
  expect(playbackMockState.lastScore).toEqual(before)
 })
 
@@ -312,7 +317,7 @@ it('keeps separately stored instances of the same articulation individually sele
  const note = measure.voices[0].events[0] as Note
  note.articulations = ['staccato', 'accent', 'staccato']
  const before = await open(source)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const move = () => fireEvent.keyDown(canvas, { key: 'ArrowRight', altKey: true })
  const staccatos = () => screen.getAllByRole('button', { name: '스타카토 선택' })
  move()
@@ -335,11 +340,11 @@ it('targets the chosen articulation from the Edit menu without offering note cli
  const note = source.score.parts[0].staves[0].measures[0].voices[0].events[0] as Note
  note.articulations = ['staccato', 'accent']
  const before = await open(source)
- fireEvent.click(screen.getByRole('button', { name: '악센트 선택' }))
- fireEvent.click(screen.getByRole('button', { name: '편집' }))
- expect(screen.getByRole('menuitem', { name: '선택 음표·쉼표 잘라내기' })).toBeDisabled()
- expect(screen.getByRole('menuitem', { name: '선택 범위 복사' })).toBeDisabled()
- fireEvent.click(screen.getByRole('menuitem', { name: '선택 악센트 지우기' }))
+ fireEvent.click(previewButton('악센트 선택'))
+ fireEvent.click(menuButton('편집'))
+ expect(menuItem('선택 음표·쉼표 잘라내기')).toBeDisabled()
+ expect(menuItem('선택 범위 복사')).toBeDisabled()
+ fireEvent.click(menuItem('선택 악센트 지우기'))
  expect(playbackMockState.lastScore!.parts[0].staves[0].measures[0].voices[0].events[0])
    .toEqual({ ...note, articulations: ['staccato'] })
  fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true })
@@ -361,7 +366,7 @@ it('visits and edits pause marks individually on notes and rests', async () => {
  voice.events[1] = rest
  const before = await open(source)
  const originalTimeline = createPlaybackTimeline(before)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const preview = screen.getByTestId('notation-preview')
  const move = (key = 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
  const currentScore = () => playbackMockState.lastScore!
@@ -402,8 +407,8 @@ it('visits and edits pause marks individually on notes and rests', async () => {
 
  move('ArrowLeft')
  expect(mark('숨표')).toHaveAttribute('aria-pressed', 'true')
- fireEvent.click(screen.getByRole('button', { name: '편집' }))
- fireEvent.click(screen.getByRole('menuitem', { name: '선택 숨표 지우기' }))
+ fireEvent.click(menuButton('편집'))
+ fireEvent.click(menuItem('선택 숨표 지우기'))
  expect(events()[0]).toEqual({ ...note, breathMark: undefined })
  expect(events()[1]).toEqual(rest)
  undo()
@@ -422,9 +427,9 @@ it('visits each ornament and deletes only that instance while keeping the note a
  note.articulations = ['staccato']
  note.ornaments = ['turn', 'trill']
  const before = await open(source)
- const canvas = screen.getByLabelText('악보 캔버스')
+ const canvas = getScoreCanvas()
  const move = (key = 'ArrowRight') => fireEvent.keyDown(canvas, { key, altKey: true })
- const mark = (label: string) => screen.getByRole('button', { name: label + ' 선택' })
+ const mark = (label: string) => previewButton(label + ' 선택')
  const score = () => playbackMockState.lastScore!
  const noteEvents = (s: Score) => s.parts[0].staves[0].measures[0].voices[0].events
  const onNotes = (s: Score) => {
@@ -458,7 +463,9 @@ it('visits each ornament and deletes only that instance while keeping the note a
  expect(withoutTrill.filter((_, index) => index % 4 === 3).map(command => command.pitch))
    .toEqual(principal.map(command => command.pitch))
  expect(withoutTrill.length).toBeLessThan(originalNotes.length)
+ expect(document.querySelector('.editor-status')).toHaveTextContent('선택한 트릴 기호를 지웠습니다.')
  fireEvent.keyDown(canvas, { key: 'z', code: 'KeyZ', ctrlKey: true })
+ expect(document.querySelector('.editor-status')).not.toHaveTextContent('선택한 트릴 기호를 지웠습니다.')
  expect(onNotes(score())).toEqual(originalNotes)
  expect(originalNotes.length).toBeGreaterThan(1)
  expect(score()).toEqual(before)

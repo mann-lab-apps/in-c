@@ -1,8 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createWorkOpusFixture, workOpusKinds } from '../testing/work-opus-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
@@ -21,15 +18,7 @@ it.each(workOpusKinds)('reports %s collection-link loss while preserving current
   expect(losses.every(warning=>warning.partNumber===undefined&&warning.measureNumber===undefined)).toBe(true)
   if (kind==='attributes') { expect(losses[0].message).toContain('collection.opus.xml?part=1&name=연결'); expect(losses[0].message).toContain('모음 & <검증>') }
 })
-const schema = resolve('src/musicxml/schema/musicxml-4.0'), available = spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-it.skipIf(!available).each(workOpusKinds)('validates actual %s source and normalized copy with pinned full offline XSD', kind => {
-  const dir = mkdtempSync(join(tmpdir(),'studio-work-opus-'))
-  try {
-    const xml = createWorkOpusFixture(kind)
-    for (const [name,bytes] of [['source',xml],['copy',serializeMusicXml(parseMusicXmlWithReport(xml).score)]]) {
-      const file = join(dir,name+'.musicxml');writeFileSync(file,bytes)
-      const checked = spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}})
-      expect(checked.status,checked.stderr).toBe(0)
-    }
-  } finally { rmSync(dir,{recursive:true,force:true}) }
+it.skipIf(!xmllintAvailable).each(workOpusKinds)('validates actual %s source and normalized copy with pinned full offline XSD', kind => {
+  const source = createWorkOpusFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

@@ -2,17 +2,23 @@ import { resolve } from 'node:path'
 
 import react from '@vitejs/plugin-react'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
-import { studioExportFontsPlugin } from './src/build/studio-export-fonts'
+import { notationAlias, studioExportFontsPlugin } from './src/build/studio-export-fonts'
+import { studioManualPlugin } from './src/build/studio-manual'
+
+function desktopTarget() {
+  return {
+    build: { minify: 'esbuild' as const },
+    plugins: [externalizeDepsPlugin()]
+  }
+}
 
 export default defineConfig({
-  main: {
-    plugins: [externalizeDepsPlugin()]
-  },
-  preload: {
-    plugins: [externalizeDepsPlugin()]
-  },
+  main: desktopTarget(),
+  preload: desktopTarget(),
   renderer: {
     root: resolve('src/renderer'),
-    plugins: [react(), studioExportFontsPlugin()]
+    resolve: { alias: [notationAlias] },
+    build: { minify: 'esbuild' },
+    plugins: [react(), studioExportFontsPlugin(), studioManualPlugin()]
   }
 })

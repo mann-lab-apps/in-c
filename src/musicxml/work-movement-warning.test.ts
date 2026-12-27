@@ -1,8 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { workMovementCases, createWorkMovementFixture, type WorkMovementKind } from '../testing/work-movement-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
@@ -35,16 +32,7 @@ it.each(kinds)('reports the actual root-level %s loss without changing title pre
   expect(copy.score).toEqual(actual.score); expect(copy.report.warnings).toEqual([])
   expect(xml).toBe(createWorkMovementFixture(kind))
 })
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const xsdAvailable = spawnSync('xmllint', ['--version'], { encoding:'utf8' }).status === 0
-it.skipIf(!xsdAvailable).each(kinds)('validates %s source and normalized copy with the pinned full offline XSD', kind => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-work-movement-'))
-  try {
-    const source = createWorkMovementFixture(kind), copy = serializeMusicXml(parseMusicXmlWithReport(source).score)
-    for (const [name, bytes] of [['source',source],['copy',copy]]) {
-      const file = join(dir, name + '.musicxml'); writeFileSync(file, bytes)
-      const r = spawnSync('xmllint', ['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file], { encoding:'utf8', env:{ ...process.env, XML_CATALOG_FILES:join(schema,'catalog.xml') } })
-      expect(r.status, r.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive:true, force:true }) }
+it.skipIf(!xmllintAvailable).each(kinds)('validates %s source and normalized copy with the pinned full offline XSD', kind => {
+  const source = createWorkMovementFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

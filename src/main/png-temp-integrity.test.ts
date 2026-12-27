@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { savePngExport } from './png-export'
 import { withPngResolution } from '../image-export/png'
 
-const fault = vi.hoisted(() => ({ folder: '', kind: '' as '' | 'collision' | 'write' | 'chmod' | 'sync' | 'rename',
+const fault = vi.hoisted(() => ({ folder: '', kind: '' as '' | 'collision' | 'write' | 'chmod' | 'sync' | 'rename' | 'reuse',
   injected: false, temporary: '', closed: 0, partial: Buffer.alloc(0) }))
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>()
@@ -51,7 +51,12 @@ vi.mock('node:fs/promises', async importOriginal => {
       if (fault.folder && dirname(String(args[0])) === fault.folder && fault.kind === 'rename' && !fault.injected) {
         fault.injected = true; throw Object.assign(new Error('owned PNG rename failure'), { code: 'EACCES' })
       }
-      return actual.rename(...args)
+      await actual.rename(...args)
+      if (fault.kind === 'reuse' && dirname(String(args[0])) === fault.folder && !fault.injected) {
+        fault.temporary = String(args[0])
+        await actual.writeFile(fault.temporary, 'independent write', { flag: 'wx' })
+        fault.injected = true
+      }
     })
   }
 })
@@ -89,6 +94,15 @@ async function setup(existing = true) {
   }
   return { target, dialogs, next, save, preserve, retry }
 }
+
+it('leaves a newly occupied temporary path alone after committing a PNG', async () => {
+  const env = await setup()
+  fault.kind = 'reuse'
+  await expect(env.save()).resolves.toMatchObject({ filePath: env.target })
+  expect(new Uint8Array(await io.readFile(env.target))).toEqual(env.next)
+  expect(fault.injected).toBe(true)
+  expect(await io.readFile(fault.temporary, 'utf8')).toBe('independent write')
+})
 
 it.each([true, false])('keeps an unowned single-page PNG temp on collision and retries safely (existing=%s)', async existing => {
   const env = await setup(existing); fault.kind = 'collision'

@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createLyricFontFixture, createRepeatedLyricFontFixture, type LyricFontKind } from '../testing/lyric-font-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject, decodeNativeProject } from '../project/schema'
@@ -38,12 +37,7 @@ it('keeps an independent notehead loss and all repeated source paths',()=>{
   const dir=process.env.DDIRORI_LYRIC_FONT_QA_DIR
   if(dir){mkdirSync(dir,{recursive:true});for(const[id,xml]of[['mixed',mixed],['many',many]]){writeFileSync(join(dir,id+'-source.musicxml'),xml,{flag:'wx'});writeFileSync(join(dir,id+'-copy.musicxml'),serializeMusicXml(parseMusicXmlWithReport(xml).score),{flag:'wx'})}}
 })
-const schema=resolve('src/musicxml/schema/musicxml-4.0'),available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-it.skipIf(!available).each(kinds)('validates %s source/copy using complete offline pinned XSD',kind=>{
- const dir=mkdtempSync(join(tmpdir(),'studio-lyric-font-xsd-'))
- try{const xml=createLyricFontFixture(kind);for(const[name,text]of[['source',xml],['copy',serializeMusicXml(parseMusicXmlWithReport(xml).score)]]){
-  const path=join(dir,name+'.musicxml');writeFileSync(path,text)
-  const result=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),path],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}})
-  expect(result.status,result.stderr).toBe(0)
- }}finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(kinds)('validates %s source/copy using complete offline pinned XSD', kind => {
+  const source = createLyricFontFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

@@ -1,8 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createNoteDotVisibilityFixture, createRepeatedNoteDotVisibilityFixture } from '../testing/note-dot-visibility-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
@@ -58,37 +55,11 @@ it('does not mislabel the separate grace appearance limitation as rhythmic-dot d
   expect(host?.type === 'note' && host.graceNotes?.[0]).toMatchObject({ pitch: { step: 'G', octave: 5 }, slash: true })
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const available = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!available)('keeps the mixed repeated fixture in MusicXML note element order', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'studio-dot-mixed-xsd-'))
-  try {
-    const source = createRepeatedNoteDotVisibilityFixture().replace('<type>half</type><dot/>', '<type>half</type><dot/><notehead>none</notehead>')
-    for (const [name, xml] of [['source', source], ['copy', serializeMusicXml(parseMusicXmlWithReport(source).score)]]) {
-      const file = join(directory, name + '.musicxml')
-      writeFileSync(file, xml)
-      const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-        encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-      })
-      expect(result.status, result.stderr).toBe(0)
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
+it.skipIf(!xmllintAvailable)('keeps the mixed repeated fixture in MusicXML note element order', () => {
+  const source = createRepeatedNoteDotVisibilityFixture().replace('<type>half</type><dot/>', '<type>half</type><dot/><notehead>none</notehead>')
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })
-it.skipIf(!available).each(owners)('validates actual %s dotted source and copy against complete offline XSD', owner => {
-  const directory = mkdtempSync(join(tmpdir(), 'studio-dot-xsd-'))
-  try {
-    const source = createNoteDotVisibilityFixture({ owner, partCount: 2, targetPart: 2, targetMeasure: 2 })
-    for (const [name, xml] of [['source', source], ['copy', serializeMusicXml(parseMusicXmlWithReport(source).score)]]) {
-      const file = join(directory, name + '.musicxml')
-      writeFileSync(file, xml)
-      const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-        encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-      })
-      expect(result.status, result.stderr).toBe(0)
-    }
-  } finally {
-    rmSync(directory, { recursive: true, force: true })
-  }
+it.skipIf(!xmllintAvailable).each(owners)('validates actual %s dotted source and copy against complete offline XSD', owner => {
+  const source = createNoteDotVisibilityFixture({ owner, partCount: 2, targetPart: 2, targetMeasure: 2 })
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

@@ -19,8 +19,17 @@ export function resolveRestHeadShift(rest: RestInkBounds, heads: readonly RestIn
 }
 
 /** Render objects only. Preserve clear layouts, pitches, score data and hit ownership. */
-export function clearSameStaffRestHeadCollisions(voices: readonly { voiceId: string; notes: readonly StaveNote[] }[], stave: Stave): number {
+export function clearSameStaffRestHeadCollisions(voices: readonly { voiceId: string; notes: readonly StaveNote[] }[], stave: Stave, separateVoiceRests = false): number {
   if (voices.length < 2) return 0
+  // VexFlow merges simultaneous rests during formatting. A touch editor
+  // needs a separate SVG target per voice before placing the visible ink.
+  if (separateVoiceRests) {
+    for (const voice of voices) {
+      for (const note of voice.notes) {
+        if (note.renderOptions.draw === false && note.isRest()) note.renderOptions.draw = true
+      }
+    }
+  }
   const notes = voices.flatMap(voice => voice.notes.filter(note => note.renderOptions.draw !== false).map(note => ({ note, voiceId: voice.voiceId })))
   notes.forEach(({ note }) => note.setStave(stave))
   const ink = (note: StaveNote): RestInkBounds[] => note.noteHeads.flatMap(head => {

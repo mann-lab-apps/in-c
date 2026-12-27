@@ -1,8 +1,5 @@
 import { expect,it } from 'vitest'
-import { mkdtempSync,writeFileSync,rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve,join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { createXmlCharacterFixture,xmlCharacterCases } from '../testing/xml-character-reference-fixture'
 import { parseMusicXmlWithReport,serializeMusicXml } from './index'
 import { createNativeProject,encodeNativeProject,decodeNativeProject } from '../project/schema'
@@ -20,11 +17,6 @@ it.each(xmlCharacterCases)('interprets valid $id references once and preserves s
  expect(decodeNativeProject(encodeNativeProject(createNativeProject(literalScore))).score).toEqual(literalScore)
  expect(parseMusicXmlWithReport(serializeMusicXml(literalScore)).score).toEqual(literalScore)
 })
-const schema=resolve('src/musicxml/schema/musicxml-4.0'),available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-it.skipIf(!available).each(xmlCharacterCases)('validates $id source/scalar against pinned offline full XSD',example=>{
- const dir=mkdtempSync(join(tmpdir(),'studio-character-xsd-'))
- try{for(const[name,xml]of[['source',createXmlCharacterFixture(example)],['scalar',createXmlCharacterFixture(example,true)]]){
-  const file=join(dir,name+'.musicxml');writeFileSync(file,xml)
-  const result=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}});expect(result.status,result.stderr).toBe(0)
- }}finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(xmlCharacterCases)('validates $id source/scalar against pinned offline full XSD', example => {
+  validateMusicXml({ source: createXmlCharacterFixture(example), scalar: createXmlCharacterFixture(example, true) })
 })

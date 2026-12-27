@@ -21,6 +21,10 @@
     "preview": "env -u ELECTRON_RUN_AS_NODE electron-vite preview",
     "test": "vitest run",
     "test:tools": "node --test \"docs/brand/ddirori-design-system/tools/*.test.mjs\"",
+    "test:musicxml": "vitest run --maxWorkers=2 --silent=passed-only src/musicxml/ src/testing/musicxml-schema.test.ts",
+    "test:warnings": "vitest run --maxWorkers=2 --silent=passed-only src/renderer/src/musicxml-warnings.test.ts src/renderer/src/midi/warnings.test.ts src/renderer/src/App.part-name-display-warning.test.tsx src/renderer/src/App.staff-warnings.test.tsx src/renderer/src/App.words-format-warning.test.tsx src/renderer/src/App.words-position-warning.test.tsx src/renderer/src/App.credit-metadata-warning.test.tsx src/renderer/src/App.work-metadata-warning.test.tsx",
+    "test:report": "vitest run --maxWorkers=2 --silent=passed-only src/renderer/src/App.report- src/renderer/src/App.cancel-save-reader-focus.test.tsx",
+    "test:package": "vitest run --maxWorkers=2 --silent=passed-only scripts/verify-packaged-content.test.mjs scripts/verify-release-artifacts.test.mjs",
     "test:all": "npm test -- --maxWorkers=2 --silent=passed-only && npm run test:tools",
     "verify:mvp": "npm run build && env -u ELECTRON_RUN_AS_NODE electron scripts/verify-single-voice-mvp.cjs",
     "verify:mvp:ci": "npm run build && env -u ELECTRON_RUN_AS_NODE electron --no-sandbox scripts/verify-single-voice-mvp.cjs",
@@ -61,11 +65,6 @@
     "verify:studio-manual": "node scripts/verify-studio-manual.cjs",
     "verify:studio-parity-backlog": "node scripts/verify-studio-parity-backlog.cjs"
   },
-  "dependencies": {
-    "fast-xml-parser": "^5.9.2",
-    "fflate": "0.8.3",
-    "zod": "4.6.7"
-  },
   "devDependencies": {
     "@ddirori/ui": "file:packages/ddirori_web",
     "@electron/asar": "3.4.1",
@@ -79,6 +78,8 @@
     "electron": "^42.11.18",
     "electron-builder": "^26.15.3",
     "electron-vite": "^4.0.0",
+    "fast-xml-parser": "^5.9.2",
+    "fflate": "0.8.3",
     "jsdom": "^29.1.1",
     "lucide-react": "^1.21.0",
     "react": "^19.2.3",
@@ -86,7 +87,8 @@
     "typescript": "^5.9.3",
     "vexflow": "^5.0.0",
     "vite": "^7.2.7",
-    "vitest": "^4.1.9"
+    "vitest": "^4.1.9",
+    "zod": "4.6.7"
   },
   "build": {
     "appId": "com.mannlab.inc",
@@ -185,11 +187,21 @@
         "from": "node_modules",
         "to": "licenses",
         "filter": [
+          "@nodable/entities/README.md",
+          "anynum/LICENSE",
+          "fast-xml-builder/LICENSE",
+          "fast-xml-parser/LICENSE",
+          "fflate/LICENSE",
+          "is-unsafe/LICENSE",
           "lucide-react/LICENSE",
-          "react/LICENSE",
+          "path-expression-matcher/LICENSE",
           "react-dom/LICENSE",
+          "react/LICENSE",
           "scheduler/LICENSE",
-          "vexflow/LICENSE"
+          "strnum/LICENSE",
+          "vexflow/LICENSE",
+          "xml-naming/README.md",
+          "zod/LICENSE"
         ]
       }
     ]

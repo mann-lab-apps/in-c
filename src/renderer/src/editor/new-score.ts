@@ -411,7 +411,8 @@ export function createNewScore(options: NewScoreOptions): Score {
     !options.templateId || options.templateId === 'solo-melody'
 
   return createScore({
-    id: `score-${crypto.randomUUID()}`,
+    // Local tablet previews may run over HTTP without randomUUID.
+    id: `score-${crypto.randomUUID?.() ?? crypto.getRandomValues(new Uint32Array(4)).join('-')}`,
     title: options.title.trim() || '제목 없는 악보',
     composer: options.composer?.trim() || undefined,
     tempo: createTempoMarkingForTimeSignature(tempo, options.timeSignature),

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { fireEvent, screen, within } from '@testing-library/react'
+import { expect, it } from 'vitest'
 import { createNewScore } from './editor/new-score'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
+import { previewButton } from './App.edit-controls-harness'
+import { openPartFixture } from './App.part-output-harness'
+import { expectSaveFromFileTools } from './App.warning-harness'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
 registerAppTestHooks()
 const fields = ['현재 보표 음자리표', '현재 파트 이조'] as const
@@ -14,22 +17,18 @@ async function setup() {
   score.parts.push(createNewScore({ ...options, templateId: 'duet' }).parts[1])
   for (const part of score.parts) for (const staff of part.staves) for (const measure of staff.measures) measure.clef = { sign: 'G', line: 2 }
   const contents = encodeNativeProject(createNativeProject(score)), source = decodeNativeProject(contents).score
-  vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/part-setup-owner.chromatics', fileName: 'part-setup-owner.chromatics', contents })
-  const { App } = await import('./App'); const view = render(<App />)
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await waitFor(() => expect(playbackMockState.lastScore).toEqual(source))
-  fireEvent.click(screen.getByRole('button', { name: '1마디 선택' })); openStudioWorkspace('악보')
+  const { App, view } = await openPartFixture('part-setup-owner.chromatics', contents, source)
+  fireEvent.click(previewButton('1마디 선택')); openStudioWorkspace('악보')
   return { source, App, view }
 }
 function field(label: string) { return within(screen.getByRole('region', { name: '보표와 악기 설정' })).getByRole('combobox', { name: label }) }
 function pending(label: string) { const combo = field(label); fireEvent.click(combo); fireEvent.keyDown(combo, { key: 'ArrowDown' }); expect(combo).toHaveAttribute('aria-expanded', 'true'); return combo }
 function select(source: Awaited<ReturnType<typeof setup>>['source'], part: number, staff: number, measure: number) {
-  fireEvent.click(screen.getByRole('button', { name: part === 0 && staff === 0 ? `${measure + 1}마디 선택` : `${source.parts[part].name} 보표 ${staff + 1} · ${measure + 1}마디 선택` }))
+  fireEvent.click(previewButton(part === 0 && staff === 0 ? `${measure + 1}마디 선택` : `${source.parts[part].name} 보표 ${staff + 1} · ${measure + 1}마디 선택`))
 }
 async function save(expected: Awaited<ReturnType<typeof setup>>['source']) {
-  openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
-  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(expected)
+  openStudioWorkspace('파일')
+  await expectSaveFromFileTools(expected)
 }
 it.each([
   { label: fields[0], part: 0, staff: 1 },

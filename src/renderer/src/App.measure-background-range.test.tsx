@@ -9,6 +9,8 @@ import { createNativeProject, encodeNativeProject } from '../../project/schema'
 import { createMultiMeasureTupletFixture } from '../../testing/multi-measure-tuplet-fixture'
 import { createPracticeLoopFixture } from '../../testing/practice-loop-fixture'
 import { chooseSelectionFilter, openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { menuButton } from './App.edit-controls-harness'
+import { getScoreCanvas } from './App.workspace-harness'
 
 registerAppTestHooks()
 
@@ -22,11 +24,11 @@ const shortcut = (key: string, shiftKey = false) => {
 }
 
 const jump = (key: 'ArrowLeft' | 'ArrowRight', modifier: 'ctrlKey' | 'metaKey' = 'ctrlKey') => {
-  fireEvent.keyDown(screen.getByLabelText('악보 캔버스'), { key, [modifier]: true, shiftKey: true })
+  fireEvent.keyDown(getScoreCanvas(), { key, [modifier]: true, shiftKey: true })
 }
 
 const readPasteMenu = (name: string, reason?: string) => {
-  fireEvent.click(screen.getByRole('button', { name: '편집' }))
+  fireEvent.click(menuButton('편집'))
   const menu = screen.getByRole('menu', { name: '편집' })
   const item = within(menu).getByRole('menuitem', { name })
   if (reason) {
@@ -227,7 +229,7 @@ it('selects the current second-voice measure from the menu and search before key
   const original = score.parts[0].staves[0].measures
   await openScore(score)
 
-  const canvas = screen.getByLabelText('악보 캔버스')
+  const canvas = getScoreCanvas()
   fireEvent.click(within(preview()).getByRole('button', { name: 'peer-source-a 선택' }))
   const menus = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
   fireEvent.click(menus.getByRole('button', { name: '편집' }))
@@ -320,7 +322,7 @@ it('moves two measures through keyboard cut and paste and restores both score an
     fireEvent.click(menus.getByRole('button', { name: '편집' }))
     fireEvent.click(menus.getByRole('menuitem', { name: '현재 마디 선택' }))
   }
-  const canvas = screen.getByLabelText('악보 캔버스')
+  const canvas = getScoreCanvas()
   const move = (key: 'ArrowRight' | 'ArrowLeft') => fireEvent.keyDown(canvas, { key, ctrlKey: true })
 
   currentMeasure()

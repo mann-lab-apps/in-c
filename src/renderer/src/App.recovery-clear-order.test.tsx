@@ -7,6 +7,7 @@ import { serializeMusicXml } from '../../musicxml'
 import { encodeNativeProject } from '../../project/schema'
 import { createPartSpanResetFixture } from '../../testing/part-span-reset-fixture'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { holdNext } from './App.document-intent-harness'
 
 registerAppTestHooks()
 
@@ -31,10 +32,10 @@ it.each([
     vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ ...file, contents: serializeMusicXml(project.score) })
     vi.mocked(window.inC.musicXml.save).mockResolvedValueOnce(file)
   }
-  let finishClear!: () => void
-  vi.mocked(window.inC.autosave.clear).mockImplementationOnce(() => new Promise((resolve, reject) => {
-    finishClear = () => failedCleanup ? reject(new Error(savedScoreFileUnavailableMessage)) : resolve()
-  }))
+  const cleanup = holdNext(window.inC.autosave.clear)
+  const finishClear = () => failedCleanup
+    ? cleanup.reject(new Error(savedScoreFileUnavailableMessage))
+    : cleanup.resolve()
 
   const { App } = await import('./App')
   render(<App />)

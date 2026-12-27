@@ -1,9 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { additionalNotationCases, createAdditionalNotationFixture } from '../testing/additional-notation-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject, decodeNativeProject } from '../project/schema'
@@ -33,14 +29,7 @@ it.each(['control', 'supported-control', 'ornament-control'] as const)('does not
   if (kind === 'ornament-control') expect(warnings).toEqual([expect.objectContaining({ path: 'part[1].measure[1].note[1].notations.ornaments.accidental-mark', message: 'accidental-mark ornament is not imported yet.' })])
   else expect(warnings).toEqual([])
 })
-const schema = resolve('src/musicxml/schema/musicxml-4.0'), available = spawnSync('xmllint', ['--version']).status === 0
-it.skipIf(!available).each(additionalNotationCases)('validates %s source and control using pinned offline full XSD', kind => {
-  const pin = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8')) as { files: { file: string; sha256: string }[] }
-  for (const f of pin.files) expect(createHash('sha256').update(readFileSync(join(schema, f.file))).digest('hex')).toBe(f.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-additional-notation-xsd-'))
-  try { for (const [name, xml] of Object.entries(createAdditionalNotationFixture(kind)).filter(([key]) => key.endsWith('Xml') || key === 'xml')) {
-    const file = join(dir, name + '.musicxml'); writeFileSync(file, xml)
-    const r = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-    expect(r.status, r.stderr).toBe(0)
-  } } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable).each(additionalNotationCases)('validates %s source and control using pinned offline full XSD', kind => {
+  const { xml, controlXml } = createAdditionalNotationFixture(kind)
+  validateMusicXml({ source: xml, control: controlXml })
 })

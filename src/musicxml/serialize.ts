@@ -22,6 +22,7 @@ import {
   collectUnsupportedChordTieWarnings,
   convertOctaveShiftPitches,
   createAlignedTempoMeasureResolver,
+  createGlobalMeasureResolver,
   measureDurationTicks,
   nestedTupletBaseValue,
   shouldDisplayAccidental,
@@ -65,6 +66,7 @@ type SpanDirections = {
 }
 type PrintBreaks = { system: Set<number>; page: Set<number> }
 type NoteBoundaries = {
+  voiceNumber: (measure: Measure, voice: Voice) => number
   slurs: ReadonlyMap<string, { starts?: string[]; stops?: string[] }>
   respelledTieStops: ReadonlySet<string>
 }
@@ -86,9 +88,10 @@ export function musicXmlPrintBreaksKey(score: Score): string {
     [...breaks[kind]].filter(index => index >= 0).sort((a, b) => a - b)))
 }
 
-function createTempoLookup(score: Score) {
+function createTempoLookup(score: Score, resolve: ReturnType<typeof createGlobalMeasureResolver>) {
   if (!score.tempoEvents?.length) return () => undefined
-  const resolveTempo = createAlignedTempoMeasureResolver(score)
+  const resolveTempo = createAlignedTempoMeasureResolver(score, resolve)
+  const numbers = new Map(score.parts[0].staves[0].measures.map(m => [m.id, m.number]))
   const groups = new Map<string, NonNullable<Score['tempoEvents']>>()
   // An alias and a concrete ID can name the same stack of tempo marks.
   // Preserve their order so each part plays the same last mark at a tick.
@@ -102,16 +105,18 @@ function createTempoLookup(score: Score) {
     const id = resolveTempo(measure.id)
     if (!id || id === measure.id) return groups.get(measure.id)
     // Equal printed numbers can refer to different beats after a pickup.
-    return resolveTempo(`measure-${measure.number}`) === id ? groups.get(id) : undefined
+    return numbers.get(id) === measure.number ? groups.get(id) : undefined
   }
 }
 
 export function serializeMusicXml(score: Score): string {
   score = convertOctaveShiftPitches(score, 'performed')
-  const temposAt = createTempoLookup(score)
+  const resolveMeasure = createGlobalMeasureResolver(score)
+  const temposAt = createTempoLookup(score, resolveMeasure)
   const tieErrors = validateTieRelations(score)
   const spanLocations = collectSpanLocations(score)
   const noteBoundaries: NoteBoundaries = {
+    voiceNumber: spanLocations.voiceNumber,
     slurs: createSlurBoundaries(score, spanLocations.events),
     respelledTieStops: new Set(collectTiePairs(score).filter(pair => pair.respellsPitch).map(pair => pair.toEventId))
   }
@@ -163,7 +168,7 @@ export function serializeMusicXml(score: Score): string {
       ...score.parts.map((part, index) =>
         xmlElement(
           'part',
-          buildPartMeasureElements(score, part, noteBoundaries, spanDirections, printBreaks, temposAt),
+          buildPartMeasureElements(score, part, noteBoundaries, spanDirections, printBreaks, temposAt, resolveMeasure),
           {
             '@_id': partIds[index]
           }
@@ -363,7 +368,8 @@ function buildPartMeasureElements(
   noteBoundaries: NoteBoundaries,
   spanDirections: SpanDirections,
   printBreaks: PrintBreaks,
-  temposAt: (measure: Measure) => Score['tempoEvents']
+  temposAt: (measure: Measure) => Score['tempoEvents'],
+  resolveMeasure: ReturnType<typeof createGlobalMeasureResolver>
 ) {
   const primaryStaff = part.staves[0]
   // MusicXML barlines belong to the part's measure,not an individual staff.
@@ -376,6 +382,8 @@ function buildPartMeasureElements(
     buildMeasureElement(
       score,
       part.staves.map((staff) => staff.measures[measureIndex]),
+      resolveMeasure,
+      score.parts[0].staves[0].measures[measureIndex],
       temposAt,
       noteBoundaries,
       part.staves.some((staff) => staff.measures.some((measure) => measure.transposition)),
@@ -392,6 +400,8 @@ function buildPartMeasureElements(
 function buildMeasureElement(
   score: Score,
   measures: Measure[],
+  resolveMeasure: ReturnType<typeof createGlobalMeasureResolver>,
+  scoreMeasure: Measure | undefined,
   temposAt: (measure: Measure) => Score['tempoEvents'],
   noteBoundaries: NoteBoundaries,
   hasTransposition: boolean,
@@ -415,18 +425,31 @@ function buildMeasureElement(
     Boolean(occupiedAtStart || tempoEvents?.some(event => event.tick !== firstTick))
   const pedalOrder = new Map((score.pedalEvents ?? []).map((event, index) => [event, index]))
   const annotations = measures.flatMap((measure, staffIndex) => {
-    // Generic local markings belong to the primary staff, never every part.
+    // After insertion, "measure-2" can be the ID of bar 3. Resolve the
+    // owner once to avoid duplicating its markings on the new bar 2.
     const local = <T extends { measureId: string }>(items: T[] | undefined) =>
-      items?.filter(item => item.measureId === measure.id ||
-        (primaryPart && staffIndex === 0 && item.measureId === `measure-${measure.number}`))
+      items?.filter(item => resolveMeasure(item.measureId) === measure.id)
+    // Ordinal system directions are printed on the first staff of each part.
+    // Keep the concrete owner's column when its printed number changes.
+    const global = <T extends { measureId: string }>(items: T[] | undefined) => {
+      if (staffIndex !== 0 || !items) return undefined
+      const alias = resolveMeasure(`measure-${measure.number}`)
+      return items.filter(({ measureId }) => {
+        if (measureId === measure.id) return true
+        if (scoreMeasure?.number !== measure.number || resolveMeasure(measureId) !== scoreMeasure.id) return false
+        // A colliding ID forces the editor to store this column's concrete ID.
+        const shadowed = alias !== undefined && alias !== scoreMeasure.id
+        return shadowed || /^measure-\d+$/.test(measureId)
+      })
+    }
     const scopedScore: Score = {
       ...score,
       tempo: staffIndex === 0 ? score.tempo : undefined,
       rhythmFeel: staffIndex === 0 ? score.rhythmFeel : undefined,
       tempoEvents: staffIndex === 0 ? tempoEvents : undefined,
       pedalEvents: local(score.pedalEvents),
-      rehearsalMarks: staffIndex === 0 ? score.rehearsalMarks : undefined,
-      systemTexts: staffIndex === 0 ? score.systemTexts : undefined,
+      rehearsalMarks: global(score.rehearsalMarks),
+      systemTexts: global(score.systemTexts),
       harmonies: local(score.harmonies), staffTexts: local(score.staffTexts),
       expressionTexts: local(score.expressionTexts), dynamics: local(score.dynamics)
     }
@@ -453,7 +476,7 @@ function buildMeasureElement(
           tempoCursor
         }
       }),
-      ...buildMeasureHarmonies(scopedScore, measure).map(harmony => ({
+      ...buildMeasureHarmonies(scopedScore).map(harmony => ({
         element: xmlElement('harmony', { ...harmony, ...staff }), pedal: undefined, tempoCursor: undefined
       }))
     ]
@@ -589,7 +612,7 @@ function buildMeasurePlaybackElements(
         event,
         measure,
         voice,
-        readScoreVoiceNumber(voice.id),
+        noteBoundaries.voiceNumber(measure, voice),
         staffNumber,
         tupletBoundariesByVoice.get(voice.id)?.get(event.id),
         noteBoundaries.slurs.get(event.id),
@@ -615,9 +638,8 @@ function buildMeasurePlaybackElements(
   })
 }
 
-function buildMeasureHarmonies(score: Score, measure: Measure) {
+function buildMeasureHarmonies(score: Score) {
   return (score.harmonies ?? [])
-    .filter((harmony) => matchesMeasureReference(harmony.measureId, measure))
     .map((source) => {
       const harmony = inferHarmonyStructure(source)
       if (!harmony.root || !harmony.kind || !musicXmlHarmonyKinds.has(harmony.kind)) {
@@ -687,26 +709,17 @@ function buildMeasureDirections(score: Score, measure: Measure, spanDirections: 
       sound: { '@_damper-pedal': Number((event.value * 100 / 127).toFixed(6)) }
     })),
     ...(score.rehearsalMarks ?? [])
-      .filter((mark) => matchesMeasureReference(mark.measureId, measure))
       .map((mark) => buildRehearsalDirection(mark.text)),
     ...(score.staffTexts ?? [])
-      .filter((text) => matchesMeasureReference(text.measureId, measure))
       .map((text) => buildStaffTextDirection(text.text)),
     ...(score.systemTexts ?? [])
-      .filter((text) => matchesMeasureReference(text.measureId, measure))
       .map((text) => buildSystemTextDirection(text.text)),
     ...(score.expressionTexts ?? [])
-      .filter((text) => matchesMeasureReference(text.measureId, measure))
       .map((text) => buildExpressionTextDirection(text.text, text.tick)),
     ...(score.dynamics ?? [])
-      .filter((dynamic) => matchesMeasureReference(dynamic.measureId, measure))
       .map((dynamic) => buildDynamicDirection(dynamic.value)),
     ...spans
   ]
-}
-
-function matchesMeasureReference(measureId: string, measure: Measure): boolean {
-  return measureId === measure.id || measureId === `measure-${measure.number}`
 }
 
 function buildRhythmFeelDirection(rhythmFeel: RhythmFeelMarking) {
@@ -904,6 +917,29 @@ function buildMeasureBarlines(measure: Measure, volta: Measure['volta']) {
   ]
 }
 
+// Studio numbers voices per staff. Readers that group voices per part may
+// reorder even the upper staff when a lower staff reuses a number. Choose a
+// stable block across all measures, including bars with missing voices.
+function staffVoiceOffsets(part: Score['parts'][number]): number[] {
+  if (part.staves.length < 2) return []
+  const numbers = part.staves.map(staff => {
+    const ids = new Set<number>()
+    for (const bar of staff.measures) {
+      for (const voice of bar.voices) ids.add(readScoreVoiceNumber(voice.id))
+    }
+    return [...ids]
+  })
+  // Only the ordinary four local slots have a reversible block mapping
+  // in preferredStaffVoiceNumber. Keep extended numbering unchanged.
+  if (numbers.some(ids => ids.some(id => id < 1 || id > 4))) return []
+  const used = new Set<number>()
+  return numbers.map((ids, index) => {
+    const offset = ids.some(id => used.has(id)) ? 4 * index : 0
+    for (const id of ids) used.add(id + offset)
+    return offset
+  })
+}
+
 function collectSpanLocations(score: Score) {
   type MeasureLocation = {
     measure: Measure
@@ -914,8 +950,10 @@ function collectSpanLocations(score: Score) {
   type EventLocation = MeasureLocation & { event: VoiceEvent; voice: Voice; eventOrder: number }
   const events = new Map<string, EventLocation>()
   const measures = new Map<string, MeasureLocation>()
+  const offsets = new Map<Measure, number>()
   let eventOrder = 0
   for (const [partIndex, part] of score.parts.entries()) {
+    const staffOffsets = staffVoiceOffsets(part)
     const measureCount = Math.max(0, ...part.staves.map(staff => staff.measures.length))
     // Match the writer's measure, staff, voice and event order, including
     // backups in multi-voice parts. Grace and chord members stay with a host.
@@ -923,6 +961,7 @@ function collectSpanLocations(score: Score) {
       for (const [staffIndex, staff] of part.staves.entries()) {
         const measure = staff.measures[measureIndex]
         if (!measure) continue
+        if (staffOffsets[staffIndex]) offsets.set(measure, staffOffsets[staffIndex])
         const location = { measure, measureIndex, partIndex, staffKey: `${partIndex}:${staffIndex}` }
         measures.set(measure.id, location)
         for (const voice of sortScoreVoices(measure.voices)) {
@@ -933,7 +972,9 @@ function collectSpanLocations(score: Score) {
       }
     }
   }
-  return { events, measures }
+  const voiceNumber = (measure: Measure, voice: Voice) =>
+    readScoreVoiceNumber(voice.id) + (offsets.get(measure) ?? 0)
+  return { events, measures, voiceNumber }
 }
 
 function createSpanDirections(score: Score, locations: ReturnType<typeof collectSpanLocations>, partIds: string[]): SpanDirections {
@@ -995,7 +1036,7 @@ function createSpanDirections(score: Score, locations: ReturnType<typeof collect
           : buildOctaveShiftDirection(span.type as NonNullable<Score['octaveShifts']>[number]['type'], stop ? 'stop' : 'start')
         const marker = Object.values(direction['direction-type'])[0] as Record<string, unknown>
         if (number !== undefined && number !== 1) marker['@_number'] = number
-        const voice = readScoreVoiceNumber(stop ? endVoice.id : start.voice.id)
+        const voice = locations.voiceNumber(anchor.measure, stop ? endVoice : start.voice)
         if (kind === 'octaveShifts') {
           // Some consumers read octave changes from the current cursor. Keep
           // the start before any grace notes and the stop after the full chord.

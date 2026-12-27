@@ -7,19 +7,21 @@ vi.mock('./notation/note-pointer-owner',()=>({resolveNotePointerOwner:resolveOwn
 import {createPracticeLoopFixture} from '../../testing/practice-loop-fixture'
 import {createNativeProject,encodeNativeProject} from '../../project/schema'
 import {playbackMockState,registerAppTestHooks} from './App.test-harness'
+import { dockButton } from './App.edit-controls-harness'
+import { paletteTransfer as transfer } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 // Resolve the current public surface after workspace/document remounts; never cache old fields.
 const hvPreview = () => within(screen.getByTestId('notation-preview'))
 const hvPaletteFamily = () => within(screen.getByRole('region', { name: '장식음 팔레트' }))
 import {readPaletteEventInk} from './notation/palette-event-ink'
 registerAppTestHooks()
-function transfer(){const a:Record<string,string>={};return{effectAllowed:'none',dropEffect:'none',get types(){return Object.keys(a)},setData:(t:string,v:string)=>{a[t]=v},getData:(t:string)=>a[t]??''}}
 async function setup(kind:'ornament'|'articulation'|'dynamic'){
  window.history.replaceState({},'','/?fixture=release-test');const score=createPracticeLoopFixture(),bar=score.parts[0].staves[0].measures[1],other=score.parts[1].staves[0].measures[0],target=bar.voices[0].events[0],foreign=other.voices[0].events[0],first=score.parts[0].staves[0].measures[0].voices[0].events[0]
  score.dynamics=[{id:'ink-target',measureId:bar.id,value:'p'},{id:'ink-foreign',measureId:other.id,value:'p'}]
  const project=createNativeProject(score);vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'ink.chromatics',filePath:'/fixture/ink.chromatics',contents:encodeNativeProject(project)})
- const{App}=await import('./App');render(<App/>);fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score));fireEvent.click(hvPreview().getByRole('button',{name:first.id+' 선택'}));fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}))
- const family={ornament:'장식음',articulation:'표현 기호',dynamic:'셈여림'}[kind],name={ornament:'트릴 적용 또는 해제',articulation:'스타카토 적용 또는 해제',dynamic:'f 셈여림 적용'}[kind];if(!screen.queryByRole('button',{name}))fireEvent.click(screen.getByRole('button',{name:family}));const tile=screen.getByRole('button',{name})
+ const{App}=await import('./App');render(<App/>);chooseMenuCommand('파일', '프로젝트 열기');await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score));fireEvent.click(hvPreview().getByRole('button',{name:first.id+' 선택'}));chooseMenuCommand('추가', '표기 팔레트 열기')
+ const family={ornament:'장식음',articulation:'표현 기호',dynamic:'셈여림'}[kind],name={ornament:'트릴 적용 또는 해제',articulation:'스타카토 적용 또는 해제',dynamic:'f 셈여림 적용'}[kind];if(!screen.queryByRole('button',{name}))fireEvent.click(dockButton('팔레트', family));const tile=dockButton('팔레트', name)
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');screen.getByTestId('notation-preview').append(svg)
  const node=(event:typeof target,measure:typeof bar,part:typeof score.parts[number])=>{const g=document.createElementNS('http://www.w3.org/2000/svg','g');g.classList.add('notation-event','vf-stavenote');g.setAttribute('role','button');Object.assign(g.dataset,{eventId:event.id,measureId:measure.id,partId:part.id,staffId:part.staves[0].id,voiceId:measure.voices[0].id});g.innerHTML='<g class="vf-notehead"><text>head</text></g>';g.getBoundingClientRect=()=>({x:10,y:10,width:20,height:20,left:10,top:10,right:30,bottom:30,toJSON(){}});svg.append(g);return g}
  const actual=node(target,bar,score.parts[0]),cover=node(foreign,other,score.parts[1]),address={partId:score.parts[0].id,staffId:score.parts[0].staves[0].id,measureId:bar.id,voiceId:bar.voices[0].id};return{project,tile,actual,cover,target,foreign,address}

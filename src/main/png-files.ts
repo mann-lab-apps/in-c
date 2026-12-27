@@ -1,7 +1,8 @@
-import { access, open, rename, rm, mkdir, rmdir, stat, type FileHandle } from 'node:fs/promises'
+import { access, open, rm, mkdir, rmdir, stat, type FileHandle } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { replaceFromTemporary, writeAndSync } from './file-operations'
 import { pngDimensions, validatePngExport, type PngPage } from '../image-export/png'
 import { resolveOutputFileTarget } from './output-file-target'
 
@@ -18,17 +19,7 @@ export async function savePngFile(filePath: string, bytes: Uint8Array): Promise<
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   const temporary = join(dirname(target), `.studio-png-${randomUUID()}.tmp`)
-  let created = false
-  try {
-    const handle = await open(temporary,'wx',0o600)
-    created = true
-    try {
-      await handle.writeFile(bytes)
-      if (existingMode !== undefined) await handle.chmod(existingMode)
-      await handle.sync()
-    } finally { await handle.close() }
-    await rename(temporary,target)
-  } finally { if (created) await rm(temporary,{force:true}) }
+  await replaceFromTemporary(temporary, target, handle => writeAndSync(handle, bytes, existingMode))
 }
 
 export async function savePngBatch(parent: string, name: string, input: PngPage[],

@@ -23,7 +23,7 @@ interface Props {
   onTimingXml?: () => void
   png: {
     busy: boolean; disabled: boolean; scope: 'all' | 'page'; page: string; dpi: 150 | 300
-    message?: string; hint: string
+    message?: string; hint: string; inputHint?: string
     details?: ReactNode
     onScope: (value: 'all' | 'page') => void; onPage: (value: string) => void
     onDpi: (value: 150 | 300) => void; onSave: () => void
@@ -38,6 +38,7 @@ const expandedXmlHint = '도돌이표·볼타·반복 이동을 현재 재생 �
 export function StudioExportTools(props: Props) {
   const xmlHint = `${props.xmlHint}. 도돌이표·볼타와 반복 이동 표지를 유지합니다.`
   const pdfHint = [props.pdfHint, props.copySourceHint].filter(Boolean).join(' ')
+  const pngHint = [props.png.hint, props.png.inputHint].filter(Boolean).join(' ')
   const midiHint = ['현재 악보 보기 또는 선택 파트보를 MIDI 파일로 내보내기', props.copySourceHint].filter(Boolean).join(' ')
   return <section className="studio-export-tools ddirori" aria-label="내보내기 작업"
     data-theme={props.theme} data-density="compact"
@@ -50,8 +51,9 @@ export function StudioExportTools(props: Props) {
         (event.key === 'Enter' || event.key === ' ')) event.stopPropagation()
     }}>
     <Group label="파일 형식">
-      <Tooltip text={props.png.hint}>
-        <Button kind="secondary" aria-label="PNG 내보내기" busy={props.png.busy} disabled={props.png.disabled || props.png.busy} onClick={props.png.onSave}>
+      <Tooltip text={pngHint}>
+        <Button kind="secondary" aria-label="PNG 내보내기" aria-description={props.png.inputHint}
+          busy={props.png.busy} disabled={props.png.disabled || props.png.busy} onClick={props.png.onSave}>
           <span className="studio-export-tools__command"><FileImage aria-hidden="true" size={18} strokeWidth={1.75}/><span>PNG</span></span>
         </Button>
       </Tooltip>
@@ -93,7 +95,7 @@ export function StudioExportTools(props: Props) {
       </Text>
     </Group> : null}
     <Group label="PNG 출력 설정">
-      <Select label="PNG 페이지" value={props.png.scope} disabled={props.png.busy}
+      <Select label="PNG 페이지" value={props.png.scope} disabled={props.png.busy} help={props.png.inputHint}
         options={[{value:'all',label:'전체 페이지'},{value:'page',label:'페이지 선택'}]}
         onChange={value=>props.png.onScope(value)}/>
       {props.png.scope === 'page' ? <Input label="PNG 페이지 번호" type="number" min={1} step={1} value={props.png.page} disabled={props.png.busy}

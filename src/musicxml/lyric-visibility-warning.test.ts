@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createLyricVisibilityFixture, createRepeatedLyricVisibilityFixture, type LyricVisibilityKind } from '../testing/lyric-visibility-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject, decodeNativeProject } from '../project/schema'
@@ -16,8 +15,6 @@ const cases: {kind:LyricVisibilityKind; hidden:number[]}[] = [
   {kind:'note-visible-override',hidden:[]}, {kind:'note-print-lyric-override',hidden:[]},
   {kind:'default',hidden:[]}, {kind:'explicit-visible',hidden:[]}, {kind:'no-lyrics',hidden:[]}
 ]
-const available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-const schema=resolve('src/musicxml/schema/musicxml-4.0')
 
 it.each(cases)('diagnoses only effective hidden text for $kind and preserves music/native/copy',({kind,hidden})=>{
   const xml=createLyricVisibilityFixture(kind)
@@ -51,18 +48,9 @@ it.each(cases)('diagnoses only effective hidden text for $kind and preserves mus
   if(dir){mkdirSync(dir,{recursive:true});writeFileSync(join(dir,kind+'-source.musicxml'),xml,{flag:'wx'});writeFileSync(join(dir,kind+'-copy.musicxml'),copy,{flag:'wx'});writeFileSync(join(dir,kind+'-native.chromatics'),encodeNativeProject(createNativeProject(score)),{flag:'wx'})}
 })
 
-it.skipIf(!available).each(cases)('validates $kind source/copy using complete offline pinned MusicXML4 XSD',({kind})=>{
-  const dir=mkdtempSync(join(tmpdir(),'studio-lyric-visibility-xsd-'))
-  try {
-    const xml=createLyricVisibilityFixture(kind)
-    for(const[name,text]of[['source',xml],['copy',serializeMusicXml(parseMusicXmlWithReport(xml).score)]]) {
-      const file=join(dir,name+'.musicxml');writeFileSync(file,text)
-      const result=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{
-        encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}
-      })
-      expect(result.status,result.stderr).toBe(0)
-    }
-  } finally {rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(cases)('validates $kind source/copy using complete offline pinned MusicXML4 XSD', ({kind}) => {
+  const source = createLyricVisibilityFixture(kind)
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })
 
 it('keeps every repeated hidden verse and distinct source identity',()=>{

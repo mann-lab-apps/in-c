@@ -3,6 +3,9 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { getScoreCanvas } from './App.workspace-harness'
+import { previewButton } from './App.edit-controls-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 registerAppTestHooks()
 it.each(['menu-selection', 'menu-tuplet', 'search-selection'] as const)(
@@ -11,7 +14,7 @@ it.each(['menu-selection', 'menu-tuplet', 'search-selection'] as const)(
     const { App } = await import('./App'); render(<App />)
     const preview = screen.getByTestId('notation-preview')
     const rest = preview.getAttribute('data-all-event-pitches')!.split(',').filter(v => v.endsWith(':rest')).at(-1)!.split(':')[4]
-    fireEvent.click(screen.getByRole('button', { name: `${rest} 선택` }))
+    fireEvent.click(previewButton(`${rest} 선택`))
     if (mode === 'menu-tuplet') {
       fireEvent.click(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' }))
       fireEvent.click(screen.getByRole('button', { name: /셋잇단음표 적용 또는 입력 준비/ }))
@@ -23,13 +26,11 @@ it.each(['menu-selection', 'menu-tuplet', 'search-selection'] as const)(
     const selected = preview.getAttribute('data-selected-event-id')
     const active = document.querySelector('.studio-input-context')!.getAttribute('data-input-active')
     if (mode === 'search-selection') {
-      fireEvent.click(screen.getByRole('button', { name: '도구' }))
-      fireEvent.click(screen.getByRole('menuitem', { name: '명령 검색' }))
+      chooseMenuCommand('도구', '명령 검색')
       fireEvent.change(screen.getByRole('searchbox', { name: '명령 찾기' }), { target: { value: '총보·파트보 보기' } })
       fireEvent.click(screen.getByRole('button', { name: '보기 · 총보·파트보 보기' }))
     } else {
-      fireEvent.click(screen.getByRole('button', { name: '보기' }))
-      fireEvent.click(screen.getByRole('menuitem', { name: '총보·파트보 보기' }))
+      chooseMenuCommand('보기', '총보·파트보 보기')
     }
     const control = await screen.findByRole('combobox', { name: '악보 보기' })
     await waitFor(() => expect(control).toHaveFocus())
@@ -44,8 +45,7 @@ it.each(['menu-selection', 'menu-tuplet', 'search-selection'] as const)(
     if (mode === 'menu-tuplet') expect(document.querySelector('.editor-status')).toHaveTextContent('셋잇단음표 1/3')
     expect(window.inC.project.save).not.toHaveBeenCalled()
     expect(playbackMockState.play).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('button', { name: '형식' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: '악보 설정' }))
+    chooseMenuCommand('형식', '악보 설정')
     expect(await screen.findByRole('textbox', { name: '현재 파트 이름' })).toBeVisible()
     expect(screen.getAllByRole('combobox', { name: '악보 보기' })).toHaveLength(1)
     expect(playbackMockState.lastScore).toEqual(source)
@@ -54,12 +54,11 @@ it.each(['menu-selection', 'menu-tuplet', 'search-selection'] as const)(
 it.each(['closed', 'open', 'composing'] as const)('respects score-view keyboard ownership: %s', async mode => {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const { App } = await import('./App'); render(<App />)
-  fireEvent.click(screen.getByRole('button', { name: '보기' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: '총보·파트보 보기' }))
+  chooseMenuCommand('보기', '총보·파트보 보기')
   const control = await screen.findByRole('combobox', { name: '악보 보기' })
   await waitFor(() => expect(control).toHaveFocus())
   const source = structuredClone(playbackMockState.lastScore!)
-  const canvas = screen.getByLabelText('악보 캔버스')
+  const canvas = getScoreCanvas()
   canvas.scrollIntoView = vi.fn()
   if (mode === 'open') fireEvent.click(control)
   act(() => control.focus())

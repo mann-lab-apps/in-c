@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Dialog, Input, Text } from '@ddirori/ui'
-import { manualChapters, manualVersion, resolveManualLink, searchManual, shortcutMarkdown } from './studio-manual'
+import { manualChapters, manualVersion, resolveManualLink, searchManual } from './studio-manual'
 import practiceXml from '../../../docs/product/studio-manual/examples/manual-practice.musicxml?raw'
 import './studio-manual.css'
 
@@ -99,7 +99,7 @@ export function StudioManual({ theme, onClose }: { theme: 'light' | 'dark'; onCl
             <div className="studio-manual__results">{results.map((section, index) => <Button key={`${section.file}:${section.anchor}:${index}`} kind="secondary" onClick={() => go(section.chapterId, section.anchor)}>
               <Text as="span" variant="caption">{section.chapterTitle}</Text><Text as="span" variant="label">{section.title}</Text>
             </Button>)}</div>
-          </> : <ManualMarkdown text={chapter.id === 'shortcuts' ? shortcutMarkdown : chapter.content} link={link} />}
+          </> : <ManualMarkdown text={chapter.content} link={link} />}
         </article>
       </div>
     </Dialog>

@@ -1,7 +1,8 @@
-import { access, open, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { access, readFile, realpath, rename, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { createFileQueue, replaceFromTemporary, writeAndSync } from './file-operations'
 import { decodeNativeProject, encodeNativeProject, MAX_PROJECT_BYTES, type NativeProject } from '../project/schema'
 import { resolveOutputFileTarget } from './output-file-target'
 import { assertSaveTargetUnchanged, fileRevision, readSaveTarget, unreadableSaveTargetConflict } from './file-revision'
@@ -26,7 +27,7 @@ export async function readNativeProjectFile(filePath: string): Promise<NativePro
 export class NativeProjectFileSession {
   private readonly writable = new Set<string>()
   private readonly revisions = new Map<string, string>()
-  private pendingIO: Promise<void> = Promise.resolve()
+  private readonly enqueue = createFileQueue()
 
   constructor(
     private readonly backup: (filePath: string) => Promise<unknown>,
@@ -65,12 +66,6 @@ export class NativeProjectFileSession {
     })
   }
 
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.pendingIO.then(operation)
-    this.pendingIO = result.then(() => {}, () => {})
-    return result
-  }
-
   private async replace(filePath: string, path: string, contents: string, expectedRevision?: string): Promise<string> {
     const before = await readSaveTarget(path)
     // A read that was ignored by the editor may have updated the path cache.
@@ -91,22 +86,12 @@ export class NativeProjectFileSession {
     // The selected filename can already fill the filesystem's component limit.
     // Keep the atomic temporary file in the same directory without appending to it.
     const temporary = join(dirname(path), `.chromatics-${randomUUID()}.tmp`)
-    let created = false
-    try {
-      const handle = await open(temporary, 'wx', 0o600)
-      created = true
-      try {
-        await handle.writeFile(contents, 'utf8')
-        if (before) await handle.chmod(Number(before.mode & 0o777n))
-        await handle.sync()
-      } finally { await handle.close() }
-      await this.backup(path)
-      await assertSaveTargetUnchanged(filePath, path, before, changedOnDisk)
-      await this.replaceFile(temporary, path)
-    } catch (error) {
-      if (created) await rm(temporary, { force: true }).catch(() => undefined)
-      throw error
-    }
+    const mode = before && Number(before.mode & 0o777n)
+    await replaceFromTemporary(temporary, path, handle => writeAndSync(handle, contents, mode), async (from, to) => {
+      await this.backup(to)
+      await assertSaveTargetUnchanged(filePath, to, before, changedOnDisk)
+      await this.replaceFile(from, to)
+    })
     const revision = fileRevision(contents)
     this.revisions.set(path, revision)
     return revision

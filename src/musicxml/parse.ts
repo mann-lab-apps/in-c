@@ -197,6 +197,13 @@ export function parseMusicXml(xml: string): Score {
   return parseMusicXmlDocument(parseMusicXmlString(xml))
 }
 
+// Keep import provenance out of the score and its interchange formats.
+export function parseMusicXmlWithHairpinReview(xml: string) {
+  const review: string[] = []
+  const score = parseMusicXmlDocument(parseMusicXmlString(xml), review)
+  return { score, review }
+}
+
 export function parseMusicXmlWithReport(xml: string): {
   score: Score
   report: MusicXmlImportReport
@@ -550,7 +557,7 @@ function directionAnchor(direction: XmlNode, measure: Measure | undefined, allow
   return anchor
 }
 
-function parseMusicXmlDocument(document: XmlNode): Score {
+function parseMusicXmlDocument(document: XmlNode, review?: string[]): Score {
   const root = readNode(document, 'score-partwise')
   const parts = toArray(root.part as XmlNode | XmlNode[] | undefined)
   indexSourceMeasureNumbers(parts)
@@ -594,7 +601,7 @@ function parseMusicXmlDocument(document: XmlNode): Score {
   }
   importPlaybackNavigation(parts, parsedParts)
   const systemTexts = readSystemTexts(primaryMeasureNodes)
-  const markings = readPartStaffMarkings(parts, parsedParts)
+  const markings = readPartStaffMarkings(parts, parsedParts, review)
   const physicalPageSetup = readMusicXmlPageDefaults(root).pageSetup
   const layoutBreaks = readLayoutBreaks(primaryMeasureNodes, parsedParts[0]?.staves[0]?.measures ?? [])
 
@@ -745,7 +752,7 @@ function readLayoutBreaks(nodes: XmlNode[], measures: Measure[]): Score['layout'
   } : undefined
 }
 
-function readPartStaffMarkings(partNodes: XmlNode[], parts: Score['parts']) {
+function readPartStaffMarkings(partNodes: XmlNode[], parts: Score['parts'], review?: string[]) {
   type Markings = Pick<Score, 'harmonies' | 'staffTexts' | 'expressionTexts' | 'dynamics' | 'hairpins' | 'slurs' | 'octaveShifts'>
   const result: Markings = {}
   parts.forEach((part, partIndex) => {
@@ -770,7 +777,7 @@ function readPartStaffMarkings(partNodes: XmlNode[], parts: Score['parts']) {
         staffTexts: anchor(readStaffTexts(staffNodes)),
         expressionTexts: anchor(readExpressionTexts(staffNodes)),
         dynamics: anchor(readDynamics(staffNodes)),
-        hairpins: identify(readHairpins(staffNodes, staff.measures, { partNumber: partIndex + 1, partId: part.id })),
+        hairpins: readHairpins(staffNodes, staff.measures, { partNumber: partIndex + 1, partId: part.id }, prefix, review),
         slurs: identify(readSlurs(staffNodes, staff.measures)),
         octaveShifts: identify(readOctaveShifts(staffNodes, staff.measures))
       }
@@ -1887,7 +1894,9 @@ function readDynamics(measureNodes: XmlNode[]): Score['dynamics'] {
 function readHairpins(
   measureNodes: XmlNode[],
   measures: Score['parts'][number]['staves'][number]['measures'],
-  sourcePart: Pick<HairpinEndSource, 'partNumber' | 'partId'>
+  sourcePart: Pick<HairpinEndSource, 'partNumber' | 'partId'>,
+  prefix: string,
+  review?: string[]
 ): Score['hairpins'] {
   type Marker = {
     direction: XmlNode
@@ -1947,9 +1956,13 @@ function readHairpins(
         const endEvent = endMarker === 'time' ? undefined
           : findDirectionAnchor(stop.direction, stopMeasure, true, anchor.voiceId, true, endMarker)
         const span = {
-          id: `hairpin-${completed.length + 1}-${stop.measureIndex + 1}-${stop.directionIndex + 1}`,
+          id: `${prefix}hairpin-${completed.length + 1}-${stop.measureIndex + 1}-${stop.directionIndex + 1}`,
           startEventId: anchor.event.id,
           type: start.type
+        }
+        if (review && ((startMeasure.voices.length > 1 && directionVoiceId(start.direction) === undefined) ||
+            (stopMeasure.voices.length > 1 && directionVoiceId(stop.direction) === undefined))) {
+          review.push(span.id)
         }
         pending.delete(number)
         if (!endEvent) {

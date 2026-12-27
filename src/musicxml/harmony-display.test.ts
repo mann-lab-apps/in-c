@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { parseMusicXml, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
@@ -44,16 +43,8 @@ it.each(['standard', 'legacy-full'])('combines standard root/kind/bass display w
   expect(score).toEqual(before)
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const available = spawnSync('xmllint', ['--version']).status === 0
-it.skipIf(!available).each([false, true])('validates the complete foreign harmony display input, legacy=%s', legacy => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-harmony-display-')), file = join(dir, 'input.musicxml')
-  try {
-    writeFileSync(file, source(legacy))
-    const r = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file],
-      { encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-    expect(r.status, r.stderr).toBe(0)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable).each([false, true])('validates the complete foreign harmony display input, legacy=%s', legacy => {
+  validateMusicXml({ input: source(legacy) })
 })
 
 it.each([

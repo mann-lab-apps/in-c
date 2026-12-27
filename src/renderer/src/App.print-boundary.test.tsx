@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { registerAppTestHooks, playbackMockState } from './App.test-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 const state=vi.hoisted(()=>({check:vi.fn(),raster:vi.fn()}))
 vi.mock('./notation/print-page-ink',async importOriginal=>({...await importOriginal<typeof import('./notation/print-page-ink')>(),assertPrintPageInk:state.check}))
 vi.mock('./image-export/raster',()=>({rasterizePngPages:state.raster}))
@@ -18,7 +19,7 @@ describe('actual print page boundary failure ownership',()=>{
     fireEvent.click(screen.getByRole('button',{name:'악보 정보'}));fireEvent.click(screen.getByRole('button',{name:'악보 제목 편집'}))
     const title=screen.getByRole('textbox',{name:'악보 제목'});fireEvent.change(title,{target:{value:'Boundary edited'}});fireEvent.keyDown(title,{key:'Enter'});fireEvent.blur(title)
     const edited=structuredClone(playbackMockState.lastScore!)
-    fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:format==='PNG'?'PNG 출력 설정':'내보내기 설정'}))
+    chooseMenuCommand('파일', format==='PNG'?'PNG 출력 설정':'내보내기 설정')
     const button=screen.getByRole('button',{name:format==='PNG'?'PNG 내보내기':'PDF 변환'});await waitFor(()=>expect(button).toBeEnabled());act(()=>button.focus());fireEvent.click(button)
     await waitFor(()=>expect(document.querySelector('.editor-status')).toHaveTextContent('3–4쪽 사이에서 보표가 나뉩니다'))
     expect(document.querySelector('.editor-status')).toHaveTextContent('용지 방향이나 보표 크기')

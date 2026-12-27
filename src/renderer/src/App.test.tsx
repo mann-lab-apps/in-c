@@ -25,6 +25,7 @@ import { partPresets, scoreStructurePresets } from './editor/new-score'
 import { instrumentTranspositionPresets } from './editor/instrument-transposition'
 import { createPlaybackTimeline, findPlaybackEvent } from './playback/timeline'
 import { withPercussionClef, twoPartMusicXmlWithPrimaryAnnotations, playbackMockState, installPreloadStub, installLocalStorageStub, choosePageSetup, chooseNewScoreTemplate, printingPreview, focusTestBody, openStudioWorkspace, openNotationSettings, openSpanFinder, chooseSelectionFilter, openHarmonyProperties, chooseInspectorDynamic, choosePartSetup, chooseScoreView, staffTargetLabel, chooseStaffTarget, expectStaffTarget, selectedSpanReference, chooseSpanReference, chooseSpanEndpoint, expectSpanEndpoint, expandNoteDetails, installCompactDockMedia, asciiBytes, registerAppTestHooks } from './App.test-harness'
+import { changePdfMargin, pdfMarginInput } from './App.page-setup-harness'
 
 // Resolve the current public surface after workspace/document remounts; never cache old fields.
 const hvFileTools = () => within(screen.getByRole('region', { name: '파일 및 선택 도구' }))
@@ -1501,14 +1502,13 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
     await waitFor(() => expect(window.inC.project.open).toHaveBeenCalledTimes(2))
     openStudioWorkspace('내보내기')
-    fireEvent.change(screen.getByLabelText('PDF 여백 mm'), { target: { value: '17' } })
-    fireEvent.blur(screen.getByLabelText('PDF 여백 mm'))
+    changePdfMargin('17')
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     project.score.title = 'Incoming project'
     await act(async () => { finishOpen({ filePath: '/scores/incoming.chromatics', fileName: 'incoming.chromatics', contents: encodeNativeProject(project) }) })
     expect(confirm).toHaveBeenCalledWith('파일 선택 중 편집한 내용을 버리고 프로젝트를 열까요?')
     expect(screen.queryByText('Incoming project')).not.toBeInTheDocument()
-    expect(screen.getByLabelText('PDF 여백 mm')).toHaveValue(17)
+    expect(pdfMarginInput()).toHaveValue(17)
     expect(screen.getByText('Expanded Part Export')).toBeInTheDocument()
   })
 
@@ -2226,7 +2226,7 @@ describe('App component shell', () => {
     })
 
     openStudioWorkspace('내보내기')
-    expect(screen.getByLabelText('PDF 설정 프리셋')).toHaveTextContent('컴팩트 파트보')
+    expect(screen.getByRole('combobox', { name: 'PDF 설정 프리셋' })).toHaveTextContent('컴팩트 파트보')
     expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
       'data-pdf-page-margin-mm',
       '6'
@@ -2563,8 +2563,7 @@ describe('App component shell', () => {
         await screen.findByText('다음 가져오기 악보'); await act(async () => {})
       } else if (action === 'layout-cancel') {
         openStudioWorkspace('내보내기')
-        fireEvent.change(screen.getByLabelText('PDF 여백 mm'), { target: { value: '17' } })
-        fireEvent.blur(screen.getByLabelText('PDF 여백 mm'))
+        changePdfMargin('17')
       } else {
         fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true, shiftKey: true })
         const event = expected.parts[1]!.staves[0]!.measures[0]!.voices[0]!.events[0]!
@@ -2582,7 +2581,7 @@ describe('App component shell', () => {
         expect(window.confirm).toHaveBeenCalledWith('파일 선택 중 편집한 내용을 버리고 MusicXML을 가져올까요?')
         if (action !== 'edit-accept') expect(document.querySelector('.studio-document')).toHaveTextContent('저장하지 않은 변경')
       } else expect(document.querySelector('.editor-status > span:last-child')).toHaveTextContent(status!)
-      if (action === 'layout-cancel') expect(screen.getByLabelText('PDF 여백 mm')).toHaveValue(17)
+      if (action === 'layout-cancel') expect(pdfMarginInput()).toHaveValue(17)
       if (action !== 'edit-accept') expect(screen.queryByText('MusicXML Sketch')).not.toBeInTheDocument()
       openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
       await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(1))

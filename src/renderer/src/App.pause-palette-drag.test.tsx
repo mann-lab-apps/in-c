@@ -10,6 +10,9 @@ import {createRest,type BreathMark} from '../../score-core'
 import {createPlaybackTimeline} from './playback/timeline'
 import {serializeMidi} from './midi/serialize-midi'
 import {playbackMockState,registerAppTestHooks,chooseScoreView} from './App.test-harness'
+import { dockButton } from './App.edit-controls-harness'
+import { paletteTransfer as data } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 // Resolve the current public surface after workspace/document remounts; never cache old fields.
 const hvPreview = () => within(screen.getByTestId('notation-preview'))
@@ -18,10 +21,6 @@ const hvPaletteFamily = () => within(screen.getByRole('region', { name: '정지 
 registerAppTestHooks()
 type Pause='fermata'|BreathMark
 const labels={fermata:'페르마타',breath:'숨표',caesura:'중지표'} as const
-function data(){
-  const values:Record<string,string>={}
-  return {effectAllowed:'none',dropEffect:'none',get types(){return Object.keys(values)},setData:(type:string,value:string)=>{values[type]=value},getData:(type:string)=>values[type]??''}
-}
 async function setup(value:Pause='fermata',rest=false,already=false){
   window.history.replaceState({},'','/?fixture=release-test')
   const score=createPracticeLoopFixture();score.title='정지 기호 끌기 '+value
@@ -36,10 +35,10 @@ async function setup(value:Pause='fermata',rest=false,already=false){
   const project=decodeNativeProject(encodeNativeProject(createNativeProject(score)))
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'pause.chromatics',filePath:'/fixture/pause.chromatics',contents:encodeNativeProject(project)})
   const {App}=await import('./App');render(<App/>);
-  fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'프로젝트 열기'}))
+  chooseMenuCommand('파일', '프로젝트 열기')
   await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score))
   fireEvent.click(hvPreview().getByRole('button',{name:first.id+' 선택'}))
-  fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}));fireEvent.click(screen.getByRole('button',{name:'정지 기호'}))
+  chooseMenuCommand('추가', '표기 팔레트 열기');fireEvent.click(dockButton('팔레트', '정지 기호'))
   const tile=hvPaletteFamily().getByRole('button',{name:labels[value]+' 적용 또는 해제'})
   const node=document.createElementNS('http://www.w3.org/2000/svg','g');node.classList.add('notation-event','vf-stavenote');node.dataset.eventId=target.id;node.dataset.measureId=bar.id
   node.getBoundingClientRect=()=>({x:100,y:200,left:100,top:200,right:120,bottom:240,width:20,height:40,toJSON(){}})
@@ -106,7 +105,7 @@ it.each(['fermata','breath','caesura'] as const)('keeps the selected-event click
 
 it('rejects hidden-part targets and invalidates a gesture when note entry starts',async()=>{
   const {project,first,tile,node}=await setup();chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택',project.score.parts[0].id)
-  fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}))
+  chooseMenuCommand('추가', '표기 팔레트 열기')
   const transfer=data();expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:transfer});fireEvent.drop(node,{dataTransfer:transfer});expect(playbackMockState.lastScore).toEqual(project.score)
   node.dataset.eventId=first.id;node.dataset.measureId=project.score.parts[0].staves[0].measures[0].id
   const next=data();fireEvent.dragStart(tile,{dataTransfer:next});fireEvent.keyDown(window,{key:'n',code:'KeyN'});expect(tile.draggable).toBe(false);fireEvent.drop(node,{dataTransfer:next})

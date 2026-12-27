@@ -9,13 +9,12 @@ import { createDuration, createNote } from '../../score-core'
 import { createNewScore, timeSignaturePresets } from './editor/new-score'
 import { serializeMidi } from './midi/serialize-midi'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { previewButton, dockButton } from './App.edit-controls-harness'
+import { getScoreCanvas } from './App.workspace-harness'
+import { trackedTransfer as transfer } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 registerAppTestHooks()
 const presetLabel = timeSignaturePresets.find(preset => preset.id === '6-8')!.label
-function transfer() {
-  const values: Record<string, string> = {}
-  return { effectAllowed: 'none', dropEffect: 'none', get types() { return Object.keys(values) },
-    setData: vi.fn((type: string, value: string) => { values[type] = value }), getData: (type: string) => values[type] ?? '' }
-}
 async function setup(protectedNote=false) {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const score = createNewScore({ title: '박자표 끌기 검증', templateId: 'duet', measureCount: 3,
@@ -32,12 +31,12 @@ async function setup(protectedNote=false) {
   const project = decodeNativeProject(encodeNativeProject(createNativeProject(score)))
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/time-drag.chromatics', fileName: 'time-drag.chromatics', contents: encodeNativeProject(project) })
   const { App } = await import('./App'); render(<App />)
-  fireEvent.click(screen.getByRole('button', { name: '파일' })); fireEvent.click(screen.getByRole('menuitem', { name: '프로젝트 열기' }))
+  chooseMenuCommand('파일', '프로젝트 열기')
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
   const original = project.score.parts[0].staves[0].measures[0]
-  fireEvent.click(screen.getByRole('button', { name: `${original.voices[0].events[0].id} 선택` }))
-  fireEvent.click(screen.getByRole('button', { name: '음자리표·조표·박자표' }))
-  const tile = screen.getByRole('button', { name: `${presetLabel} · 선택 보표의 한 마디에 적용` })
+  fireEvent.click(previewButton(`${original.voices[0].events[0].id} 선택`))
+  fireEvent.click(dockButton('팔레트', '음자리표·조표·박자표'))
+  const tile = dockButton('팔레트', `${presetLabel} · 선택 보표의 한 마디에 적용`)
   const measure = project.score.parts[1].staves[0].measures[1], event = measure.voices[0].events[0]
   // Projected SVG endpoint for App delegation; production uses actual native drag.
   const node = document.createElementNS('http://www.w3.org/2000/svg', 'g')
@@ -86,7 +85,7 @@ it('rejects external or forged payloads and yields the source tooltip to the can
   data.setData('text/plain', '6-8'); fireEvent.drop(node, { dataTransfer: data }); expect(playbackMockState.lastScore).toEqual(project.score)
   act(() => tile.focus()); fireEvent.mouseEnter(tile.closest('.dd-tooltip-wrap')!)
   expect(screen.getByRole('tooltip')).toHaveTextContent(presetLabel)
-  fireEvent.dragStart(tile, { dataTransfer: data }); expect(screen.getByLabelText('악보 캔버스')).toHaveFocus()
+  fireEvent.dragStart(tile, { dataTransfer: data }); expect(getScoreCanvas()).toHaveFocus()
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
   const type = data.types.find(type => type !== 'text/plain')!; data.setData(type, 'forged')
   fireEvent.drop(node, { dataTransfer: data }); expect(playbackMockState.lastScore).toEqual(project.score)
@@ -102,7 +101,7 @@ it('invalidates the time payload when another document replaces the source', asy
   const { tile, node } = await setup(), data = transfer()
   fireEvent.dragStart(tile, { dataTransfer: data }); fireEvent.dragOver(node, { dataTransfer: data })
   expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: '파일' })); fireEvent.click(screen.getByRole('menuitem', { name: '새 악보 만들기' }))
+  chooseMenuCommand('파일', '새 악보 만들기')
   expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument()
   fireEvent.submit(screen.getByRole('form', { name: '새 악보 만들기' }))
   await waitFor(() => expect(screen.queryByRole('dialog', { name: '새 악보 만들기' })).not.toBeInTheDocument())

@@ -60,7 +60,7 @@ manifest = {**{k: v for k, v in spec.items() if k != "samples"}, "samples": entr
                        "No separate release/noise/resonance samples included.",
             "compressedBytes": sum(e["bytes"] for e in entries),
             "decodedBytes": sum(e["frames"] * e["channels"] * 4 for e in entries)}
-(output / "manifest.json").write_text(json.dumps(manifest, indent=2))
+(output / "manifest.json").write_text(json.dumps(manifest, separators=(",", ":")) + "\n")
 license_path = ROOT / "assets/piano/Salamander-LICENSE.txt"
 (output / "LICENSE.txt").write_text(license_path.read_text())
 (output / "CREDITS.txt").write_text(spec["attribution"] + "\n" + spec["licenseUrl"]

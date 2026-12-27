@@ -1,17 +1,13 @@
-import { readFileSync, mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { validateMusicXml, verifySchemaFiles, xmllintAvailable } from '../testing/musicxml-schema'
 import { XMLParser } from 'fast-xml-parser'
 import { musicXmlOrderFixture, xmlOrderKinds } from '../testing/musicxml-order-fixture'
 import { parseMusicXml, serializeMusicXml } from './index'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const xmllintAvailable = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
 const ordered = new XMLParser({ preserveOrder: true, ignoreAttributes: false })
 const parser = new XMLParser({ ignoreAttributes: false })
 const noteOrder = ['grace','cue','chord','pitch','unpitched','rest','duration','tie','instrument','footnote','level','voice','type','dot','accidental','time-modification','stem','notehead','notehead-text','staff','beam','notations','lyric','play','listen']
@@ -29,9 +25,7 @@ function material(kind: typeof xmlOrderKinds[number]) {
 }
 describe('MusicXML element order and schema', () => {
   it('pins the unmodified W3C reference bytes independently of the external validator', () => {
-    const source = JSON.parse(readFileSync(join(schema,'SOURCE.json'),'utf8'))
-    expect(source.version).toBe('4.0'); expect(source.files).toHaveLength(3)
-    for (const file of source.files) expect(createHash('sha256').update(readFileSync(join(schema,file.file))).digest('hex')).toBe(file.sha256)
+    verifySchemaFiles()
   })
   it('keeps reading legacy Studio system text without writing its nonstandard value', () => {
     const {xml}=material('system-text')
@@ -80,12 +74,7 @@ describe('MusicXML element order and schema', () => {
       }
     })
     it.skipIf(!xmllintAvailable)(`validates generated ${kind} against the complete offline W3C4 XSD`, () => {
-      const dir = mkdtempSync(join(tmpdir(),'studio-xml-order-')), file = join(dir,'score.musicxml')
-      try {
-        writeFileSync(file,material(kind).xml)
-        const result = spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}})
-        expect(result.status,result.stderr).toBe(0)
-      } finally { rmSync(dir,{recursive:true,force:true}) }
+      validateMusicXml({ score: material(kind).xml })
     })
   }
 })

@@ -1,7 +1,8 @@
-import { access, open, realpath, rename, rm, stat } from 'node:fs/promises'
+import { access, open, realpath, rename, stat } from 'node:fs/promises'
 import { constants, type BigIntStats } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { createFileQueue, replaceFromTemporary } from './file-operations'
 import { resolveOutputFileTarget } from './output-file-target'
 import { decodeMusicXmlFile, encodeMusicXmlFile, MAX_MUSICXML_BYTES } from '../musicxml/container'
 import { assertSaveTargetUnchanged, fileRevision, readSaveTarget, unreadableSaveTargetConflict } from './file-revision'
@@ -28,7 +29,7 @@ export class MusicXmlFileSession {
   private readonly openedOrSavedPaths = new Set<string>()
   private readonly revisions = new Map<string, string>()
   private readonly originalFileIds = new Set<string>()
-  private pendingIO: Promise<void> = Promise.resolve()
+  private readonly enqueue = createFileQueue()
 
   constructor(
     private readonly backup: (filePath: string) => Promise<unknown>,
@@ -103,12 +104,6 @@ export class MusicXmlFileSession {
     })
   }
 
-  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.pendingIO.then(operation)
-    this.pendingIO = result.then(() => {}, () => {})
-    return result
-  }
-
   private async replace(
     filePath: string, targetPath: string, contents: string, revision?: string, expectedRevision?: string,
     protectedOrigin?: MusicXmlOrigin
@@ -151,27 +146,23 @@ export class MusicXmlFileSession {
     await this.backup(targetPath)
     const previousId = expected !== undefined && before ? retainedFileId(before) : undefined
     const previousOrigin = previousId ? { path: targetPath, fileId: previousId } : undefined
-    let created = false
     let prepared = false
     let savedFileId: string | undefined
     try {
-      const handle = await open(temporaryPath, 'wx', 0o600)
-      created = true
-      try {
+      await replaceFromTemporary(temporaryPath, targetPath, async handle => {
         await handle.writeFile(bytes)
         if (before) await handle.chmod(Number(before.mode & 0o777n))
         if (revision !== undefined) savedFileId = retainedFileId(await handle.stat({ bigint: true }))
-      } finally { await handle.close() }
-      if (this.recovery && previousOrigin && savedFileId) {
-        // Both identities remain protected if the process exits during the rename.
-        // Unavailable recovery storage must not prevent a user-selected score save.
-        prepared = await this.recovery.prepareMusicXmlReplacement(previousOrigin, { path: targetPath, fileId: savedFileId })
-          .then(() => true, () => false)
-      }
-      await assertSaveTargetUnchanged(filePath, targetPath, before, changedOnDisk)
-      await rename(temporaryPath, targetPath)
+      }, async (from, to) => {
+        if (this.recovery && previousOrigin && savedFileId) {
+          // Keep both identities protected throughout the rename when recovery is available.
+          prepared = await this.recovery.prepareMusicXmlReplacement(previousOrigin, { path: to, fileId: savedFileId })
+            .then(() => true, () => false)
+        }
+        await assertSaveTargetUnchanged(filePath, to, before, changedOnDisk)
+        await rename(from, to)
+      })
     } catch (error) {
-      if (created) await rm(temporaryPath, { force: true }).catch(() => undefined)
       if (prepared && previousOrigin) await this.recovery?.discardMusicXmlReplacement(previousOrigin).catch(() => {})
       throw error
     }

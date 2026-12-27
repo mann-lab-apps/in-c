@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
-import {expect,it,vi} from 'vitest'
-import {createStaffVisibilityFixture} from '../../testing/staff-visibility-fixture'
-import {openStudioWorkspace,playbackMockState,registerAppTestHooks} from './App.test-harness'
+import { act, cleanup, screen } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
+import { createStaffVisibilityFixture } from '../../testing/staff-visibility-fixture'
+import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { importMusicXmlFixture } from './App.warning-harness'
+
 registerAppTestHooks()
 
 it.each(['playing-collapse','stopped-collapse','paused-collapse','fresh-focus','new-selection','never-selected']as const)(
@@ -20,11 +22,9 @@ it.each(['playing-collapse','stopped-collapse','paused-collapse','fresh-focus','
   })
   const flush=()=>act(()=>{const queued=[...frames.values()];frames.clear();queued.forEach(cb=>cb(0))})
   try{
-   window.history.replaceState({},'','/?fixture=release-test')
-   vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({fileName:'reader.musicxml',filePath:'/fixture/reader.musicxml',contents:createStaffVisibilityFixture('hidden-second')})
-   const {App}=await import('./App');const view=render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'MusicXML 가져오기'}))
+   const rerender = await importMusicXmlFixture('reader.musicxml', createStaffVisibilityFixture('hidden-second'))
    const reader=await screen.findByRole('group',{name:'MusicXML 경고 상세 목록 읽기'}),footer=document.querySelector('main > .studio-status')!
-   playbackMockState.value.status=scenario==='stopped-collapse'?'stopped':scenario==='paused-collapse'?'paused':'playing';view.rerender(<App/>);flush()
+   playbackMockState.value.status=scenario==='stopped-collapse'?'stopped':scenario==='paused-collapse'?'paused':'playing';rerender();flush()
    const score=structuredClone(playbackMockState.lastScore!),selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
    reader.scrollIntoView=vi.fn();vi.spyOn(reader,'getBoundingClientRect').mockReturnValue(new DOMRect(20,-400,900,448));vi.spyOn(footer,'getBoundingClientRect').mockReturnValue(new DOMRect(0,800,960,200))
    act(()=>reader.focus());flush()

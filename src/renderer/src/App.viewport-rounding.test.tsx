@@ -3,6 +3,8 @@ import '@testing-library/jest-dom/vitest'
 import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
 import {expect,it,vi} from 'vitest'
 import {playbackMockState,registerAppTestHooks} from './App.test-harness'
+import { workspaceButton } from './App.edit-controls-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 registerAppTestHooks()
 it.each(['top','bottom','manual-wheel','newer-focus'] as const)('keeps the token gutter after native subpixel rounding: %s',async kind=>{
@@ -14,7 +16,7 @@ it.each(['top','bottom','manual-wheel','newer-focus'] as const)('keeps the token
   try{
     window.history.replaceState({},'', '/?fixture=release-test')
     const {App}=await import('./App');render(<App />)
-    fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'PNG 출력 설정'}))
+    chooseMenuCommand('파일', 'PNG 출력 설정')
     const source=structuredClone(playbackMockState.lastScore!),target=screen.getByRole('combobox',{name:'PNG 해상도'}) as HTMLButtonElement
     const selection=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
     target.style.outlineWidth='2px';target.style.outlineStyle='solid';target.style.outlineOffset='2px';target.scrollIntoView=vi.fn()
@@ -22,7 +24,7 @@ it.each(['top','bottom','manual-wheel','newer-focus'] as const)('keeps the token
     const top=kind==='bottom'?548.1171875:11.8828125
     vi.spyOn(target,'getBoundingClientRect').mockImplementation(()=>new DOMRect(20,top-offset,240,40))
     vi.spyOn(document.querySelector('main > .studio-status')!,'getBoundingClientRect').mockReturnValue(new DOMRect(0,600,960,150))
-    const other=screen.getByRole('button',{name:'악보로 이동'})
+    const other=workspaceButton('악보로 이동')
     act(()=>other.focus());frames.clear();scroll.mockClear();offset=0
     act(()=>target.focus())
     if(kind==='manual-wheel')fireEvent.wheel(document.documentElement,{deltaY:-400})

@@ -1,9 +1,5 @@
-import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
 import { expect, it } from 'vitest'
+import { validateMusicXmlCases, xmllintAvailable } from '../testing/musicxml-schema'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
 import { wordsPositionCases, createWordsPositionFixture } from '../testing/words-position-fixture'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
@@ -43,15 +39,9 @@ it.each(['manual-x', 'components', 'rhythm', 'empty', 'metronome'] as const)('do
   if (kind === 'metronome') expect(result.score.tempoEvents?.some(t => t.bpm === 90)).toBe(true)
 })
 
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('validates all words-position source/copy fixtures against complete pinned MusicXML XSD', () => {
-  const schema = resolve('src/musicxml/schema/musicxml-4.0'), manifest = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8'))
-  for (const file of manifest.files) expect(createHash('sha256').update(readFileSync(join(schema, file.file))).digest('hex')).toBe(file.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-words-position-xsd-'))
-  try {
-    for (const kind of wordsPositionCases) for (const [mode, text] of [['source', createWordsPositionFixture(kind).xml], ['copy', serializeMusicXml(parseMusicXmlWithReport(createWordsPositionFixture(kind).xml).score)]]) {
-      const file = join(dir, `${kind}-${mode}.musicxml`);writeFileSync(file, text)
-      const checked = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }, timeout: 10000 })
-      expect(checked.status, checked.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive: true }) }
+it.skipIf(!xmllintAvailable)('validates all words-position source/copy fixtures against complete pinned MusicXML XSD', () => {
+  validateMusicXmlCases(wordsPositionCases, kind => {
+    const { xml } = createWordsPositionFixture(kind)
+    return { source: xml, copy: serializeMusicXml(parseMusicXmlWithReport(xml).score) }
+  })
 })

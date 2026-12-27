@@ -3,6 +3,8 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { workspaceButton } from './App.edit-controls-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 registerAppTestHooks()
 it.each(['footer', 'surface', 'tempo-footer', 'tempo-surface', 'manual', 'newer-focus', 'footer-wheel', 'footer-zero-wheel'] as const)('keeps view-field reflow ownership: %s', async kind => {
@@ -24,8 +26,7 @@ it.each(['footer', 'surface', 'tempo-footer', 'tempo-surface', 'manual', 'newer-
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { App } = await import('./App'); render(<App />)
     const tempo = kind.startsWith('tempo-')
-    fireEvent.click(screen.getByRole('button', { name: tempo ? '형식' : '보기' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: tempo ? '악보 설정' : '총보·파트보 보기' }))
+    chooseMenuCommand(tempo ? '형식' : '보기', tempo ? '악보 설정' : '총보·파트보 보기')
     const target = tempo
       ? screen.getByRole<HTMLInputElement>('checkbox', { name: '앞꾸밈음 발음' })
       : screen.getByRole<HTMLButtonElement>('combobox', { name: '악보 보기' })
@@ -40,7 +41,7 @@ it.each(['footer', 'surface', 'tempo-footer', 'tempo-surface', 'manual', 'newer-
     const source = structuredClone(playbackMockState.lastScore!)
     const preview = screen.getByTestId('notation-preview'), selected = preview.getAttribute('data-selected-event-id')
     if (kind === 'manual') fireEvent.wheel(document.documentElement, { deltaY: -400 })
-    const other = screen.getByRole('button', { name: '악보로 이동' })
+    const other = workspaceButton('악보로 이동')
     if (kind === 'newer-focus') act(() => other.focus())
     top = 850
     const surface = kind.endsWith('surface') ? target.closest('.studio-score-view, .studio-tempo-tools')! : footer
@@ -75,8 +76,7 @@ it.each([
   window.history.replaceState({}, '', '/?fixture=release-test')
   const { App } = await import('./App')
   render(<App />)
-  fireEvent.click(screen.getByRole('button', { name: '형식' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: '악보 설정' }))
+  chooseMenuCommand('형식', '악보 설정')
   const target = screen.getByRole<HTMLInputElement | HTMLButtonElement>(role, { name })
   const scroll = vi.spyOn(window, 'scrollBy').mockImplementation(() => {})
   try {

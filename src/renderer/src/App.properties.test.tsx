@@ -25,6 +25,13 @@ import { partPresets, scoreStructurePresets } from './editor/new-score'
 import { instrumentTranspositionPresets } from './editor/instrument-transposition'
 import { createPlaybackTimeline, findPlaybackEvent } from './playback/timeline'
 import { withPercussionClef, twoPartMusicXmlWithPrimaryAnnotations, playbackMockState, installPreloadStub, installLocalStorageStub, choosePageSetup, chooseNewScoreTemplate, printingPreview, focusTestBody, openStudioWorkspace, openNotationSettings, openSpanFinder, chooseSelectionFilter, openHarmonyProperties, chooseInspectorDynamic, choosePartSetup, chooseScoreView, staffTargetLabel, chooseStaffTarget, expectStaffTarget, selectedSpanReference, chooseSpanReference, chooseSpanEndpoint, expectSpanEndpoint, expandNoteDetails, installCompactDockMedia, asciiBytes, registerAppTestHooks } from './App.test-harness'
+import {
+  dockButton, editorLabel, menuButton, noteToolButton, previewButton, spanPropertyButton,
+  structureButton, workspaceButton
+} from './App.edit-controls-harness'
+import { fileAction } from './App.warning-harness'
+import { exportAction, getScoreCanvas } from './App.workspace-harness'
+import { pdfMarginInput } from './App.page-setup-harness'
 
 describe('App component shell', () => {
   registerAppTestHooks()
@@ -32,12 +39,12 @@ describe('App component shell', () => {
   it('studio.repeat-tools isolates composed and cancelled count drafts from a newly selected measure', async () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { App } = await import('./App');render(<App />)
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('repeat')
+    fireEvent.click(previewButton('1마디 선택'));openNotationSettings('repeat')
     const source=structuredClone(playbackMockState.lastScore),count=screen.getByRole('spinbutton',{name:'반복 횟수'})
     act(()=>count.focus());fireEvent.compositionStart(count);fireEvent.change(count,{target:{value:'7'}})
     fireEvent.keyDown(count,{key:'Enter',keyCode:229,isComposing:true});act(()=>count.blur());fireEvent.compositionEnd(count)
     expect(playbackMockState.lastScore).toEqual(source)
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openNotationSettings('repeat');fireEvent.blur(count)
+    fireEvent.click(previewButton('2마디 선택'));openNotationSettings('repeat');fireEvent.blur(count)
     expect(screen.getByRole('spinbutton',{name:'반복 횟수'})).toHaveValue(2);expect(playbackMockState.lastScore).toEqual(source)
     const next=screen.getByRole('spinbutton',{name:'반복 횟수'});act(()=>next.focus());fireEvent.change(next,{target:{value:''}});act(()=>next.blur())
     expect(next).toHaveValue(2);expect(playbackMockState.lastScore).toEqual(source)
@@ -52,7 +59,7 @@ describe('App component shell', () => {
   it('studio.repeat-tools retains measure-only repeat editing and event-anchored volta availability', async () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { App } = await import('./App');render(<App />)
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));openNotationSettings('repeat')
+    fireEvent.click(previewButton('m1-c4 선택'));openNotationSettings('repeat')
     const tools=screen.getByRole('region',{name:'반복과 볼타'}),source=structuredClone(playbackMockState.lastScore)
     expect(within(tools).getByRole('button',{name:'도돌이표 시작'})).toBeDisabled()
     expect(within(tools).getByRole('spinbutton',{name:'반복 횟수'})).toBeDisabled()
@@ -68,8 +75,8 @@ describe('App component shell', () => {
     vi.mocked(window.inC.project.open).mockImplementationOnce(()=>new Promise(resolve=>{resolveOpen=resolve}))
     const { App } = await import('./App');render(<App />)
     const source=structuredClone(playbackMockState.lastScore!)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('repeat')
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'))
+    fireEvent.click(previewButton('1마디 선택'));openNotationSettings('repeat')
     const field=screen.getByRole('spinbutton',{name:'반복 횟수'})
     act(()=>field.focus());fireEvent.compositionStart(field);fireEvent.change(field,{target:{value:'7'}});act(()=>field.blur());fireEvent.compositionEnd(field)
     const replacement={...source,title:'repeat-replacement'}
@@ -87,9 +94,9 @@ describe('App component shell', () => {
     fireEvent.keyDown(field, { key: 'Escape', code: 'Escape' })
     vi.mocked(window.inC.project.open).mockResolvedValueOnce(replacementFile)
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    fireEvent.click(fileAction('프로젝트 열기'))
     await screen.findByText('repeat-replacement')
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('repeat')
+    fireEvent.click(previewButton('1마디 선택'));openNotationSettings('repeat')
     expect(screen.getByRole('spinbutton',{name:'반복 횟수'})).toHaveValue(2)
     fireEvent.blur(field);expect(playbackMockState.lastScore).toEqual(replacement)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -102,7 +109,7 @@ describe('App component shell', () => {
     expect(within(tools).getByRole('button',{name:'크레셴도 헤어핀'})).toHaveClass('dd-button')
     expect(tools.closest('.studio-chrome')).toBeNull()
     const source=structuredClone(playbackMockState.lastScore)
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}),{shiftKey:true})
+    fireEvent.click(previewButton('m1-c4 선택'));fireEvent.click(previewButton('m1-f-sharp-4 선택'),{shiftKey:true})
     fireEvent.click(within(tools).getByRole('button',{name:'디미누엔도 헤어핀'}))
     expect(playbackMockState.lastScore!.hairpins!.find(span=>span.id==='release-hairpin')!.type).toBe('diminuendo')
     expect(playbackMockState.lastScore!.parts).toEqual(source!.parts)
@@ -116,7 +123,7 @@ describe('App component shell', () => {
     fireEvent.click(within(tools).getByRole('button',{name:/슬러 추가/}))
     expect(playbackMockState.lastScore!.slurs!.some(span=>span.id==='release-slur')).toBe(false)
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}))
+    fireEvent.click(previewButton('1마디 선택'))
     for(const button of within(tools).getAllByRole('button'))expect(button).toBeDisabled()
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
@@ -127,9 +134,9 @@ describe('App component shell', () => {
     const { createNativeProject, encodeNativeProject } = await import('../../project/schema')
     const source=createMidiWarningScore(sign)
     vi.mocked(window.inC.project.open).mockResolvedValue({fileName:'unsupported.chromatics',filePath:'/scores/unsupported.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    const { App } = await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
+    const { App } = await import('./App');render(<App />);openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'))
     await screen.findByText(source.title)
-    fireEvent.click(screen.getByRole('button',{name:'mixed-note-1 선택'}));openStudioWorkspace('악보')
+    fireEvent.click(previewButton('mixed-note-1 선택'));openStudioWorkspace('악보')
     const field=screen.getByRole('combobox',{name:'현재 보표 음자리표'}),label=sign==='tab'?'TAB 표기 (현재)':'타악기 표기 (현재)'
     expect(field).toHaveTextContent(label)
     fireEvent.click(field);const current=within(screen.getByRole('listbox',{name:'현재 보표 음자리표'})).getByRole('option',{name:label});expect(current).not.toHaveAttribute('aria-disabled','true');expect(current).toHaveAttribute('data-active','true')
@@ -152,7 +159,7 @@ describe('App component shell', () => {
     expect(playbackMockState.lastScore).toEqual(source)
     fireEvent.click(screen.getByRole('combobox',{name:'추가할 악기'}));fireEvent.click(within(screen.getByRole('listbox',{name:'추가할 악기'})).getByRole('option',{name:'첼로'}))
     expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button',{name:'파트 추가'}));expect(playbackMockState.lastScore!.parts[1]!.id).toBe('cello')
+    fireEvent.click(structureButton('파트 추가'));expect(playbackMockState.lastScore!.parts[1]!.id).toBe('cello')
     expect(playbackMockState.lastScore!.parts[1]!.staves[0]!.measures[0]!.clef).toEqual({sign:'F',line:4})
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
     openStudioWorkspace('악보');const currentClef=screen.getByRole('combobox',{name:'현재 보표 음자리표'});expect(clef.isConnected).toBe(false);expect(currentClef).not.toBe(clef);fireEvent.click(currentClef);fireEvent.click(within(screen.getByRole('listbox',{name:'현재 보표 음자리표'})).getByRole('option',{name:'가온음자리표'}))
@@ -197,7 +204,7 @@ describe('App component shell', () => {
     window.history.replaceState({}, '', '/?fixture=demo')
     const { App } = await import('./App');render(<App />);openStudioWorkspace('악보')
     const source=structuredClone(playbackMockState.lastScore)
-    const button=(name:string)=>screen.getByRole('button',{name})
+    const button = structureButton
     expect(button('파트 추가')).toHaveClass('dd-button')
     expect(button('파트 추가').closest('.studio-chrome')).toBeNull()
     for(const name of ['파트 위로 이동','파트 아래로 이동','파트 삭제','보표 삭제'])expect(button(name)).toBeDisabled()
@@ -280,7 +287,7 @@ describe('App component shell', () => {
     field().focus();fireEvent.change(field(),{target:{value:'110'}});fireEvent.compositionStart(field());fireEvent.keyDown(field(),{key:'Enter',isComposing:true,keyCode:229});fireEvent.blur(field())
     expect(playbackMockState.lastScore).toEqual(source)
     fireEvent.compositionEnd(field());const stale=field()
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));fireEvent.blur(stale)
+    fireEvent.click(previewButton('2마디 선택'));fireEvent.blur(stale)
     expect(field()).toHaveValue(null);expect(playbackMockState.lastScore).toEqual(source)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
@@ -321,9 +328,9 @@ describe('App component shell', () => {
     const source=createImplicitTempoUnitFixture(kind)
     if(process.env.DDIRORI_IMPLICIT_TEMPO_OUT){const {mkdirSync,writeFileSync}=await import('node:fs'),{join}=await import('node:path'),{serializeMidi}=await import('./midi/serialize-midi'),dir=join(process.env.DDIRORI_IMPLICIT_TEMPO_OUT,kind);mkdirSync(dir,{recursive:true});writeFileSync(join(dir,'source.chromatics'),encodeNativeProject(createNativeProject(source)));writeFileSync(join(dir,'source.mid'),serializeMidi(source))}
     vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/implicit.chromatics',fileName:'implicit.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(source.title)
+    const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await screen.findByText(source.title)
     const measures=source.parts[0].staves[0].measures
-    const select=(index:number)=>{fireEvent.click(screen.getByRole('button',{name:`${measures[index].voices[0].events[0].id} 선택`}));openStudioWorkspace('악보')}
+    const select=(index:number)=>{fireEvent.click(previewButton(`${measures[index].voices[0].events[0].id} 선택`));openStudioWorkspace('악보')}
     select(0)
     return{source,select,tools:()=>screen.getByRole('region',{name:'빠르기'})}
   }
@@ -409,8 +416,8 @@ describe('App component shell', () => {
     const {App}=await import('./App');render(<App/>);const source=structuredClone(playbackMockState.lastScore!)
     for(const measure of source.parts[0].staves[0].measures)measure.keySignature={fifths,mode}
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'key.chromatics',filePath:'/scores/key.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openStudioWorkspace('악보')
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
+    fireEvent.click(previewButton('2마디 선택'));openStudioWorkspace('악보')
     const field=screen.getByRole('combobox',{name:'조표'});expect(field).toHaveTextContent(label)
     fireEvent.click(field);fireEvent.click(screen.getByRole('option',{name:label}))
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(playbackMockState.lastScore).toEqual(source)
@@ -422,7 +429,7 @@ describe('App component shell', () => {
     expect(edited.parts[0].staves.slice(1)).toEqual(source.parts[0].staves.slice(1))
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
     fireEvent.keyDown(window,{key:'z',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(edited)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(edited)
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
@@ -435,12 +442,12 @@ describe('App component shell', () => {
     const source=structuredClone(playbackMockState.lastScore!)
     for(const measure of source.parts[0].staves[0].measures)measure.keySignature={fifths}
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'mode-omitted.chromatics',filePath:'/scores/mode-omitted.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));openStudioWorkspace('악보');let field=screen.getByRole('combobox',{name:'조표'})
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
+    fireEvent.click(previewButton('2마디 선택'));openStudioWorkspace('악보');let field=screen.getByRole('combobox',{name:'조표'})
     expect(field).toHaveTextContent(`${label} · 장·단조 미지정 (현재)`)
     field.focus();fireEvent.click(field);const current=screen.getByRole('option',{name:`${label} · 장·단조 미지정 (현재)`});expect(current).toHaveAttribute('aria-selected','true');expect(current).not.toHaveAttribute('aria-disabled','true');expect(current).toHaveAttribute('data-active','true');fireEvent.click(current)
     fireEvent.keyDown(field,{key:'Escape'});expect(field).toHaveFocus();expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1));expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source)
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1));expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source)
     const xml=serializeMusicXml(source);expect(xml).not.toContain('<mode>');for(const measure of parseMusicXml(xml).parts[0].staves[0].measures)expect(measure.keySignature.mode).toBeUndefined()
     openStudioWorkspace('악보');field=screen.getByRole('combobox',{name:'조표'});field.focus();fireEvent.click(field);fireEvent.click(screen.getByRole('option',{name:target}));const edited=structuredClone(playbackMockState.lastScore!)
     expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정');expect(edited.parts[0].staves[0].measures[0]).toEqual(source.parts[0].staves[0].measures[0]);for(const measure of edited.parts[0].staves[0].measures.slice(1))expect(measure.keySignature).toEqual({fifths,mode:'major'})
@@ -470,7 +477,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(signature,{key:'z',code:'KeyZ',ctrlKey:true})
     expect(playbackMockState.lastScore).toEqual(source)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button',{name:'3마디 선택'}))
+    fireEvent.click(previewButton('3마디 선택'))
     const time=within(tools).getByRole('combobox',{name:'박자표'})
     fireEvent.click(time);fireEvent.click(screen.getByRole('option',{name:'3/4'}))
     expect(time).toHaveTextContent('3/4')
@@ -478,7 +485,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(time,{key:'z',code:'KeyZ',ctrlKey:true})
     expect(playbackMockState.lastScore).toEqual(source)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}))
+    fireEvent.click(previewButton('2마디 선택'))
     fireEvent.click(within(tools).getByRole('button',{name:'시스템 나누기 추가'}))
     expect(within(tools).getByRole('button',{name:'시스템 나누기 해제'})).toHaveAttribute('aria-pressed','true')
     fireEvent.keyDown(window,{key:'z',code:'KeyZ',metaKey:true})
@@ -542,9 +549,9 @@ describe('App component shell', () => {
     const { App } = await import('./App');render(<App />)
     const source=structuredClone(playbackMockState.lastScore)
     const properties=screen.getByRole('region',{name:'선택 요약'})
-    fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}))
+    fireEvent.click(previewButton('m1-f-sharp-4 선택'))
     expect(within(properties).getByText('F#4',{selector:'dd'})).toBeVisible()
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}))
+    fireEvent.click(previewButton('2마디 선택'))
     expect(within(properties).getByText('높은음자리표')).toBeVisible()
     expect(within(properties).queryByText('G2',{exact:true})).not.toBeInTheDocument()
     expect(playbackMockState.lastScore).toEqual(source)
@@ -572,7 +579,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(input,{key:'Enter'});fireEvent.blur(input)
     expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
     fireEvent.change(input,{target:{value:'stale-new-measure'}})
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));fireEvent.blur(input)
+    fireEvent.click(previewButton('2마디 선택'));fireEvent.blur(input)
     expect(playbackMockState.lastScore!.staffTexts?.some(mark=>mark.text==='stale-new-measure')).toBe(false)
     expect(within(properties).getByRole('textbox',{name:'선택 요약 보표 글자'})).not.toHaveValue('stale-new-measure')
     expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
@@ -604,7 +611,7 @@ describe('App component shell', () => {
     const { App } = await import('./App'); render(<App />)
     const source = structuredClone(playbackMockState.lastScore!)
     const selected = screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
-    const trigger = screen.getByRole('button', { name: '악보 정보' })
+    const trigger = workspaceButton('악보 정보')
     fireEvent.click(trigger)
     const panel = screen.getByRole('dialog', { name: '악보 정보' })
     expect(panel.querySelector('[data-density="comfortable"]')).toBeInTheDocument()
@@ -634,17 +641,17 @@ describe('App component shell', () => {
     const { App } = await import('./App'); render(<App />)
     const source = structuredClone(playbackMockState.lastScore!)
     chooseScoreView('악보 보기', 'part')
-    fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
+    fireEvent.click(workspaceButton('악보 정보'))
     const panel = screen.getByRole('dialog', { name: '악보 정보' })
     const action = within(panel).getByRole('button', { name: '파트보 제목 편집' })
     expect(action).toBeEnabled(); fireEvent.click(action)
     const input = screen.getByRole('textbox', { name: '파트보 제목 입력' })
     fireEvent.change(input, { target: { value: '별도 파트 표제' } })
     fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })
-    expect(screen.getByRole('button', { name: '악보 정보' })).toHaveFocus()
+    expect(workspaceButton('악보 정보')).toHaveFocus()
     expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
     expect(playbackMockState.lastScore).toEqual(source)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'))
     await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
     const { decodeNativeProject } = await import('../../project/schema')
     const saved = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents)
@@ -664,7 +671,7 @@ describe('App component shell', () => {
     const input = screen.getByRole('textbox', { name: '악보 제목' })
     fireEvent.change(input, { target: { value: '취소할 값' } })
     fireEvent.keyDown(input, { key: 'Escape', code: 'Escape' })
-    expect(screen.getByRole('button', { name: '악보 정보' })).toHaveFocus()
+    expect(workspaceButton('악보 정보')).toHaveFocus()
     expect(playbackMockState.lastScore).toEqual(source)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
@@ -673,10 +680,10 @@ describe('App component shell', () => {
     anchor.dataset.eventId = screen.getByTestId('notation-preview').getAttribute('data-selected-event-id') ?? ''
     anchor.scrollIntoView = vi.fn()
     screen.getByTestId('notation-preview').append(anchor)
-    fireEvent.click(screen.getByRole('button', { name: '악보 정보' }))
+    fireEvent.click(workspaceButton('악보 정보'))
     fireEvent.keyDown(within(panel).getByRole('button', { name: '악보 제목 편집' }), { key: 'F6', code: 'F6' })
     expect(anchor).toHaveFocus()
-    expect(screen.getByRole('button', { name: '악보 정보' })).toHaveAttribute('aria-expanded', 'false')
+    expect(workspaceButton('악보 정보')).toHaveAttribute('aria-expanded', 'false')
     expect(playbackMockState.lastScore).toEqual(source)
   })
 
@@ -696,7 +703,7 @@ describe('App component shell', () => {
     expect(within(lower).getByText(/보표 1 · 성부 1/)).toBeVisible()
     expect(within(actions).getByRole('button', { name: '악보로 이동' })).toHaveAttribute('aria-keyshortcuts', 'F6')
     const properties = within(actions).getByRole('button', { name: '속성 표시' })
-    fireEvent.click(screen.getByRole('button', { name: '속성 도크 닫기' }))
+    fireEvent.click(dockButton('속성', '속성 도크 닫기'))
     expect(properties).toHaveFocus()
     expect(properties).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(properties)
@@ -735,14 +742,14 @@ describe('App component shell', () => {
     const source = structuredClone(playbackMockState.lastScore)
     const preview = screen.getByTestId('notation-preview')
     const selected = preview.getAttribute('data-selected-event-id')
-    expect(screen.getByLabelText('확대율 상태')).toHaveTextContent('폭에 맞춰 자동 조절')
+    expect(editorLabel('확대율 상태')).toHaveTextContent('폭에 맞춰 자동 조절')
     expect(screen.queryByRole('combobox', { name: '고정 확대율' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: '고정 배율' }))
     fireEvent.click(screen.getByRole('combobox', { name: '고정 확대율' }))
     fireEvent.click(screen.getByRole('option', { name: '150%' }))
     expect(screen.queryByLabelText('확대율 상태')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: '폭 맞춤' }))
-    expect(screen.getByLabelText('확대율 상태')).toHaveTextContent('폭에 맞춰 자동 조절')
+    expect(editorLabel('확대율 상태')).toHaveTextContent('폭에 맞춰 자동 조절')
     expect(screen.queryByRole('combobox', { name: '고정 확대율' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('radio', { name: '고정 배율' }))
     expect(screen.getByRole('combobox', { name: '고정 확대율' })).toHaveTextContent('150%')
@@ -822,7 +829,7 @@ describe('App component shell', () => {
     const properties=within(root).getByRole('button',{name:'속성 표시'})
     expect(properties).toHaveClass('dd-icon-button')
     expect(properties.querySelector('svg')?.getAttribute('stroke-width')).toBe('1.75')
-    fireEvent.click(screen.getByRole('button',{name:'속성 도크 닫기'}))
+    fireEvent.click(dockButton('속성', '속성 도크 닫기'))
     expect(properties).toHaveFocus()
     expect(properties).toHaveAttribute('aria-pressed','false')
     fireEvent.click(properties)
@@ -835,17 +842,17 @@ describe('App component shell', () => {
     const {App}=await import('./App');render(<App/>)
     let button:HTMLElement
     if(surface==='duration')button=within(screen.getByRole('region',{name:'음표 입력 도구'})).getByRole('button',{name:'8분음표, 단축키 4'})
-    else if(surface==='voice')button=screen.getByRole('button',{name:'2성부'})
+    else if(surface==='voice')button=noteToolButton('2성부')
     else if(surface==='palette-tile'||surface==='palette-family') {
       openStudioWorkspace('표기 객체')
-      const family=screen.getByRole('button',{name:'정지 기호'})
+      const family=dockButton('팔레트', '정지 기호')
       if(surface==='palette-family')button=family
-      else {if(family.getAttribute('aria-expanded')!=='true')fireEvent.click(family);button=screen.getByRole('button',{name:'페르마타 적용 또는 해제'})}
+      else {if(family.getAttribute('aria-expanded')!=='true')fireEvent.click(family);button=dockButton('팔레트', '페르마타 적용 또는 해제')}
     } else if(surface==='selected-mark') {
-      fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));expandNoteDetails()
+      fireEvent.click(previewButton('m1-c4 선택'));expandNoteDetails()
       button=within(screen.getByRole('group',{name:'선택 표기의 정지 기호'})).getByRole('button',{name:'페르마타'})
     } else button=within(screen.getByRole('navigation',{name:'앱 메뉴'})).getByRole('button',{name:'추가'})
-    const source=structuredClone(playbackMockState.lastScore),next=screen.getByLabelText('다음 입력 설정').textContent
+    const source=structuredClone(playbackMockState.lastScore),next=editorLabel('다음 입력 설정').textContent
     button.focus()
     const globals=vi.fn();window.addEventListener('keydown',globals)
     try {
@@ -862,7 +869,7 @@ describe('App component shell', () => {
       expect(globals).not.toHaveBeenCalled()
     } finally {window.removeEventListener('keydown',globals)}
     expect(playbackMockState.lastScore).toEqual(source)
-    expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent(next??'')
+    expect(editorLabel('다음 입력 설정')).toHaveTextContent(next??'')
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
@@ -919,10 +926,10 @@ describe('App component shell', () => {
     const {App}=await import('./App');render(<App/>)
     const source=structuredClone(playbackMockState.lastScore)
     fireEvent.keyDown(window,{key:'n',code:'KeyN'})
-    const input=screen.getByRole('button',{name:'음표 입력 전환, 단축키 N'})
+    const input=noteToolButton('음표 입력 전환, 단축키 N')
     expect(input).toHaveAttribute('aria-pressed','true')
     const selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id')
-    fireEvent.click(screen.getByRole('button',{name:'팔레트 도크 닫기'}))
+    fireEvent.click(dockButton('팔레트', '팔레트 도크 닫기'))
     openStudioWorkspace('표기 객체')
     await waitFor(()=>expect(screen.getByRole('searchbox',{name:'표기 기호 검색'})).toHaveFocus())
     expect(screen.getByRole('complementary',{name:'고정 팔레트'})).toBeVisible()
@@ -951,13 +958,13 @@ describe('App component shell', () => {
       vi.mocked(window.inC.project.open).mockResolvedValue({filePath:'/scores/new.chromatics',fileName:'new.chromatics',contents:encodeNativeProject(createNativeProject(next))})
       fireEvent.click(nav.getByRole('button',{name:'파일'}));fireEvent.click(nav.getByRole('menuitem',{name:'프로젝트 열기'}))
       await waitFor(()=>expect(playbackMockState.lastScore?.title).toBe(next.title))
-      destination=screen.getByRole('button',{name:'악보로 이동'});destination.focus()
+      destination=workspaceButton('악보로 이동');destination.focus()
     } else if(replacement==='workspace') {
       openStudioWorkspace('가사')
       destination=screen.getByRole('textbox',{name:'선택 음표 가사'})
       await waitFor(()=>expect(destination).toHaveFocus())
     } else {
-      destination=screen.getByRole('button',{name:'악보로 이동'});destination.focus()
+      destination=workspaceButton('악보로 이동');destination.focus()
     }
     act(()=>lateFrame!(0))
     expect(destination).toHaveFocus()
@@ -1055,7 +1062,7 @@ describe('App component shell', () => {
     fireEvent.click(q.getByRole('checkbox',{name:'한 팔레트씩 열기'}));expect(document.querySelectorAll('.studio-notation-palette .dd-accordion >button[aria-expanded="true"]')).toHaveLength(0)
     fireEvent.click(q.getByRole('button',{name:'팔레트 표시 기본값'}));expect(q.getByRole('checkbox',{name:'한 팔레트씩 열기'})).not.toBeChecked();expect(document.querySelectorAll('.studio-notation-palette .dd-accordion >button[aria-expanded="true"]')).toHaveLength(1);expect(palette.getByRole('button',{name:'셈여림'})).toHaveAttribute('aria-expanded','true')
     expect(localStorage.getItem('chromatics.dock-widths.v1')).toBe(widths);expect(width).toHaveValue(207)
-    fireEvent.keyDown(width,{key:'Escape'});openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
+    fireEvent.keyDown(width,{key:'Escape'});openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     const {decodeNativeProject}=await import('../../project/schema');expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정');expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
 
@@ -1092,7 +1099,7 @@ describe('App component shell', () => {
   it('studio.ornament-palette reuses the four glyph commands with exact toggle undo and unchanged input context',async()=>{
     window.history.replaceState({},'', '/?fixture=release-test');const {App}=await import('./App');render(<App/>)
     const source=structuredClone(playbackMockState.lastScore!),find=(score:typeof source)=>score.parts.flatMap(p=>p.staves.flatMap(s=>s.measures.flatMap(m=>m.voices.flatMap(v=>v.events)))).find(e=>e.id==='m1-c4')!
-    fireEvent.keyDown(window,{key:'n',code:'KeyN'});const next=screen.getByLabelText('다음 입력 설정').textContent,mode=document.querySelector('.studio-input-context')?.getAttribute('data-input-active')
+    fireEvent.keyDown(window,{key:'n',code:'KeyN'});const next=editorLabel('다음 입력 설정').textContent,mode=document.querySelector('.studio-input-context')?.getAttribute('data-input-active')
     openStudioWorkspace('표기 객체');const palette=within(screen.getByRole('complementary',{name:'고정 팔레트'})),header=palette.getByRole('button',{name:'장식음'})
     expect(header).toHaveAttribute('aria-expanded','false');fireEvent.click(header)
     const tools=within(screen.getByRole('region',{name:'장식음 팔레트'}))
@@ -1107,7 +1114,7 @@ describe('App component shell', () => {
     fireEvent.click(tools.getByRole('button',{name:'트릴 적용 또는 해제'}));fireEvent.click(tools.getByRole('button',{name:'턴 적용 또는 해제'}));fireEvent.click(tools.getByRole('button',{name:'트릴 적용 또는 해제'}))
     const layered=find(playbackMockState.lastScore!);expect(layered.type==='note'&&layered.ornaments).toEqual(['turn'])
     for(let index=0;index<3;index++)fireEvent.keyDown(window,{key:'z',ctrlKey:true})
-    expect(playbackMockState.lastScore).toEqual(source);expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent(next??'');expect(document.querySelector('.studio-input-context')).toHaveAttribute('data-input-active',mode!);expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
+    expect(playbackMockState.lastScore).toEqual(source);expect(editorLabel('다음 입력 설정')).toHaveTextContent(next??'');expect(document.querySelector('.studio-input-context')).toHaveAttribute('data-input-active',mode!);expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
     fireEvent.change(palette.getByRole('searchbox',{name:'표기 기호 검색'}),{target:{value:'mordent'}})
     expect(tools.getByRole('button',{name:'모르덴트 적용 또는 해제'})).toBeVisible();expect(tools.queryByRole('button',{name:'트릴 적용 또는 해제'})).toBeNull()
     fireEvent.click(palette.getByRole('button',{name:'표기 기호 검색 지우기'}));expect(header).toHaveAttribute('aria-expanded','true');expect(JSON.parse(localStorage.getItem('studio.palette-families.v1')!)).toMatchObject({'장식음':true,'셈여림':true})
@@ -1120,36 +1127,36 @@ describe('App component shell', () => {
     if(note.type!=='note'||neighbour.type!=='note')throw Error('Expected real notes')
     note.pitches=[structuredClone(note.pitch),{step:'E',octave:4}];note.ornaments=['trill'];neighbour.ornaments=['turn']
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'ornament-chord.chromatics',filePath:'/scores/ornament-chord.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));openStudioWorkspace('표기 객체');fireEvent.click(screen.getByRole('button',{name:'장식음'}))
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
+    fireEvent.click(previewButton('m1-c4 선택'));openStudioWorkspace('표기 객체');fireEvent.click(dockButton('팔레트', '장식음'))
     const tools=within(screen.getByRole('region',{name:'장식음 팔레트'}));expect(tools.getByRole('button',{name:'트릴 적용 또는 해제'})).toHaveAttribute('aria-pressed','true')
     fireEvent.click(tools.getByRole('button',{name:'모르덴트 적용 또는 해제'}));fireEvent.click(tools.getByRole('button',{name:'트릴 적용 또는 해제'}))
     const expected=structuredClone(source),changed=expected.parts[0].staves[0].measures[0].voices[0].events.find(e=>e.id==='m1-c4')!;if(changed.type!=='note')throw Error('Expected note');changed.ornaments=['mordent']
     expect(playbackMockState.lastScore).toEqual(expected);expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정');fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
     fireEvent.keyDown(window,{key:'z',ctrlKey:true,shiftKey:true});fireEvent.keyDown(window,{key:'z',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(expected)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1));expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(expected)
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1));expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(expected)
     expect(playbackMockState.play).not.toHaveBeenCalled();expect(playbackMockState.playFromEvent).not.toHaveBeenCalled()
   })
 
   it('studio.ornament-palette disables rest measure range and span while preserving its event base',async()=>{
     window.history.replaceState({},'', '/?fixture=release-test');const {App}=await import('./App');render(<App/>);const source=structuredClone(playbackMockState.lastScore!)
-    openStudioWorkspace('표기 객체');const header=screen.getByRole('button',{name:'장식음'});fireEvent.click(header)
+    openStudioWorkspace('표기 객체');const header=dockButton('팔레트', '장식음');fireEvent.click(header)
     const tiles=()=>within(screen.getByRole('region',{name:'장식음 팔레트'})).getAllByRole('button')
     const disabled=()=>{expect(tiles()).toHaveLength(4);for(const tile of tiles()){expect(tile).toBeDisabled();fireEvent.click(tile)}expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')}
     const rest=source.parts.flatMap(p=>p.staves.flatMap(s=>s.measures.flatMap(m=>m.voices.flatMap(v=>v.events)))).find(e=>e.type==='rest')!
-    fireEvent.click(screen.getByRole('button',{name:`${rest.id} 선택`}));disabled()
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));disabled()
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}),{shiftKey:true});disabled()
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));chooseSpanReference(`hairpin:${source.hairpins![0].id}`);openStudioWorkspace('표기 객체');disabled()
+    fireEvent.click(previewButton(`${rest.id} 선택`));disabled()
+    fireEvent.click(previewButton('1마디 선택'));disabled()
+    fireEvent.click(previewButton('m1-c4 선택'));fireEvent.click(previewButton('m1-f-sharp-4 선택'),{shiftKey:true});disabled()
+    fireEvent.click(previewButton('m1-c4 선택'));chooseSpanReference(`hairpin:${source.hairpins![0].id}`);openStudioWorkspace('표기 객체');disabled()
   })
 
   it('studio.palette-selection-scope disables existing articulation and pause tiles for a selected span with a note base',async()=>{
     window.history.replaceState({},'', '/?fixture=release-test');const {App}=await import('./App');render(<App/>);const source=structuredClone(playbackMockState.lastScore!)
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));chooseSpanReference(`hairpin:${source.hairpins![0].id}`);openStudioWorkspace('표기 객체')
+    fireEvent.click(previewButton('m1-c4 선택'));chooseSpanReference(`hairpin:${source.hairpins![0].id}`);openStudioWorkspace('표기 객체')
     for(const [family,label] of [['표현 기호','스타카토 적용 또는 해제'],['정지 기호','페르마타 적용 또는 해제']]){
-      const header=screen.getByRole('button',{name:family});if(header.getAttribute('aria-expanded')!=='true')fireEvent.click(header)
-      const tile=screen.getByRole('button',{name:label});expect(tile).toBeDisabled();fireEvent.click(tile)
+      const header=dockButton('팔레트', family);if(header.getAttribute('aria-expanded')!=='true')fireEvent.click(header)
+      const tile=dockButton('팔레트', label);expect(tile).toBeDisabled();fireEvent.click(tile)
     }
     expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
@@ -1158,12 +1165,12 @@ describe('App component shell', () => {
     window.history.replaceState({},'', '/?fixture=release-test')
     const {App}=await import('./App');render(<App/>)
     const source=structuredClone(playbackMockState.lastScore!)
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openStudioWorkspace('표기 객체')
+    fireEvent.click(previewButton('1마디 선택'));openStudioWorkspace('표기 객체')
     const palette=within(screen.getByRole('complementary',{name:'고정 팔레트'}))
     const header=palette.getByRole('button',{name:'음자리표·조표·박자표'});if(header.getAttribute('aria-expanded')!=='true')fireEvent.click(header)
     const clefs=within(screen.getByRole('region',{name:'음자리표 팔레트'}))
     const tile=(label:string)=>clefs.getByRole('button',{name:`${label} · 선택 마디에 적용`})
-    const selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id'),next=screen.getByLabelText('다음 입력 설정').textContent
+    const selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-id'),next=editorLabel('다음 입력 설정').textContent
     const treble=tile('높은음자리표');expect(treble).toHaveClass('dd-icon-button');expect(treble.querySelector('[data-clef-glyph="G"]')).not.toBeNull()
     expect(treble).toHaveAttribute('aria-pressed','true');fireEvent.click(treble)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -1180,7 +1187,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore!.parts[0].staves[0].measures[0].clef).toEqual({sign:'F',line:4})
     fireEvent.keyDown(window,{key:'z',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
     expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',selected!)
-    expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent(next??'')
+    expect(editorLabel('다음 입력 설정')).toHaveTextContent(next??'')
     fireEvent.change(palette.getByRole('searchbox',{name:'표기 기호 검색'}),{target:{value:'tenor'}})
     expect(palette.getByRole('button',{name:'테너음자리표 · 선택 마디에 적용'})).toBeVisible()
     expect(palette.queryByRole('button',{name:'높은음자리표 · 선택 마디에 적용'})).toBeNull()
@@ -1193,12 +1200,12 @@ describe('App component shell', () => {
     window.history.replaceState({},'', '/?fixture=release-test')
     const {App}=await import('./App');render(<App/>)
     const source=structuredClone(playbackMockState.lastScore!);openNotationSettings('clef')
-    const tile=()=>screen.getByRole('button',{name:'낮은음자리표 · 선택 마디에 적용'})
+    const tile=()=>dockButton('팔레트', '낮은음자리표 · 선택 마디에 적용')
     expect(tile()).toBeDisabled();expect(screen.getByRole('region',{name:'음자리표 팔레트'})).toHaveTextContent('마디를 선택')
     const rest=source.parts.flatMap(p=>p.staves.flatMap(s=>s.measures.flatMap(m=>m.voices.flatMap(v=>v.events)))).find(e=>e.type==='rest')!
-    fireEvent.click(screen.getByRole('button',{name:`${rest.id} 선택`}));expect(tile()).toBeDisabled()
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}),{shiftKey:true});expect(tile()).toBeDisabled()
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));expect(tile()).toBeEnabled()
+    fireEvent.click(previewButton(`${rest.id} 선택`));expect(tile()).toBeDisabled()
+    fireEvent.click(previewButton('m1-c4 선택'));fireEvent.click(previewButton('m1-f-sharp-4 선택'),{shiftKey:true});expect(tile()).toBeDisabled()
+    fireEvent.click(previewButton('1마디 선택'));expect(tile()).toBeEnabled()
     chooseSpanReference(`hairpin:${source.hairpins![0].id}`);openNotationSettings('clef')
     expect(tile()).toBeDisabled();expect(screen.getByRole('combobox',{name:'선택 마디 음자리표'})).toBeDisabled()
     fireEvent.click(tile());expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -1207,7 +1214,7 @@ describe('App component shell', () => {
   it('studio.clef-palette keeps the detailed clef command disabled for a selected span with a measure base', async () => {
     window.history.replaceState({},'', '/?fixture=release-test')
     const {App}=await import('./App');render(<App/>)
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}))
+    fireEvent.click(previewButton('1마디 선택'))
     chooseSpanReference(`hairpin:${playbackMockState.lastScore!.hairpins![0].id}`);openNotationSettings('clef')
     expect(screen.getByRole('combobox',{name:'선택 마디 음자리표'})).toBeDisabled()
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -1219,9 +1226,9 @@ describe('App component shell', () => {
     const {App}=await import('./App');render(<App/>)
     const source=structuredClone(playbackMockState.lastScore!);source.parts[0].staves[0].measures[0].clef={sign:'G',line:2,octaveChange}
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'octave-clef.chromatics',filePath:'/scores/octave-clef.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('clef')
-    const tile=()=>screen.getByRole('button',{name:'높은음자리표 · 선택 마디에 적용'})
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(source))
+    fireEvent.click(previewButton('1마디 선택'));openNotationSettings('clef')
+    const tile=()=>dockButton('팔레트', '높은음자리표 · 선택 마디에 적용')
     expect(tile()).toHaveAttribute('aria-pressed',octaveChange===0?'true':'false')
     if(octaveChange!==0){
       expect(screen.getByRole('region',{name:'음자리표 팔레트'})).toHaveTextContent(`옥타브 ${octaveChange>0?'+':''}${octaveChange}`)
@@ -1230,7 +1237,7 @@ describe('App component shell', () => {
       expect(screen.getByRole('combobox',{name:'현재 보표 음자리표'})).toHaveTextContent(`옥타브 ${octaveChange>0?'+':''}${octaveChange}`)
     }
     expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'));await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(source)
     openNotationSettings('clef');fireEvent.click(tile())
     if(octaveChange===0){expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')}
@@ -1258,9 +1265,9 @@ describe('App component shell', () => {
       contents: encodeNativeProject(createNativeProject(source))
     })
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+    fireEvent.click(fileAction('프로젝트 열기'))
     await waitFor(() => expect(playbackMockState.lastScore).toEqual(source))
-    fireEvent.click(screen.getByRole('button', { name: '1마디 선택' }))
+    fireEvent.click(previewButton('1마디 선택'))
     openNotationSettings('clef')
     const current = `${label} · 아래에서 ${line}번째 줄`
     const palette = within(screen.getByRole('region', { name: '음자리표 팔레트' }))
@@ -1279,8 +1286,8 @@ describe('App component shell', () => {
     const {createNativeProject,encodeNativeProject}=await import('../../project/schema')
     const source=createMidiWarningScore(sign);source.parts.reverse()
     vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'clef-palette.chromatics',filePath:'/scores/clef-palette.chromatics',contents:encodeNativeProject(createNativeProject(source))})
-    const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}));await screen.findByText(source.title)
-    fireEvent.click(screen.getByRole('button',{name:'1마디 선택'}));openNotationSettings('clef')
+    const {App}=await import('./App');render(<App/>);openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'));await screen.findByText(source.title)
+    fireEvent.click(previewButton('1마디 선택'));openNotationSettings('clef')
     const palette=within(screen.getByRole('region',{name:'음자리표 팔레트'}))
     expect(palette.getAllByRole('button')).toHaveLength(4)
     expect(palette.getAllByRole('button').every(button=>button.getAttribute('aria-pressed')==='false')).toBe(true)
@@ -1298,7 +1305,7 @@ describe('App component shell', () => {
     const palette=within(screen.getByRole('complementary',{name:'고정 팔레트'}))
     fireEvent.click(palette.getByRole('button',{name:'표현 기호'}))
     expect(JSON.parse(localStorage.getItem('studio.palette-families.v1')??'{}')['표현 기호']).toBe(true)
-    const nextInput=screen.getByLabelText('다음 입력 설정').textContent
+    const nextInput=editorLabel('다음 입력 설정').textContent
     const tile=()=>palette.getByRole('button',{name:'악센트 적용 또는 해제'})
     expect(tile()).toHaveClass('dd-icon-button')
     expect(tile().querySelector('[data-mark-glyph="accent"]')).toBeInTheDocument()
@@ -1308,7 +1315,7 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
     const updated=playbackMockState.lastScore?.parts[0].staves[0].measures[0].voices[0].events.find(event=>event.id==='m1-c4')
     expect(updated?.type==='note'?updated.articulations:undefined).toContain('accent')
-    expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent(nextInput??'')
+    expect(editorLabel('다음 입력 설정')).toHaveTextContent(nextInput??'')
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true})
     expect(playbackMockState.lastScore).toEqual(source)
     expect(tile()).toHaveAttribute('aria-pressed','false')
@@ -1318,13 +1325,13 @@ describe('App component shell', () => {
     fireEvent.click(palette.getByRole('button',{name:'표기 기호 검색 지우기'}))
     const rest=source?.parts.flatMap(part=>part.staves.flatMap(staff=>staff.measures.flatMap(measure=>measure.voices.flatMap(voice=>voice.events)))).find(event=>event.type==='rest')
     expect(rest).toBeDefined()
-    fireEvent.click(screen.getByRole('button',{name:`${rest!.id} 선택`}))
+    fireEvent.click(previewButton(`${rest!.id} 선택`))
     expect(tile()).toBeDisabled()
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}))
+    fireEvent.click(previewButton('2마디 선택'))
     expect(tile()).toBeDisabled()
     fireEvent.click(tile());expect(playbackMockState.lastScore).toEqual(source)
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}))
-    fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}),{shiftKey:true})
+    fireEvent.click(previewButton('m1-c4 선택'))
+    fireEvent.click(previewButton('m1-f-sharp-4 선택'),{shiftKey:true})
     expect(tile()).toBeDisabled()
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
@@ -1335,10 +1342,10 @@ describe('App component shell', () => {
     const source=structuredClone(playbackMockState.lastScore!)
     const events=source.parts.flatMap(part=>part.staves.flatMap(staff=>staff.measures.flatMap(measure=>measure.voices.flatMap(voice=>voice.events))))
     const event=events.find(event=>event.type===type)!
-    fireEvent.click(screen.getByRole('button',{name:`${event.id} 선택`}))
+    fireEvent.click(previewButton(`${event.id} 선택`))
     const palette=within(screen.getByRole('complementary',{name:'고정 팔레트'}))
     fireEvent.click(palette.getByRole('button',{name:'정지 기호'}))
-    const nextInput=screen.getByLabelText('다음 입력 설정').textContent
+    const nextInput=editorLabel('다음 입력 설정').textContent
     const fermata=()=>palette.getByRole('button',{name:'페르마타 적용 또는 해제'})
     expect(fermata()).toHaveClass('dd-icon-button')
     expect(fermata().querySelector('[data-mark-glyph="fermata"]')).toBeInTheDocument()
@@ -1354,12 +1361,12 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('2회 수정')
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true});expect(breath()).toHaveAttribute('aria-pressed','true')
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
-    expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent(nextInput??'')
+    expect(editorLabel('다음 입력 설정')).toHaveTextContent(nextInput??'')
     fireEvent.change(palette.getByRole('searchbox',{name:'표기 기호 검색'}),{target:{value:'fermata'}})
     expect(fermata()).toBeVisible();expect(palette.queryByRole('button',{name:'숨표 적용 또는 해제'})).not.toBeInTheDocument()
     fireEvent.click(palette.getByRole('button',{name:'표기 기호 검색 지우기'}))
-    fireEvent.click(screen.getByRole('button',{name:'2마디 선택'}));expect(fermata()).toBeDisabled();expect(breath()).toBeDisabled();expect(caesura()).toBeDisabled()
-    fireEvent.click(screen.getByRole('button',{name:'m1-c4 선택'}));fireEvent.click(screen.getByRole('button',{name:'m1-f-sharp-4 선택'}),{shiftKey:true})
+    fireEvent.click(previewButton('2마디 선택'));expect(fermata()).toBeDisabled();expect(breath()).toBeDisabled();expect(caesura()).toBeDisabled()
+    fireEvent.click(previewButton('m1-c4 선택'));fireEvent.click(previewButton('m1-f-sharp-4 선택'),{shiftKey:true})
     expect(fermata()).toBeDisabled();expect(breath()).toBeDisabled();expect(caesura()).toBeDisabled()
     expect(playbackMockState.lastScore).toEqual(source);expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
@@ -1378,7 +1385,7 @@ describe('App component shell', () => {
       let expected=source
       const reference=listSpans(source).find(reference=>reference.kind==='hairpin')!
       chooseSpanReference(`${reference.kind}:${reference.id}`)
-      fireEvent.click(screen.getByRole('button',{name:'배치 · 형상'}))
+      fireEvent.click(spanPropertyButton('배치 · 형상'))
       const input=screen.getByLabelText('표기 세로 이동') as HTMLInputElement
       input.scrollIntoView=vi.fn()
       vi.spyOn(input,'getBoundingClientRect').mockImplementation(()=>new DOMRect(25,550-offset,231,32))
@@ -1390,7 +1397,7 @@ describe('App component shell', () => {
       expect(input).toHaveAttribute('aria-invalid','true')
       const error=document.getElementById(input.getAttribute('aria-describedby')!)!
       vi.spyOn(error,'getBoundingClientRect').mockImplementation(()=>new DOMRect(25,598-offset,231,25))
-      if(disposition==='other-focus')screen.getByRole('button',{name:'악보로 이동'}).focus()
+      if(disposition==='other-focus')workspaceButton('악보로 이동').focus()
       if(disposition==='replaced'){
         const next=listSpans(source).find(candidate=>candidate.id!==reference.id)!
         chooseSpanReference(`${next.kind}:${next.id}`)
@@ -1400,7 +1407,7 @@ describe('App component shell', () => {
         const {createNativeProject,encodeNativeProject}=await import('../../project/schema')
         expected={...source,title:'Replacement while revealing validation'}
         vi.mocked(window.inC.project.open).mockResolvedValueOnce({filePath:'/scores/replacement.chromatics',fileName:'replacement.chromatics',contents:encodeNativeProject(createNativeProject(expected))})
-        openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 열기'}))
+        openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 열기'))
         await waitFor(()=>expect(playbackMockState.lastScore).toEqual(expected))
       }
       if(disposition==='background')foreground.mockReturnValue(false)
@@ -1457,19 +1464,19 @@ describe('App component shell', () => {
       const source=structuredClone(playbackMockState.lastScore)
       expect(screen.getAllByRole('complementary')).toHaveLength(1)
       expect(screen.getByRole('radio',{name:'속성'})).toHaveAttribute('aria-checked','true')
-      expect(screen.getByLabelText('고정 팔레트')).not.toBeVisible()
+      expect(editorLabel('고정 팔레트')).not.toBeVisible()
       const field=screen.getByRole('textbox',{name:'선택 요약 보표 글자'})
       fireEvent.change(field,{target:{value:'취소할 초안'}});fireEvent.keyDown(field,{key:'Escape',code:'Escape'})
       fireEvent.click(screen.getByRole('radio',{name:'팔레트'}))
-      expect(screen.getByLabelText('속성 도크')).not.toBeVisible();expect(field.isConnected).toBe(true)
-      fireEvent.click(screen.getByRole('button',{name:'속성 표시'}))
+      expect(editorLabel('속성 도크')).not.toBeVisible();expect(field.isConnected).toBe(true)
+      fireEvent.click(workspaceButton('속성 표시'))
       expect(screen.getByRole('textbox',{name:'선택 요약 보표 글자'})).toBe(field)
-      fireEvent.click(screen.getByRole('button',{name:'속성 도크 닫기'}))
-      expect(screen.getByLabelText('고정 팔레트')).toBeVisible()
-      fireEvent.click(screen.getByRole('button',{name:'팔레트 도크 닫기'}))
+      fireEvent.click(dockButton('속성', '속성 도크 닫기'))
+      expect(editorLabel('고정 팔레트')).toBeVisible()
+      fireEvent.click(dockButton('팔레트', '팔레트 도크 닫기'))
       expect(screen.queryByRole('radiogroup',{name:'도크 보기'})).not.toBeInTheDocument()
       expect(screen.queryAllByRole('complementary')).toHaveLength(0)
-      fireEvent.click(screen.getByRole('button',{name:'속성 표시'}))
+      fireEvent.click(workspaceButton('속성 표시'))
       expect(screen.getByRole('radio',{name:'팔레트'})).toBeDisabled()
       expect(screen.getByRole('radio',{name:'속성'})).toHaveAttribute('aria-checked','true')
       expect(JSON.parse(localStorage.getItem('chromatics.dock-widths.v1')!)).toEqual({palette:207,properties:360})
@@ -1502,7 +1509,7 @@ describe('App component shell', () => {
       const switcher=within(screen.getByRole('radiogroup',{name:'도크 보기'}))
       expect(switcher.getByRole('radio',{name:'속성'})).toHaveAttribute('aria-checked','true')
       expect(screen.getByRole('complementary',{name:'속성 도크'})).toBeVisible()
-      expect(screen.getByLabelText('고정 팔레트')).not.toBeVisible()
+      expect(editorLabel('고정 팔레트')).not.toBeVisible()
       const draft=screen.getByRole('textbox',{name:'선택 요약 보표 글자'})
       fireEvent.change(draft,{target:{value:'도크 초안'}})
       media.resize(false);expect(draft).toBeVisible();expect(draft).toHaveValue('도크 초안')
@@ -1518,11 +1525,11 @@ describe('App component shell', () => {
       fireEvent.keyDown(paletteRadio,{key:'ArrowRight',code:'ArrowRight'})
       expect(switcher.getByRole('radio',{name:'속성'})).toHaveFocus()
       expect(switcher.getByRole('radio',{name:'속성'})).toHaveAttribute('aria-checked','true')
-      fireEvent.click(screen.getByRole('button',{name:'속성 도크 닫기'}))
-      expect(screen.getByRole('button',{name:'속성 표시'})).toHaveFocus()
+      fireEvent.click(dockButton('속성', '속성 도크 닫기'))
+      expect(workspaceButton('속성 표시')).toHaveFocus()
       expect(screen.getByRole('searchbox',{name:'표기 기호 검색'})).toBe(search)
       expect(search).toHaveValue('셈여림')
-      fireEvent.click(screen.getByRole('button',{name:'속성 표시'}))
+      fireEvent.click(workspaceButton('속성 표시'))
       expect(screen.getByRole('complementary',{name:'속성 도크'})).toBeVisible()
       expect(JSON.parse(localStorage.getItem('chromatics.dock-widths.v1')!)).toEqual({palette:207,properties:360})
       expect(JSON.parse(localStorage.getItem('chromatics.dock-visibility.v1')!)).toEqual({palette:true,properties:true})
@@ -1539,19 +1546,19 @@ describe('App component shell', () => {
       window.history.replaceState({},'', '/?fixture=release-test')
       const {App}=await import('./App');render(<App/>)
       const source=structuredClone(playbackMockState.lastScore)
-      fireEvent.click(screen.getByRole('button',{name:'도구'}))
+      fireEvent.click(menuButton('도구'))
       fireEvent.click(screen.getByRole('menuitem',{name:'범위 표기 찾기'}))
       await waitFor(()=>expect(screen.getByRole('combobox',{name:'표기 객체 선택'})).toHaveFocus())
       const reference=`hairpin:${source!.hairpins![0].id}`;chooseSpanReference(reference)
       expect(screen.getByRole('radio',{name:'속성'})).toHaveAttribute('aria-checked','true')
-      fireEvent.click(screen.getByRole('button',{name:'배치 · 형상'}))
+      fireEvent.click(spanPropertyButton('배치 · 형상'))
       const offset=screen.getByRole('spinbutton',{name:'표기 세로 이동'})
       fireEvent.change(offset,{target:{value:'0'}});fireEvent.keyDown(offset,{key:'Enter',code:'Enter'});fireEvent.blur(offset)
       expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
-      fireEvent.click(screen.getByRole('radio',{name:'팔레트'}));fireEvent.click(screen.getByRole('button',{name:'속성 표시'}))
+      fireEvent.click(screen.getByRole('radio',{name:'팔레트'}));fireEvent.click(workspaceButton('속성 표시'))
       expect(screen.getByRole('spinbutton',{name:'표기 세로 이동'})).toBe(offset);expect(offset).toHaveValue(0)
       fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(source)
-      openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}))
+      openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'))
       await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledOnce())
       const {decodeNativeProject}=await import('../../project/schema')
       expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score).toEqual(source)
@@ -1574,18 +1581,18 @@ describe('App component shell', () => {
     expect(preview).toHaveAttribute('data-event-durations',before)
     openStudioWorkspace('표기 객체')
     expect(eighth).toBeVisible()
-    fireEvent.click(screen.getByRole('button',{name:'음표 입력 전환, 단축키 N'}))
+    fireEvent.click(noteToolButton('음표 입력 전환, 단축키 N'))
     expect(toolbar.getAllByText('다음 입력').length).toBeGreaterThan(0)
     fireEvent.click(eighth);fireEvent.click(toolbar.getByRole('button',{name:'점 추가'}))
     expect(preview).toHaveAttribute('data-event-durations',before)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    expect(screen.getByLabelText('다음 입력 설정')).toHaveTextContent('8분음표 · 점 1')
+    expect(editorLabel('다음 입력 설정')).toHaveTextContent('8분음표 · 점 1')
     fireEvent.keyDown(window,{key:'C',code:'KeyC'})
     expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
     fireEvent.keyDown(window,{key:'Escape',code:'Escape'})
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true})
     expect(playbackMockState.lastScore).toEqual(source)
-    openStudioWorkspace('파일');fireEvent.click(screen.getByRole('button',{name:'프로젝트 저장'}))
+    openStudioWorkspace('파일');fireEvent.click(fileAction('프로젝트 저장'))
     await waitFor(()=>expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     const {decodeNativeProject}=await import('../../project/schema')
     expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents).score).toEqual(source)
@@ -1598,19 +1605,19 @@ describe('App component shell', () => {
     expandNoteDetails()
     const preview = screen.getByTestId('notation-preview')
     const original = preview.getAttribute('data-event-durations')
-    fireEvent.click(screen.getByRole('button', {name:'음표 입력 전환, 단축키 N'}))
+    fireEvent.click(noteToolButton('음표 입력 전환, 단축키 N'))
     const next = screen.getByRole('region', {name:'다음 입력'})
     expect(next).toHaveAttribute('data-input-active','true')
-    fireEvent.click(screen.getByRole('button', {name:'8분음표, 단축키 4'}))
-    fireEvent.click(screen.getByRole('button', {name:'점 추가'}))
-    expect(screen.getByLabelText('점 개수')).toHaveTextContent('1')
+    fireEvent.click(noteToolButton('8분음표, 단축키 4'))
+    fireEvent.click(noteToolButton('점 추가'))
+    expect(editorLabel('점 개수')).toHaveTextContent('1')
     expect(next).toHaveTextContent('8분음표')
     expect(preview).toHaveAttribute('data-event-durations', original)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button', {name:'음표 입력 전환, 단축키 N'}))
+    fireEvent.click(noteToolButton('음표 입력 전환, 단축키 N'))
     expect(next).toHaveAttribute('data-input-active','false')
-    expect(screen.getByLabelText('음표 편집 대상')).toHaveTextContent('선택한 음표')
-    fireEvent.click(screen.getByRole('button', {name:'8분음표, 단축키 4'}))
+    expect(editorLabel('음표 편집 대상')).toHaveTextContent('선택한 음표')
+    fireEvent.click(noteToolButton('8분음표, 단축키 4'))
     expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
     fireEvent.keyDown(window,{code:'KeyZ',ctrlKey:true})
     expect(preview).toHaveAttribute('data-event-durations',original)
@@ -1629,9 +1636,9 @@ describe('App component shell', () => {
     fireEvent(end,event)
     expect(event.defaultPrevented).toBe(true)
     fireEvent.keyDown(end,{key:'Escape',bubbles:true})
-    expect(screen.getByLabelText('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
+    expect(editorLabel('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
     expect(screen.getByRole('region',{name:'범위 표기 속성'})).toHaveTextContent('선택한 표기')
-    expect(screen.getByLabelText('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
+    expect(editorLabel('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
   })
 
   it('studio.r2 stores fit/fixed view independently of score history and exported XML', async () => {
@@ -1639,21 +1646,21 @@ describe('App component shell', () => {
     const { App } = await import('./App')
     const app=render(<App />)
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button',{name:'MusicXML로 저장'}))
+    fireEvent.click(fileAction('MusicXML로 저장'))
     await waitFor(()=>expect(window.inC.musicXml.save).toHaveBeenCalledTimes(1))
     const before=vi.mocked(window.inC.musicXml.save).mock.calls[0][0].contents
     fireEvent.click(screen.getByRole('radio',{name:'고정 배율'}))
     const zoom=screen.getByRole('combobox',{name:'고정 확대율'})
     fireEvent.click(zoom)
     fireEvent.click(screen.getByRole('option',{name:'150%'}))
-    expect(screen.getByLabelText('악보 캔버스')).toHaveAttribute('data-notation-sizing','fixed')
-    expect(screen.getByLabelText('악보 캔버스')).toHaveStyle({'--studio-notation-zoom':'1.5'})
+    expect(getScoreCanvas()).toHaveAttribute('data-notation-sizing','fixed')
+    expect(getScoreCanvas()).toHaveStyle({'--studio-notation-zoom':'1.5'})
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
-    fireEvent.click(screen.getByRole('button',{name:'MusicXML로 저장'}))
+    fireEvent.click(fileAction('MusicXML로 저장'))
     await waitFor(()=>expect(window.inC.musicXml.save).toHaveBeenCalledTimes(2))
     expect(vi.mocked(window.inC.musicXml.save).mock.calls[1][0].contents).toBe(before)
     app.unmount(); render(<App />)
-    expect(screen.getByLabelText('악보 캔버스')).toHaveAttribute('data-notation-sizing','fixed')
+    expect(getScoreCanvas()).toHaveAttribute('data-notation-sizing','fixed')
     expect(screen.getByRole('combobox',{name:'고정 확대율'})).toHaveTextContent('150%')
   })
 
@@ -1665,7 +1672,7 @@ describe('App component shell', () => {
     const source = structuredClone(playbackMockState.lastScore)
     const preview = screen.getByTestId('notation-preview')
     const selection = preview.getAttribute('data-selected-event-id')
-    const settings = screen.getByRole('button', {name:`${name} 도크 설정`})
+    const settings = dockButton(name, `${name} 도크 설정`)
     expect(settings).toHaveClass('dd-button--secondary')
     expect(settings).toHaveAttribute('aria-expanded','false')
     fireEvent.click(settings)
@@ -1686,7 +1693,7 @@ describe('App component shell', () => {
     fireEvent.keyDown(width,{key:'Escape',code:'Escape'})
     expect(settings).toHaveAttribute('aria-expanded','false')
     expect(settings).toHaveFocus()
-    expect(screen.getByRole('button',{name:`${name} 표시`})).toHaveAttribute('aria-pressed','true')
+    expect(workspaceButton(`${name} 표시`)).toHaveAttribute('aria-pressed','true')
     expect(preview).toHaveAttribute('data-selected-event-id',selection)
     expect(playbackMockState.lastScore).toEqual(source)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
@@ -1697,7 +1704,7 @@ describe('App component shell', () => {
     const { App } = await import('./App');render(<App />)
     const source=structuredClone(playbackMockState.lastScore)
     const preview=screen.getByTestId('notation-preview'),selection=preview.getAttribute('data-selected-event-id')
-    const settings=screen.getByRole('button',{name:`${name} 도크 설정`})
+    const settings=dockButton(name, `${name} 도크 설정`)
     fireEvent.click(settings)
     const field=screen.getByRole('spinbutton',{name:`${name} 도크 폭`})
     const persisted=localStorage.getItem('chromatics.dock-widths.v1')
@@ -1766,7 +1773,7 @@ describe('App component shell', () => {
       fireEvent.keyDown(fixed,{key,...composition})
       expect(fixed).toHaveAttribute('aria-checked','true')
       expect(fixed).toHaveFocus()
-      expect(screen.getByLabelText('악보 캔버스')).toHaveAttribute('data-notation-sizing','fixed')
+      expect(getScoreCanvas()).toHaveAttribute('data-notation-sizing','fixed')
       expect(screen.getByRole('combobox',{name:'고정 확대율'})).toHaveTextContent('150%')
     }
     const docks=within(screen.getByRole('radiogroup',{name:'도크 보기'}))
@@ -1781,7 +1788,7 @@ describe('App component shell', () => {
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
     fixed.focus();fireEvent.keyDown(fixed,{key:'ArrowLeft'})
     expect(fit).toHaveFocus()
-    expect(screen.getByLabelText('악보 캔버스')).toHaveAttribute('data-notation-sizing','fit-width')
+    expect(getScoreCanvas()).toHaveAttribute('data-notation-sizing','fit-width')
     fireEvent.keyDown(fit,{key:'ArrowRight'})
     expect(fixed).toHaveFocus()
     expect(screen.getByRole('combobox',{name:'고정 확대율'})).toHaveTextContent('150%')
@@ -1796,33 +1803,33 @@ describe('App component shell', () => {
     const app = render(<App />)
     const documentHeader = screen.getByRole('region', {name: '문서 상태'})
     expect(documentHeader).toHaveTextContent('변경 없음')
-    fireEvent.click(screen.getByRole('button',{name:'속성 도크 설정'}))
+    fireEvent.click(dockButton('속성', '속성 도크 설정'))
     const width = screen.getByRole('spinbutton', {name: '속성 도크 폭'})
     expect(width).toHaveValue(360)
     fireEvent.change(width, {target: {value: '280'}})
     expect(JSON.parse(localStorage.getItem('chromatics.dock-widths.v1')!)).toEqual({palette: 207, properties: 280})
-    fireEvent.click(screen.getByRole('button', {name: '속성 도크 닫기'}))
-    expect(screen.getByRole('button', {name: '속성 표시'})).toHaveFocus()
-    fireEvent.click(screen.getByRole('button', {name: '속성 표시'}))
-    expect(screen.getByRole('button',{name:'속성 도크 설정'})).toHaveAttribute('aria-expanded','false')
-    fireEvent.click(screen.getByRole('button',{name:'속성 도크 설정'}))
+    fireEvent.click(dockButton('속성', '속성 도크 닫기'))
+    expect(workspaceButton('속성 표시')).toHaveFocus()
+    fireEvent.click(workspaceButton('속성 표시'))
+    expect(dockButton('속성', '속성 도크 설정')).toHaveAttribute('aria-expanded','false')
+    fireEvent.click(dockButton('속성', '속성 도크 설정'))
     expect(screen.getByRole('spinbutton', {name: '속성 도크 폭'})).toHaveValue(280)
     openStudioWorkspace('파일')
-    expect(screen.getByRole('button', {name: '프로젝트 저장'})).toHaveClass('dd-button')
-    expect(screen.getByRole('button', {name: 'MusicXML로 저장'})).toHaveClass('dd-button')
+    expect(fileAction('프로젝트 저장')).toHaveClass('dd-button')
+    expect(fileAction('MusicXML로 저장')).toHaveClass('dd-button')
     app.unmount()
     render(<App />)
-    fireEvent.click(screen.getByRole('button',{name:'속성 도크 설정'}))
+    fireEvent.click(dockButton('속성', '속성 도크 설정'))
     expect(screen.getByRole('spinbutton', {name: '속성 도크 폭'})).toHaveValue(280)
     fireEvent.keyDown(screen.getByRole('spinbutton',{name:'속성 도크 폭'}),{key:'Escape',code:'Escape'})
-    fireEvent.click(screen.getByRole('button',{name:'팔레트 도크 설정'}))
+    fireEvent.click(dockButton('팔레트', '팔레트 도크 설정'))
     expect(screen.getByRole('spinbutton', {name: '팔레트 도크 폭'})).toHaveValue(207)
     fireEvent.keyDown(screen.getByRole('spinbutton',{name:'팔레트 도크 폭'}),{key:'Escape',code:'Escape'})
     openStudioWorkspace('표기 객체')
     const reference = `hairpin:${playbackMockState.lastScore!.hairpins![0].id}`
     chooseSpanReference(reference)
     openStudioWorkspace('파일')
-    expect(screen.getByLabelText('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
+    expect(editorLabel('선택 표기 ID')).toHaveTextContent(reference.split(':')[1])
     expect(screen.getByLabelText('표기 끝점')).toBeVisible()
   })
 
@@ -1830,22 +1837,22 @@ describe('App component shell', () => {
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { App } = await import('./App')
     const app = render(<App />)
-    fireEvent.click(screen.getByRole('button', { name: 'm1-d4 선택' }))
+    fireEvent.click(previewButton('m1-d4 선택'))
     const property = screen.getByRole('textbox', { name: '선택 요약 보표 글자' })
     fireEvent.change(property, { target: { value: 'dock-edit' } })
     fireEvent.blur(property)
-    fireEvent.click(screen.getByRole('button', { name: '팔레트 표시' }))
+    fireEvent.click(workspaceButton('팔레트 표시'))
     expect(screen.queryByRole('complementary', { name: '고정 팔레트' })).not.toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: '속성 도크' })).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: '속성 표시' }))
+    fireEvent.click(workspaceButton('속성 표시'))
     expect(screen.queryByRole('complementary', { name: '속성 도크' })).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: '속성 표시' }))
+    fireEvent.click(workspaceButton('속성 표시'))
     expect(screen.getByRole('textbox', { name: '선택 요약 보표 글자' })).toHaveValue('dock-edit')
     expect(screen.getByRole('region', { name: '선택 요약' })).toHaveAttribute('data-selection-kind', 'event')
     app.unmount()
     render(<App />)
-    expect(screen.getByRole('button', { name: '팔레트 표시' })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: '속성 표시' })).toHaveAttribute('aria-pressed', 'true')
+    expect(workspaceButton('팔레트 표시')).toHaveAttribute('aria-pressed', 'false')
+    expect(workspaceButton('속성 표시')).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('studio.page-setup cancels focus-only preset navigation and commits one undo while guides stay local', async () => {
@@ -1870,7 +1877,7 @@ describe('App component shell', () => {
     expect(playbackMockState.lastScore).toEqual(original)
     expect(preset).toHaveTextContent('기본 A4')
     fireEvent.click(within(root).getByRole('checkbox',{name:'PDF 여백 가이드 표시'}))
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute('data-show-page-margins','true')
+    expect(editorLabel('악보 페이지')).toHaveAttribute('data-show-page-margins','true')
     expect(playbackMockState.lastScore).toEqual(original)
     expect(document.querySelector('.editor-status')).toHaveTextContent('0회 수정')
   })
@@ -1888,20 +1895,20 @@ describe('App component shell', () => {
     render(<App />)
 
     openStudioWorkspace('내보내기')
-    const presetSelect = screen.getByLabelText('PDF 설정 프리셋')
+    const presetSelect = screen.getByRole('combobox', { name: 'PDF 설정 프리셋' })
 
     expect(presetSelect).toHaveTextContent('기본 A4')
     choosePageSetup('PDF 설정 프리셋', '출판 A4')
 
-    expect(screen.getByLabelText('PDF 용지')).toHaveTextContent('A4')
-    expect(screen.getByLabelText('PDF 방향')).toHaveTextContent('세로')
-    expect(screen.getByLabelText('PDF 여백 mm')).toHaveValue(12)
+    expect(screen.getByRole('combobox', { name: 'PDF 용지' })).toHaveTextContent('A4')
+    expect(screen.getByRole('combobox', { name: 'PDF 방향' })).toHaveTextContent('세로')
+    expect(pdfMarginInput()).toHaveValue(12)
     expect(screen.getByRole('slider', { name: /^PDF 보표 크기/ })).toHaveValue('95')
     expect(screen.getByRole('slider', { name: /^PDF 시스템 간격/ })).toHaveValue('125')
     expect(presetSelect).toHaveTextContent('출판 A4')
     expect(screen.getByText('PDF 페이지 설정을 갱신했습니다.')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'PDF 변환' }))
+    fireEvent.click(exportAction('PDF 변환'))
 
     await waitFor(() => expect(window.inC.pdf.save).toHaveBeenCalled())
     expect(printingPreview()).toHaveAttribute(
@@ -1916,23 +1923,23 @@ describe('App component shell', () => {
       'data-print-layout-scale',
       '0.95'
     )
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
+    expect(editorLabel('악보 페이지')).toHaveAttribute(
       'data-pdf-page-size',
       'a4'
     )
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
+    expect(editorLabel('악보 페이지')).toHaveAttribute(
       'data-pdf-page-orientation',
       'portrait'
     )
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
+    expect(editorLabel('악보 페이지')).toHaveAttribute(
       'data-pdf-page-margin-mm',
       '12'
     )
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
+    expect(editorLabel('악보 페이지')).toHaveAttribute(
       'data-pdf-staff-size-percent',
       '95'
     )
-    expect(screen.getByLabelText('악보 페이지')).toHaveAttribute(
+    expect(editorLabel('악보 페이지')).toHaveAttribute(
       'data-pdf-system-spacing-percent',
       '125'
     )
@@ -1956,7 +1963,7 @@ describe('App component shell', () => {
     choosePageSetup('PDF 용지', 'Letter')
     fireEvent.change(screen.getByRole('slider',{name:/^PDF 보표 크기/}),{target:{value:'90'}})
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+    fireEvent.click(fileAction('MusicXML로 저장'))
 
     await waitFor(() => {
       expect(window.inC.musicXml.save).toHaveBeenCalledWith(
@@ -2112,9 +2119,7 @@ describe('App component shell', () => {
     fireEvent.click(previewButtons.at(-1) as HTMLButtonElement)
     fireEvent.keyDown(window, { key: 'ArrowRight' })
     fireEvent.click(
-      screen.getByRole('button', {
-        name: /셋잇단음표 적용 또는 입력 준비/
-      })
+      noteToolButton(/셋잇단음표 적용 또는 입력 준비/)
     )
     fireEvent.keyDown(window, { code: 'KeyC', key: 'c' })
     expect(preview.getAttribute('data-event-durations')).toContain('preview-')
@@ -2148,7 +2153,7 @@ describe('App component shell', () => {
     )
     await screen.findByTestId('notation-preview')
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+    fireEvent.click(fileAction('MusicXML로 저장'))
 
     await waitFor(() => {
       expect(window.inC.musicXml.save).toHaveBeenCalledWith(
@@ -2251,7 +2256,7 @@ describe('App component shell', () => {
     }
 
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+    fireEvent.click(fileAction('MusicXML로 저장'))
 
     await waitFor(() => {
       expect(window.inC.musicXml.save).toHaveBeenCalledWith(
@@ -2356,7 +2361,7 @@ describe('App component shell', () => {
     fireEvent.click(screen.getByText('멜리스마'))
 
     openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: 'MusicXML로 저장' }))
+    fireEvent.click(fileAction('MusicXML로 저장'))
 
     await waitFor(() => {
       expect(window.inC.musicXml.save).toHaveBeenCalledWith(
@@ -2495,7 +2500,7 @@ describe('App component shell', () => {
     vi.mocked(window.inC.pdf.save).mockResolvedValue({
       fileName: 'review.pdf'
     })
-    fireEvent.click(screen.getByRole('button', { name: 'PDF 변환' }))
+    fireEvent.click(exportAction('PDF 변환'))
     expect(
       await screen.findByText('review.pdf로 PDF를 만들었습니다.')
     ).toBeInTheDocument()
@@ -2505,7 +2510,7 @@ describe('App component shell', () => {
     vi.mocked(window.inC.pdf.save).mockResolvedValue(null)
     render(<App />)
     openStudioWorkspace('내보내기')
-    fireEvent.click(screen.getByRole('button', { name: 'PDF 변환' }))
+    fireEvent.click(exportAction('PDF 변환'))
     await waitFor(() => expect(window.inC.pdf.save).toHaveBeenCalled())
     expect(screen.queryByText(/PDF를 만들었습니다/)).not.toBeInTheDocument()
 
@@ -2516,7 +2521,7 @@ describe('App component shell', () => {
     )
     render(<App />)
     openStudioWorkspace('내보내기')
-    fireEvent.click(screen.getByRole('button', { name: 'PDF 변환' }))
+    fireEvent.click(exportAction('PDF 변환'))
     expect(
       await screen.findByText('PDF 저장에 실패했습니다.')
     ).toBeInTheDocument()
@@ -2539,14 +2544,14 @@ describe('App component shell', () => {
     render(<App />)
     expandNoteDetails()
 
-    const voiceOne = screen.getByRole('button', { name: '1성부' })
-    const voiceTwo = screen.getByRole('button', { name: '2성부' })
+    const voiceOne = noteToolButton('1성부')
+    const voiceTwo = noteToolButton('2성부')
 
     expect(voiceOne).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(voiceTwo)
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: '2성부' })).toHaveAttribute(
+      expect(noteToolButton('2성부')).toHaveAttribute(
         'aria-pressed',
         'true'
       )

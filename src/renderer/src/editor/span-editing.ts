@@ -1,3 +1,4 @@
+import { parse } from 'zod'
 import { TICKS_PER_QUARTER, type Hairpin, type HairpinTimeEnd, type Score, type ScoreCommand, type Slur, type SpanEngraving } from '../../../score-core'
 import { hairpinEndTick } from '../../../score-core/span-references'
 import { spanEngravingSchema } from '../../../project/schema'
@@ -115,7 +116,7 @@ export function buildSpanDeleteCommand(score: Score, reference: SpanReference): 
 
 export function buildSpanEngravingCommand(score: Score, reference: SpanReference, engraving?: SpanEngraving): ScoreCommand {
   if (!findSpan(score, reference)) throw new Error('선택한 표기 객체가 없습니다.')
-  const parsed = engraving === undefined ? undefined : spanEngravingSchema.parse(engraving)
+  const parsed = engraving === undefined ? undefined : parse(spanEngravingSchema, engraving)
   const validated = hasManualSpanEngraving(parsed) ? parsed : undefined
   return reference.kind === 'slur'
     ? { type: 'score-slurs.update', slurs: score.slurs?.map(item => item.id === reference.id ? { ...item, engraving: validated } : item) }

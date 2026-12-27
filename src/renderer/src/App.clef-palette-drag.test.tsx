@@ -5,13 +5,12 @@ import { expect, it, vi } from 'vitest'
 import { createNativeProject, decodeNativeProject, encodeNativeProject, type NativeProject } from '../../project/schema'
 import { createNewScore } from './editor/new-score'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { trackedTransfer as transfer, paletteHint } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
+import { dockButton, noteToolButton, previewButton } from './App.edit-controls-harness'
+import { getScoreCanvas } from './App.workspace-harness'
 
 registerAppTestHooks()
-function transfer() {
-  const values: Record<string, string> = {}
-  return { values, effectAllowed: 'none', dropEffect: 'none', get types() { return Object.keys(values) },
-    setData: vi.fn((type: string, value: string) => { values[type] = value }), getData: (type: string) => values[type] ?? '' }
-}
 function target(measureId: string, eventId: string) {
   // Explicit projected-SVG fixture for App delegation. Actual SVG/HTML drag is
   // covered separately in production; this is not a hidden product control.
@@ -28,13 +27,13 @@ async function setup(selected = true, provided?: NativeProject) {
   })
   const { App } = await import('./App'); render(<App />)
   if (provided) {
-    fireEvent.click(screen.getByRole('button', { name: '파일' })); fireEvent.click(screen.getByRole('menuitem', { name: '프로젝트 열기' }))
+    chooseMenuCommand('파일', '프로젝트 열기')
     await waitFor(() => expect(playbackMockState.lastScore).toEqual(provided.score))
   }
   const before = structuredClone(playbackMockState.lastScore!)
-  if (selected) fireEvent.click(screen.getByRole('button', { name: '1마디 선택' }))
-  fireEvent.click(screen.getByRole('button', { name: '음자리표·조표·박자표' }))
-  const tile = screen.getByRole('button', { name: '낮은음자리표 · 선택 마디에 적용' })
+  if (selected) fireEvent.click(previewButton('1마디 선택'))
+  fireEvent.click(dockButton('팔레트', '음자리표·조표·박자표'))
+  const tile = dockButton('팔레트', '낮은음자리표 · 선택 마디에 적용')
   const bar = before.parts[0].staves[0].measures[1]
   return { before, tile, bar, node: target(bar.id, bar.voices[0].events[0].id) }
 }
@@ -45,7 +44,7 @@ it('drags a clef to the actual target bar with no hover mutation and one exact u
   fireEvent.dragStart(tile, { dataTransfer: data }); expect(data.setData).toHaveBeenCalledOnce()
   fireEvent.dragOver(node, { dataTransfer: data })
   expect(playbackMockState.lastScore).toEqual(before)
-  expect(screen.getByLabelText('음자리표 끌기 안내')).toHaveTextContent(`${bar.number}마디`)
+  expect(paletteHint('음자리표 끌기 안내')).toHaveTextContent(`${bar.number}마디`)
   expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument()
   fireEvent.drop(node, { dataTransfer: data })
   const changed = structuredClone(playbackMockState.lastScore!), expected = structuredClone(before)
@@ -75,14 +74,14 @@ it('rejects external payloads and unsupported destinations', async () => {
   const privateType = data.types.find(type => type !== 'text/plain')!
   data.values[privateType] = 'not-the-source-token'
   fireEvent.drop(node, { dataTransfer: data }); expect(playbackMockState.lastScore).toEqual(before)
-  fireEvent.dragStart(tile, { dataTransfer: data }); fireEvent.drop(screen.getByLabelText('악보 캔버스'), { dataTransfer: data })
+  fireEvent.dragStart(tile, { dataTransfer: data }); fireEvent.drop(getScoreCanvas(), { dataTransfer: data })
   expect(playbackMockState.lastScore).toEqual(before)
   fireEvent.drop(node, { dataTransfer: data }); expect(playbackMockState.lastScore).toEqual(before)
 })
 it('does not start a drag while note entry owns the input draft', async () => {
   const { before, tile, node } = await setup()
   fireEvent.keyDown(window, { key: 'n', code: 'KeyN' })
-  expect(screen.getByRole('button', { name: '음표 입력 전환, 단축키 N' })).toHaveAttribute('aria-pressed', 'true')
+  expect(noteToolButton('음표 입력 전환, 단축키 N')).toHaveAttribute('aria-pressed', 'true')
   expect(tile).toHaveAttribute('draggable', 'false')
   const data = transfer(); fireEvent.dragStart(tile, { dataTransfer: data }); fireEvent.drop(node, { dataTransfer: data })
   expect(data.setData).not.toHaveBeenCalled(); expect(playbackMockState.lastScore).toEqual(before)
@@ -106,14 +105,14 @@ it('dismisses source tooltip and gives keyboard ownership to the canvas at drags
   expect(screen.getByRole('tooltip')).toHaveTextContent('낮은음자리표')
   fireEvent.dragStart(tile, { dataTransfer: transfer() })
   expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
-  expect(screen.getByLabelText('악보 캔버스')).toHaveFocus()
+  expect(getScoreCanvas()).toHaveFocus()
   expect(playbackMockState.lastScore).toEqual(before)
 })
 it('invalidates an old drag when a different document is created', async () => {
   const { tile, node } = await setup(), data = transfer()
   expect(tile).toHaveAttribute('draggable', 'true'); fireEvent.dragStart(tile, { dataTransfer: data })
   fireEvent.dragOver(node, { dataTransfer: data })
-  fireEvent.click(screen.getByRole('button', { name: '파일' })); fireEvent.click(screen.getByRole('menuitem', { name: '새 악보 만들기' }))
+  chooseMenuCommand('파일', '새 악보 만들기')
   const d = within(screen.getByRole('dialog', { name: '새 악보 만들기' }))
   expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument()
   fireEvent.submit(d.getByRole('form', { name: '새 악보 만들기' }))
@@ -130,10 +129,10 @@ it.each([-1, 1].flatMap(octave => ['click', 'drag'].map(method => ({ octave, met
     score.parts[0].staves[0].measures[1].clef = { sign: 'G', line: 2, octaveChange: octave }
     const { before, node } = await setup(true, createNativeProject(score))
     expect(before).toEqual(score)
-    const tile = screen.getByRole('button', { name: '높은음자리표 · 선택 마디에 적용' })
+    const tile = dockButton('팔레트', '높은음자리표 · 선택 마디에 적용')
     if (method === 'click') {
-      fireEvent.click(screen.getByRole('button', { name: '2마디 선택' }))
-      expect(screen.getByLabelText('음자리표 끌기 안내')).toHaveTextContent('옥타브')
+      fireEvent.click(previewButton('2마디 선택'))
+      expect(paletteHint('음자리표 끌기 안내')).toHaveTextContent('옥타브')
       fireEvent.click(tile)
     } else {
       const data = transfer(); fireEvent.dragStart(tile, { dataTransfer: data }); fireEvent.drop(node, { dataTransfer: data })

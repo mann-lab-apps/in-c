@@ -7,6 +7,8 @@ import { parseMusicXml } from '../../musicxml'
 import { createPracticeLoopFixture } from '../../testing/practice-loop-fixture'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../../project/schema'
 import { playbackMockState, registerAppTestHooks, openStudioWorkspace } from './App.test-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
+
 registerAppTestHooks()
 it.each(['main', 'grace'] as const)('explains unsupported %s unpitched notes while retaining the prior dirty document and exact undo/save', async kind => {
   window.history.replaceState({}, '', '/?fixture=release-test')
@@ -14,7 +16,7 @@ it.each(['main', 'grace'] as const)('explains unsupported %s unpitched notes whi
   const filePath = '/fixture/previous.chromatics'
   vi.mocked(window.inC.project.open).mockResolvedValueOnce({ fileName: 'previous.chromatics', filePath, contents: encodeNativeProject(project) })
   const { App } = await import('./App'); render(<App />)
-  fireEvent.click(screen.getByRole('button', { name: '파일' })); fireEvent.click(screen.getByRole('menuitem', { name: '프로젝트 열기' }))
+  chooseMenuCommand('파일', '프로젝트 열기')
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(project.score))
   fireEvent.click(screen.getByRole('button', { name: first.id + ' 선택' })); fireEvent.keyDown(window, { key: 'ArrowUp', code: 'ArrowUp' })
   const dirty = structuredClone(playbackMockState.lastScore!); expect(dirty).not.toEqual(project.score)

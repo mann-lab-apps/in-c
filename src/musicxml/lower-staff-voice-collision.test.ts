@@ -8,6 +8,25 @@ import { serializeMusicXml } from './serialize'
 const source = readFileSync(new URL('./fixtures/lower-staff-voice-collision.musicxml', import.meta.url), 'utf8')
 
 describe('MusicXML voice identity', () => {
+  it('keeps lower notes and wedges in distinct part-wide slots even when one voice is absent for a bar', () => {
+    const score = parseMusicXml(source)
+    const xml = serializeMusicXml(score)
+    const owners = [...xml.matchAll(/<(note|direction)\b[^>]*>([\s\S]*?)<\/\1>/g)]
+      .map(([, kind, body]) => [kind, body.match(/<staff>(\d+)<\/staff>/)?.[1], body.match(/<voice>(\d+)<\/voice>/)?.[1]])
+    expect(owners.filter(([kind]) => kind === 'note').map(([, staff, voice]) => [staff, voice])).toEqual([
+      ['1', '1'], ['2', '5'], ['2', '6'], ['2', '6'],
+      ['1', '1'], ['2', '6'], ['2', '6']
+    ])
+    expect(owners.filter(([kind, staff]) => kind === 'direction' && staff === '2')).toEqual([['direction', '2', '6'], ['direction', '2', '6']])
+    expect(serializeMusicXml(parseMusicXml(xml))).toBe(xml)
+  })
+
+  it('keeps existing distinct numbers when the staves share no voice number', () => {
+    const score = parseMusicXml(source.replaceAll('<voice>1</voice>', '<voice>3</voice>'))
+    const xml = serializeMusicXml(score)
+    expect([...xml.matchAll(/<voice>(\d+)<\/voice>/g)].map(m => m[1])).toEqual(['2', '3', '1', '2', '2', '2', '3', '2', '2'])
+  })
+
   it.each([
     ['5', '9'],
     ['1', '5'],

@@ -9,9 +9,11 @@ import {createNativeProject,decodeNativeProject,encodeNativeProject} from '../..
 import {createRest,type Ornament} from '../../score-core'
 import {serializeMidi} from './midi/serialize-midi'
 import {playbackMockState,registerAppTestHooks,chooseScoreView} from './App.test-harness'
+import { previewButton, dockButton } from './App.edit-controls-harness'
+import { paletteTransfer as data, paletteHint } from './App.palette-drag-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 registerAppTestHooks()
 const labels={trill:'트릴',mordent:'모르덴트','inverted-mordent':'프랄트릴러',turn:'턴'}as const
-function data(){const values:Record<string,string>={};return{effectAllowed:'none',dropEffect:'none',get types(){return Object.keys(values)},setData:(t:string,v:string)=>{values[t]=v},getData:(t:string)=>values[t]??''}}
 async function setup(value:Ornament='trill',already=false){
  window.history.replaceState({},'','/?fixture=release-test');const score=createPracticeLoopFixture();score.title='장식음 끌기 '+value
  const first=score.parts[0].staves[0].measures[0].voices[0].events[0],bar=score.parts[1].staves[0].measures[1],target=bar.voices[0].events[0],next=bar.voices[0].events[1]
@@ -19,12 +21,12 @@ async function setup(value:Ornament='trill',already=false){
  first.ornaments=['mordent'];target.ornaments=already?[value]:[value==='turn'?'trill':'turn'];target.articulations=['accent'];target.graceNotes=[{pitch:{step:'D',octave:4},slash:true}];target.fermata=true;target.ties={start:true};next.ties={stop:true}
  const rest=score.parts[0].staves[0].measures[0].voices[0].events[3];score.parts[0].staves[0].measures[0].voices[0].events[3]=createRest({id:rest.id,position:rest.position,duration:rest.duration})
  const project=decodeNativeProject(encodeNativeProject(createNativeProject(score)));vi.mocked(window.inC.project.open).mockResolvedValueOnce({fileName:'ornament.chromatics',filePath:'/fixture/ornament.chromatics',contents:encodeNativeProject(project)})
- const{App}=await import('./App');render(<App/>);fireEvent.click(screen.getByRole('button',{name:'파일'}));fireEvent.click(screen.getByRole('menuitem',{name:'프로젝트 열기'}));await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score));fireEvent.click(screen.getByRole('button',{name:first.id+' 선택'}));fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}));fireEvent.click(screen.getByRole('button',{name:'장식음'}))
- const tile=screen.getByRole('button',{name:labels[value]+' 적용 또는 해제'}),node=document.createElementNS('http://www.w3.org/2000/svg','g');node.classList.add('notation-event','vf-stavenote');node.dataset.eventId=target.id;node.dataset.measureId=bar.id;node.getBoundingClientRect=()=>({x:100,y:200,left:100,top:200,right:120,bottom:240,width:20,height:40,toJSON(){}});screen.getByTestId('notation-preview').append(node)
+ const{App}=await import('./App');render(<App/>);chooseMenuCommand('파일', '프로젝트 열기');await waitFor(()=>expect(playbackMockState.lastScore).toEqual(project.score));fireEvent.click(previewButton(first.id+' 선택'));chooseMenuCommand('추가', '표기 팔레트 열기');fireEvent.click(dockButton('팔레트', '장식음'))
+ const tile=dockButton('팔레트', labels[value]+' 적용 또는 해제'),node=document.createElementNS('http://www.w3.org/2000/svg','g');node.classList.add('notation-event','vf-stavenote');node.dataset.eventId=target.id;node.dataset.measureId=bar.id;node.getBoundingClientRect=()=>({x:100,y:200,left:100,top:200,right:120,bottom:240,width:20,height:40,toJSON(){}});screen.getByTestId('notation-preview').append(node)
  return{project,first,target,bar,tile,node,rest}
 }
 it.each(['trill','mordent','inverted-mordent','turn']as const)('adds %s to the dropped event without replacing other marks, and has one undo',async value=>{
- const{project,first,target,bar,tile,node}=await setup(value),transfer=data();expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:transfer});fireEvent.dragOver(node,{dataTransfer:transfer});expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument();expect(screen.getByLabelText('장식음 끌기 안내')).toHaveTextContent('2마디');expect(playbackMockState.lastScore).toEqual(project.score)
+ const{project,first,target,bar,tile,node}=await setup(value),transfer=data();expect(tile.draggable).toBe(true);fireEvent.dragStart(tile,{dataTransfer:transfer});fireEvent.dragOver(node,{dataTransfer:transfer});expect(document.querySelector('.studio-palette-drop-highlight')).toBeInTheDocument();expect(paletteHint('장식음 끌기 안내')).toHaveTextContent('2마디');expect(playbackMockState.lastScore).toEqual(project.score)
  fireEvent.drop(node,{dataTransfer:transfer});const changed=structuredClone(playbackMockState.lastScore!),expected=structuredClone(project.score),note=expected.parts[1].staves[0].measures[1].voices[0].events[0];if(note.type!=='note')throw Error('Note');note.ornaments=[...note.ornaments!,value];expect(changed).toEqual(expected);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',target.id);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정');expect(document.querySelector('.studio-palette-drop-highlight')).not.toBeInTheDocument()
  const duplicate=data();fireEvent.dragStart(tile,{dataTransfer:duplicate});fireEvent.drop(node,{dataTransfer:duplicate});expect(playbackMockState.lastScore).toEqual(changed);expect(document.querySelector('.editor-status')).toHaveTextContent('1회 수정')
  fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score);expect(screen.getByTestId('notation-preview')).toHaveAttribute('data-selected-event-id',first.id);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true,shiftKey:true});expect(playbackMockState.lastScore).toEqual(changed);expect(decodeNativeProject(encodeNativeProject({...project,score:changed})).score).toEqual(changed)
@@ -45,7 +47,7 @@ it('preserves the existing selected-note click toggle path',async()=>{const{proj
 
 it('rejects the hidden neighbor in part view and still accepts the visible host',async()=>{
  const{project,tile,node,first}=await setup();chooseScoreView('악보 보기','part');chooseScoreView('파트보 선택',project.score.parts[0].id)
- fireEvent.click(screen.getByRole('button',{name:'추가'}));fireEvent.click(screen.getByRole('menuitem',{name:'표기 팔레트 열기'}))
+ chooseMenuCommand('추가', '표기 팔레트 열기')
  let t=data();fireEvent.dragStart(tile,{dataTransfer:t});fireEvent.drop(node,{dataTransfer:t});expect(playbackMockState.lastScore).toEqual(project.score)
  node.dataset.eventId=first.id;node.dataset.measureId=project.score.parts[0].staves[0].measures[0].id;t=data();fireEvent.dragStart(tile,{dataTransfer:t});fireEvent.drop(node,{dataTransfer:t});const expected=structuredClone(project.score),n=expected.parts[0].staves[0].measures[0].voices[0].events[0];if(n.type!=='note')throw Error('Note');n.ornaments=['mordent','trill'];expect(playbackMockState.lastScore).toEqual(expected);expect(expected.parts[1]).toEqual(project.score.parts[1]);fireEvent.keyDown(window,{key:'z',code:'KeyZ',ctrlKey:true});expect(playbackMockState.lastScore).toEqual(project.score)
 })

@@ -3,60 +3,60 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { selectedTextSaveDraftFixture, textSaveFamilies, type TextSaveFamily } from '../../testing/selected-text-save-draft-fixture'
-import { encodeNativeProject, decodeNativeProject } from '../../project/schema'
+import { encodeNativeProject } from '../../project/schema'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { chooseMenuCommand, menuCommand } from './App.menu-command-harness'
+import { fileAction } from './App.warning-harness'
+import { structureButton, workspaceButton, menuButton, editorLabel } from './App.edit-controls-harness'
+import { draftGuidance, firstDraftSave, openDraftProject, pressDraftSave, selectSecondText } from './App.save-draft-harness'
 
 registerAppTestHooks()
-const guidance = 'Enter로 값을 확정하거나 Escape로 취소한 뒤 저장하세요.'
 async function setup(family: TextSaveFamily) {
   window.history.replaceState({}, '', '/?fixture=release-test')
   const data = selectedTextSaveDraftFixture(family, 'change')
-  vi.mocked(window.inC.project.open).mockResolvedValueOnce({ filePath: '/fixture/text.chromatics', fileName: 'text.chromatics', contents: encodeNativeProject(data.project) })
-  vi.mocked(window.inC.project.save).mockResolvedValue({ filePath: '/fixture/confirmed.chromatics', fileName: 'confirmed.chromatics' })
-  const { App } = await import('./App'); render(<App />); openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-  await waitFor(() => expect(playbackMockState.lastScore).toEqual(data.project.score))
-  fireEvent.click(screen.getByRole('button', { name: `${data.eventId} 선택` })); fireEvent.click(screen.getByRole('combobox', { name: data.choiceLabel })); fireEvent.click(screen.getAllByRole('option')[1]!)
-  const field = screen.getByRole('textbox', { name: data.label })
+  await openDraftProject('text.chromatics', data.project)
+  const field = selectSecondText(data)
   return { data, field }
 }
 function leaveDraft(field: HTMLElement, value: string, end = true) {
   field.focus(); fireEvent.compositionStart(field); fireEvent.change(field, { target: { value } }); act(() => field.blur())
-  const outside = screen.getByRole('button', { name: '악보로 이동' }); outside.focus()
+  const outside = workspaceButton('악보로 이동'); outside.focus()
   if (end) fireEvent.compositionEnd(field)
   return outside
 }
 it.each(textSaveFamilies)('studio.selected-text-document-guard keeps pending %s outside its own keyboard target', async family => {
   const { data, field } = await setup(family), outside = leaveDraft(field, data.draft)
-  if (family === 'systemTexts') { openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' })) }
-  else await act(async () => fireEvent.keyDown(outside, { key: 's', code: 'KeyS', metaKey: true }))
+  if (family === 'systemTexts') { openStudioWorkspace('파일'); fireEvent.click(fileAction('프로젝트 저장')) }
+  else await pressDraftSave(outside, { metaKey: true })
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(playbackMockState.lastScore).toEqual(data.project.score)
-  await waitFor(() => { expect(field).toHaveFocus(); expect(field).toBeVisible(); expect(field).toHaveAccessibleDescription(expect.stringContaining(guidance)) })
+  await waitFor(() => { expect(field).toHaveFocus(); expect(field).toBeVisible(); expect(field).toHaveAccessibleDescription(expect.stringContaining(draftGuidance)) })
   expect(field).toHaveValue(data.draft)
   fireEvent.keyDown(field, { key: 'Enter' }); fireEvent.blur(field)
   expect(window.inC.project.save).not.toHaveBeenCalled()
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true })); await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)).toEqual(data.expected)
+  await pressDraftSave(window); expect(await firstDraftSave()).toEqual(data.expected)
   fireEvent.keyDown(window, { key: 'z', code: 'KeyZ', ctrlKey: true }); expect(playbackMockState.lastScore).toEqual(data.project.score)
 })
 it.each(['equal', 'different-id'] as const)('studio.selected-text-document-guard permits %s and never applies the previous second-object draft', async kind => {
   const { data, field } = await setup('systemTexts'), outside = leaveDraft(field, kind === 'equal' ? `  ${data.value}  ` : '이전 초안')
   if (kind === 'different-id') {
-    fireEvent.click(screen.getByRole('combobox', { name: data.choiceLabel })); fireEvent.click(screen.getAllByRole('option')[0]!); fireEvent.blur(field)
+    fireEvent.click(within(editorLabel('속성 도크')).getByRole('combobox', { name: data.choiceLabel })); fireEvent.click(screen.getAllByRole('option')[0]!); fireEvent.blur(field)
   }
-  await act(async () => fireEvent.keyDown(outside, { key: 's', code: 'KeyS', ctrlKey: true })); await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)).toEqual(data.project)
-  expect(screen.queryByText(text => text.includes(guidance))).not.toBeInTheDocument()
+  await pressDraftSave(outside); expect(await firstDraftSave()).toEqual(data.project)
+  expect(screen.queryByText(text => text.includes(draftGuidance))).not.toBeInTheDocument()
 })
 it('studio.selected-text-document-guard does not end composition by forcing focus and requires a fresh request after Escape', async () => {
   const { data, field } = await setup('systemTexts'), outside = leaveDraft(field, data.draft, false)
-  await act(async () => fireEvent.keyDown(outside, { key: 's', code: 'KeyS', ctrlKey: true }))
-  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(outside).toHaveFocus(); expect(field).not.toHaveAccessibleDescription(expect.stringContaining(guidance))
-  fireEvent.compositionEnd(field); await act(async () => fireEvent.keyDown(outside, { key: 's', code: 'KeyS', ctrlKey: true }))
+  await pressDraftSave(outside)
+  expect(window.inC.project.save).not.toHaveBeenCalled(); expect(outside).toHaveFocus(); expect(field).not.toHaveAccessibleDescription(expect.stringContaining(draftGuidance))
+  fireEvent.compositionEnd(field); await pressDraftSave(outside)
   await waitFor(() => expect(field).toHaveFocus()); fireEvent.keyDown(field, { key: 'Escape' }); fireEvent.blur(field)
   expect(window.inC.project.save).not.toHaveBeenCalled(); expect(playbackMockState.lastScore).toEqual(data.project.score)
-  await act(async () => fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true })); await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)).toEqual(data.project)
+  await pressDraftSave(window); expect(await firstDraftSave()).toEqual(data.project)
 })
+
+function groupButton(group: '선택 편집' | '마디 구조', name: string) {
+  return within(screen.getByRole('group', { name: group })).getByRole('button', { name })
+}
 
 const historyCases = ['closed picker', 'file shortcut', 'edit menu', 'command search'].flatMap(route =>
   ['undo', 'redo'].map(direction => ({ route, direction })),
@@ -73,13 +73,13 @@ async function openEqualStaffTexts() {
   const { App } = await import('./App')
   render(<App />)
   openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
+  fireEvent.click(fileAction('프로젝트 열기'))
   const mark = (index: number) => document.querySelector<HTMLButtonElement>(
     `.notation-staff-text-target[data-staff-text-id="${marks[index]!.id}"]`,
   )!
   await waitFor(() => expect(mark(0)).toBeInTheDocument())
   const input = () => screen.getByRole('textbox', { name: label })
-  const picker = () => screen.getByRole('combobox', { name: choiceLabel })
+  const picker = () => within(editorLabel('속성 도크')).getByRole('combobox', { name: choiceLabel })
   fireEvent.click(mark(0))
   const first = input()
   fireEvent.change(first, { target: { value: '첫째 확정' } })
@@ -108,19 +108,17 @@ it.each(historyCases)('protects the staff text draft on $route $direction and al
     expect(choice).toHaveAttribute('aria-expanded', 'false')
     fireEvent.keyDown(choice, historyKey)
   } else {
-    const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
     const name = redo ? '다시 실행' : '실행 취소'
-    const trigger = menu.getByRole('button', { name: route === 'command search' ? '도구' : '파일' })
+    const trigger = menuButton(route === 'command search' ? '도구' : '파일')
     act(() => trigger.focus())
     expect(second).toHaveValue('둘째 미확정')
     if (route === 'file shortcut') {
       fireEvent.keyDown(trigger, historyKey)
     } else if (route === 'edit menu') {
-      fireEvent.click(menu.getByRole('button', { name: '편집' }))
-      fireEvent.click(menu.getByRole('menuitem', { name }))
+      chooseMenuCommand('편집', name)
     } else {
       fireEvent.click(trigger)
-      fireEvent.click(menu.getByRole('menuitem', { name: '명령 검색' }))
+      fireEvent.click(menuCommand('명령 검색'))
       const search = screen.getByRole('searchbox', { name: '명령 찾기' })
       fireEvent.change(search, { target: { value: name } })
       fireEvent.keyDown(search, { key: 'Enter' })
@@ -148,22 +146,20 @@ it.each(['Delete', 'Backspace', 'edit menu', 'command search', 'file tools'])(
     const field = input()
     act(() => field.focus())
     fireEvent.change(field, { target: { value: '둘째 초안' } })
-    const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
-    const trigger = menu.getByRole('button', { name: route === 'command search' ? '도구' : '파일' })
+    const trigger = menuButton(route === 'command search' ? '도구' : '파일')
     act(() => trigger.focus())
     const name = '선택 보표 글자 지우기'
     if (route === 'command search') {
       fireEvent.click(trigger)
-      fireEvent.click(menu.getByRole('menuitem', { name: '명령 검색' }))
+      fireEvent.click(menuCommand('명령 검색'))
       const search = screen.getByRole('searchbox', { name: '명령 찾기' })
       fireEvent.change(search, { target: { value: name } })
       fireEvent.keyDown(search, { key: 'Enter' })
     } else if (route === 'edit menu') {
-      fireEvent.click(menu.getByRole('button', { name: '편집' }))
-      fireEvent.click(menu.getByRole('menuitem', { name }))
+      chooseMenuCommand('편집', name)
     } else if (route === 'file tools') {
       openStudioWorkspace('파일')
-      fireEvent.click(screen.getByRole('button', { name }))
+      fireEvent.click(groupButton('선택 편집', name))
     } else {
       // Plain deletion keys belong to a focused menu trigger. The score owns them after focus returns.
       fireEvent.keyDown(trigger, { key: route, code: route })
@@ -204,7 +200,7 @@ it.each(structureCases)('protects deferred staff text during measure or part cha
   const { mark, input } = await openEqualStaffTexts()
   const clickAction = (name: string) => {
     openStudioWorkspace('악보')
-    const button = screen.getByRole('button', { name })
+    const button = name.startsWith('마디 ') ? groupButton('마디 구조', name) : structureButton(name)
     expect(button).toBeEnabled()
     fireEvent.click(button)
   }
@@ -214,8 +210,7 @@ it.each(structureCases)('protects deferred staff text during measure or part cha
   const field = input()
   act(() => field.focus())
   fireEvent.change(field, { target: { value: '둘째 초안' } })
-  const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
-  act(() => menu.getByRole('button', { name: '파일' }).focus())
+  act(() => menuButton('파일').focus())
   clickAction(action)
   expect(playbackMockState.lastScore).toEqual(before)
   expect(mark(1)).toHaveAttribute('aria-pressed', 'true')
@@ -251,10 +246,9 @@ it.each([
   const field = input()
   act(() => field.focus())
   fireEvent.change(field, { target: { value: draft } })
-  const menu = within(screen.getByRole('navigation', { name: '앱 메뉴' }))
-  act(() => menu.getByRole('button', { name: '파일' }).focus())
+  act(() => menuButton('파일').focus())
   openStudioWorkspace('악보')
-  fireEvent.click(screen.getByRole('button', { name: '마디 삭제' }))
+  fireEvent.click(groupButton('마디 구조', '마디 삭제'))
   await waitFor(() => expect(field).toHaveFocus())
 
   // Chromium retains the active element when its window loses focus.

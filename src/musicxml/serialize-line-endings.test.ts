@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -30,18 +31,15 @@ it.each(cases)('preserves Native $field $kind through XML without normalizing th
   expect(serializeMidi(parseMusicXml(contents))).toEqual(midi)
 })
 
-const validatorAvailable = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!validatorAvailable).each(cases)('preserves $field $kind with an independent XML processor and full pinned XSD', ({ field, value }) => {
+it.skipIf(!xmllintAvailable).each(cases)('preserves $field $kind with an independent XML processor and full pinned XSD', ({ field, value }) => {
   const score = createNativePartIdFixture(['P1'])
   score[field] = value
   const dir = mkdtempSync(join(tmpdir(), 'studio-line-end-xsd-'))
   try {
-    const file = join(dir, 'score.musicxml'), schema = resolve('src/musicxml/schema/musicxml-4.0')
+    const schema = resolve('src/musicxml/schema/musicxml-4.0')
     const { contents } = serializeMusicXmlWithReport(score)
-    writeFileSync(file, contents)
+    validateMusicXml({ score: contents })
     const env = { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-    const validated = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], { encoding: 'utf8', env })
-    expect(validated.status, validated.stderr).toBe(0)
     const xpath = field === 'title' ? '/score-partwise/work/work-title' : '/score-partwise/identification/creator'
     // Compare both strings inside libxml2. Windows CLI text mode otherwise
     // translates literal LF bytes in the extracted value to CRLF on stdout.

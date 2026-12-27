@@ -1,16 +1,11 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { XMLParser } from 'fast-xml-parser'
 import { createScore, type HarmonyMark } from '../score-core'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { parseMusicXml, serializeMusicXml } from './index'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
 
-const schema=resolve('src/musicxml/schema/musicxml-4.0')
-const available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
 const cases:HarmonyMark[]=[
   {id:'plain',measureId:'measure-1',tick:0,text:'C7'},
   {id:'minor',measureId:'measure-1',tick:0,text:'Dm'},
@@ -30,10 +25,8 @@ it.each(cases)('emits a real root and standard kind value for $id without changi
   expect(serializeMidi(reopened)).toEqual(midi)
   expect(encodeNativeProject(createNativeProject(score))).toBe(native)
 })
-it.skipIf(!available).each(cases)('validates $id against the complete offline W3C4 XSD',harmony=>{
-  const dir=mkdtempSync(join(tmpdir(),'studio-harmony-xsd-')),path=join(dir,'score.musicxml')
-  try{writeFileSync(path,serializeMusicXml(createScore({harmonies:[harmony]})));const r=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),path],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}});expect(r.status,r.stderr).toBe(0)}
-  finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable).each(cases)('validates $id against the complete offline W3C4 XSD', harmony => {
+  validateMusicXml({ score: serializeMusicXml(createScore({ harmonies: [harmony] })) })
 })
 
 it.each([

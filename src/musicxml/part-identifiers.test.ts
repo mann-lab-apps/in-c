@@ -1,9 +1,6 @@
 import { expect, it } from 'vitest'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { XMLParser } from 'fast-xml-parser'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { resolve, join } from 'node:path'
-import { spawnSync } from 'node:child_process'
 import { createNativePartIdFixture } from '../testing/native-part-id-fixture'
 import { createNativeProject, decodeNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
@@ -20,17 +17,8 @@ const cases: [string, string, boolean][] = [
   ['whitespace-tail', 'P1 ', false], ['tab-tail', 'P1\t', false],
   ['non-ascii-digit-tail', 'a١', true], ['underscore', '_P1', true]
 ]
-const hasValidator = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!hasValidator).each(cases)('validates the %s transport IDs against the complete pinned XSD', (_label, id) => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-part-id-xsd-')), file = join(dir, 'score.musicxml')
-  try {
-    const schema = resolve('src/musicxml/schema/musicxml-4.0')
-    writeFileSync(file, serializeMusicXml(createNativePartIdFixture([id])))
-    const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-      encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-    })
-    expect(result.status, result.stderr).toBe(0)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable).each(cases)('validates the %s transport IDs against the complete pinned XSD', (_label, id) => {
+  validateMusicXml({ score: serializeMusicXml(createNativePartIdFixture([id])) })
 })
 it.each(cases)('exports a valid transport ID without mutating the %s Native ID', (_label, id, valid) => {
   const score = createNativePartIdFixture([id]), before = JSON.stringify(score)

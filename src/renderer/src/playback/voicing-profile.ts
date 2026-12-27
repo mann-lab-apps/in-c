@@ -1,4 +1,6 @@
-import { z } from 'zod'
+import { parse } from 'zod'
+import { z } from 'zod/mini'
+import { bpm, digest, voicingProvenance, nonemptyText } from './profile-schema'
 import type { Score } from '../../../score-core'
 import { createScoreRequest, type ExpressionProfile, type ScoreRequest } from './expression-profile'
 import type { PlaybackTimeline } from './timeline'
@@ -8,23 +10,19 @@ export interface VoicingRequest extends Omit<ScoreRequest, 'version'> {
   context: { meterQuarters: 3 | 4; pickup: false }
 }
 
-const voicingSchema = z.object({
+const voicingSchema = z.strictObject({
   version: z.literal(2),
   policy: z.literal('relative-voicing-only-v1'),
-  scoreKey: z.string().min(1),
-  bpm: z.number().finite().min(40).max(240),
-  modelId: z.string().regex(/^[a-f0-9]{64}$/),
+  scoreKey: nonemptyText,
+  bpm,
+  modelId: digest,
   trainingKind: z.literal('audio-transcribed'),
-  provenance: z.object({
-    checkpointMetadataSha256: z.string().regex(/^[a-f0-9]{64}$/),
-    labelType: z.literal('pseudo-label'),
-    sources: z.array(z.object({ sourceUrl: z.string().min(1), license: z.string().min(1),
-      attribution: z.string().min(1), kind: z.string().min(1) }).strict()).min(1),
-    transcriptionModels: z.array(z.record(z.string(), z.unknown())).min(1)
-  }).strict(),
-  notes: z.array(z.object({ noteId: z.string().min(1),
-    velocityGain: z.number().finite().min(.85).max(1.15) }).strict()).min(1).max(5000)
-}).strict()
+  provenance: voicingProvenance,
+  notes: z.array(z.strictObject({
+    noteId: nonemptyText,
+    velocityGain: z.number().check(z.gte(.85), z.lte(1.15))
+  })).check(z.minLength(1), z.maxLength(5000))
+})
 
 export type VoicingProfile = z.infer<typeof voicingSchema>
 export type AnyExpressionProfile = ExpressionProfile | VoicingProfile
@@ -45,7 +43,7 @@ export function createVoicingRequest(score: Score): VoicingRequest {
 }
 
 export function parseVoicingProfile(value: unknown, request: VoicingRequest): VoicingProfile {
-  const profile = voicingSchema.parse(value)
+  const profile = parse(voicingSchema, value)
   if (profile.scoreKey !== request.scoreKey || profile.bpm !== request.bpm) {
     throw new Error('현재 악보·박자와 일치하지 않는 음별 강약 예측입니다. 입력을 다시 내보내 주세요.')
   }

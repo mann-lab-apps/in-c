@@ -19,7 +19,8 @@ interface TextProperty {
   request?:{id:string;sequence:number;focus?:boolean}
   onSelectObject?:(id:string)=>void
   scope:'measure'|'location'
-  update:(text:string,id?:string)=>void
+  update:(text:string,id?:string)=>void | false
+  onDiscardDraft?:()=>void
 }
 interface Props {
   theme:'light'|'dark'
@@ -153,6 +154,12 @@ function TextPropertyInput({field,enabled}:{field:TextProperty;enabled:boolean})
   const dirty=useRef(false),composing=useRef(false)
   const deferredForCommand=useRef(false)
   const hasPendingValue=(input:HTMLInputElement)=>enabled&&dirty.current&&input.value.trim()!==value
+  const discardDraft=()=>{
+    dirty.current=false
+    deferredForCommand.current=false
+    setDraftNotice(undefined)
+    field.onDiscardDraft?.()
+  }
   const trackDraftInput=useDocumentDraftSaveGuard({workspace:'note',hasPendingValue,
     wasDeferredForCommand:()=>deferredForCommand.current,
     isComposing:()=>composing.current,onBlocked:(guidance=draftSaveGuidance)=>setDraftNotice(guidance)})
@@ -176,16 +183,18 @@ function TextPropertyInput({field,enabled}:{field:TextProperty;enabled:boolean})
     setDraftNotice(undefined)
     const input=event.currentTarget.querySelector<HTMLInputElement>('input[type="text"]')
     if(!input||!enabled||composing.current||!dirty.current)return
-    dirty.current=false
-    deferredForCommand.current=false
-    if(input.value.trim()!==value)field.update(input.value,selected?.id)
+    // Rejected input still needs confirmation before a document command can save.
+    if(input.value.trim()===value){discardDraft();return}
+    const rejected=field.update(input.value,selected?.id)===false
+    dirty.current=rejected
+    deferredForCommand.current=rejected
   }}>
     {(field.objects?.length??0)>1||(field.objectId!==undefined&&Boolean(field.objects?.length))?<Select label={`${field.label} 대상`} help={field.objectHelp} value={selected?.id??''} disabled={!enabled}
       options={[...(field.objectId===null?[{value:'',label:'현재 위치에 새 표기',disabled:true}]:[]),...field.objects!.map((item,index)=>({value:item.id,label:`${index+1} · ${item.text}${item.positionLabel?` · ${item.positionLabel}`:''}`}))]}
       onChange={id=>{
         const next=field.objects?.find(item=>item.id===id)
         if(!next)return
-        dirty.current=false;composing.current=false;deferredForCommand.current=false;setDraftNotice(undefined);setDraft(next.text);setSelectedId(id)
+        discardDraft();composing.current=false;setDraft(next.text);setSelectedId(id)
         field.onSelectObject?.(id)
       }}/>:null}
     <Input key={selected?.id??'new'} label={field.label} help={[draftNotice,field.help].filter(Boolean).join(' ')||undefined} aria-label={`선택 요약 ${field.label}`} value={draft} type="text" maxLength={120} disabled={!enabled}
@@ -198,7 +207,7 @@ function TextPropertyInput({field,enabled}:{field:TextProperty;enabled:boolean})
       }
       if(event.key==='Enter'){event.preventDefault();event.stopPropagation();event.currentTarget.blur()}
       else if(event.key==='Escape'){
-        event.preventDefault();event.stopPropagation();dirty.current=false;deferredForCommand.current=false;setDraftNotice(undefined)
+        event.preventDefault();event.stopPropagation();discardDraft()
         event.currentTarget.value=value;setDraft(value);event.currentTarget.blur()
       }
     }}/>

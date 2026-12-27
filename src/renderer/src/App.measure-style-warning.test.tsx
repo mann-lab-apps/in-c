@@ -1,21 +1,15 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { decodeNativeProject } from '../../project/schema'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { fireEvent } from '@testing-library/react'
+import { expect, it } from 'vitest'
 import { createMeasureStyleFixture, measureStyleCases } from '../../testing/measure-style-fixture'
 import { parseMusicXml } from '../../musicxml'
-import { playbackMockState, openStudioWorkspace, registerAppTestHooks } from './App.test-harness'
+import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { expectSavedProject, importWarningReport } from './App.warning-harness'
 
 registerAppTestHooks()
 async function openXml(xml: string) {
-  window.history.replaceState({}, '', '/?fixture=release-test')
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({ filePath: '/fixture/measure-style.musicxml', fileName: 'measure-style.musicxml', contents: xml })
-  const { App } = await import('./App')
-  render(<App />)
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
-  return within(await screen.findByRole('region', { name: 'MusicXML 경고 상세' }))
+  return importWarningReport('measure-style.musicxml', xml)
 }
 
 it.each(measureStyleCases)('explains style loss in Korean and exposes original facts on demand: $id', async spec => {
@@ -34,10 +28,7 @@ it.each(measureStyleCases)('explains style loss in Korean and exposes original f
   expect(report.getAllByText(/Unrepresented (beat repeat|slash notation)/)[0]).toBeVisible()
   expect(playbackMockState.lastScore).toEqual(supported)
   expect(footer).toHaveTextContent('0회 수정')
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
-  await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledOnce())
-  expect(decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0][0].contents).score).toEqual(supported)
+  await expectSavedProject(supported)
 })
 
 it('keeps mixed beat/slash primary summaries Korean and technical paths undisclosed', async () => {

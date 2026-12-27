@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { registerAppTestHooks, openStudioWorkspace } from './App.test-harness'
+import { changePdfMargin } from './App.page-setup-harness'
 import { createPrintHeaderFixture } from '../../testing/print-header-fixture'
 import { decodeNativeProject, encodeNativeProject } from '../../project/schema'
 
@@ -55,8 +56,7 @@ describe('native page-setup serialization preserves source values', () => {
     await waitFor(() => expect(screen.getByLabelText('파트보 제목')).toHaveTextContent('Stored source'))
     openStudioWorkspace('내보내기')
     expect(screen.getByRole('slider', { name: /PDF 보표 크기/ })).toHaveValue('75')
-    fireEvent.change(screen.getByLabelText('PDF 여백 mm'), { target: { value: '17' } })
-    fireEvent.blur(screen.getByLabelText('PDF 여백 mm'))
+    changePdfMargin('17')
     openStudioWorkspace('파일'); fireEvent.click(screen.getByRole('button', { name: '프로젝트 저장' }))
     await waitFor(() => expect(window.inC.project.save).toHaveBeenCalledTimes(1))
     const edited = decodeNativeProject(vi.mocked(window.inC.project.save).mock.calls[0]![0].contents)

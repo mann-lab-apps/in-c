@@ -3,6 +3,8 @@ import '@testing-library/jest-dom/vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi, describe } from 'vitest'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { workspaceButton } from './App.edit-controls-harness'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 describe('export controls above sticky status', () => {
   registerAppTestHooks()
@@ -15,8 +17,7 @@ describe('export controls above sticky status', () => {
     try {
       window.history.replaceState({}, '', '/?fixture=release-test')
       const { App } = await import('./App');render(<App />)
-      fireEvent.click(screen.getByRole('button', { name: '파일' }))
-      fireEvent.click(screen.getByRole('menuitem', { name: 'PNG 출력 설정' }))
+      chooseMenuCommand('파일', 'PNG 출력 설정')
       fireEvent.click(screen.getByRole('combobox', { name: 'PNG 페이지' }))
       fireEvent.click(screen.getByRole('option', { name: '페이지 선택' }))
       const target = (kind === 'page' ? screen.getByRole('spinbutton', { name: 'PNG 페이지 번호' }) : screen.getByRole('combobox', { name: 'PNG 해상도' })) as HTMLInputElement | HTMLButtonElement
@@ -26,7 +27,7 @@ describe('export controls above sticky status', () => {
       vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 650, 240, 40))
       for (const label of target.labels ?? []) vi.spyOn(label, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 620, 240, 20))
       vi.spyOn(document.querySelector('main > .studio-status')!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 600, 960, 150))
-      act(() => screen.getByRole('button', { name: '악보로 이동' }).focus());frames.clear();scroll.mockClear()
+      act(() => workspaceButton('악보로 이동').focus());frames.clear();scroll.mockClear()
       act(() => target.focus())
       if (kind === 'manual-scroll') fireEvent.wheel(document.documentElement, { deltaY: -400 })
       flush()

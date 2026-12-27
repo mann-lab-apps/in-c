@@ -1,9 +1,5 @@
 import { expect, it } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { createHash } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { parseMusicXml, parseMusicXmlWithReport } from './index'
 import { createTimewiseFormatFixture } from '../testing/timewise-format-fixture'
 
@@ -32,18 +28,6 @@ for (const parse of [parseMusicXml, parseMusicXmlWithReport]) {
   })
 }
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-it.skipIf(spawnSync('xmllint', ['--version']).status !== 0)('checks both equivalent source structures against the pinned offline full XSD', () => {
-  const pin = JSON.parse(readFileSync(join(schema, 'SOURCE.json'), 'utf8')) as { files: { file: string; sha256: string }[] }
-  for (const file of pin.files) expect(createHash('sha256').update(readFileSync(join(schema, file.file))).digest('hex')).toBe(file.sha256)
-  const dir = mkdtempSync(join(tmpdir(), 'studio-timewise-'))
-  try {
-    for (const [name, xml] of Object.entries({ partwise: fixture.partwise, timewise: fixture.timewise })) {
-      const file = join(dir, `${name}.musicxml`); writeFileSync(file, xml)
-      const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file], {
-        encoding: 'utf8', timeout: 10000, env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') }
-      })
-      expect(result.status, result.stderr).toBe(0)
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('checks both equivalent source structures against the pinned offline full XSD', () => {
+  validateMusicXml({ partwise: fixture.partwise, timewise: fixture.timewise })
 })

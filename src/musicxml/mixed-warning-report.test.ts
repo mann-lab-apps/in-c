@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createMixedWarningReportFixture } from '../testing/mixed-warning-report-fixture'
 import { createRepeatedLyricFontFixture } from '../testing/lyric-font-fixture'
 import { parseMusicXmlWithReport, serializeMusicXml } from './index'
@@ -18,11 +17,7 @@ it('retains all mixed warning identities without modifying the represented music
  const dir=process.env.DDIRORI_REPORT_SCROLL_QA_DIR
  if(dir){mkdirSync(dir,{recursive:true});for(const[name,text]of[['source.musicxml',xml],['copy.musicxml',copy],['native.chromatics',encodeNativeProject(createNativeProject(score))],['warnings.json',JSON.stringify(report,null,2)]])writeFileSync(join(dir,name),text,{flag:'wx'})}
 })
-const schema=resolve('src/musicxml/schema/musicxml-4.0'),available=spawnSync('xmllint',['--version'],{encoding:'utf8'}).status===0
-it.skipIf(!available)('validates actual mixed source/copy with complete offline pinned XSD',()=>{
- const dir=mkdtempSync(join(tmpdir(),'studio-mixed-report-xsd-'))
- try{const xml=createMixedWarningReportFixture();for(const[name,text]of[['source',xml],['copy',serializeMusicXml(parseMusicXmlWithReport(xml).score)]]){
-  const file=join(dir,name+'.musicxml');writeFileSync(file,text);const result=spawnSync('xmllint',['--nonet','--noout','--schema',join(schema,'musicxml.xsd'),file],{encoding:'utf8',env:{...process.env,XML_CATALOG_FILES:join(schema,'catalog.xml')}})
-  expect(result.status,result.stderr).toBe(0)
- }}finally{rmSync(dir,{recursive:true,force:true})}
+it.skipIf(!xmllintAvailable)('validates actual mixed source/copy with complete offline pinned XSD', () => {
+  const source = createMixedWarningReportFixture()
+  validateMusicXml({ source, copy: serializeMusicXml(parseMusicXmlWithReport(source).score) })
 })

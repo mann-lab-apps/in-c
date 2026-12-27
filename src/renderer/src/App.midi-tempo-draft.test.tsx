@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { createNativeProject, encodeNativeProject } from '../../project/schema'
 import { createTempoRoundtripFixture } from '../../testing/tempo-roundtrip-fixture'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { exportAction } from './App.workspace-harness'
+import { previewButton } from './App.edit-controls-harness'
+import { openPartFixture } from './App.part-output-harness'
 import { serializeMidi } from './midi/serialize-midi'
 
 registerAppTestHooks()
@@ -15,23 +18,14 @@ it.each(['pending', 'cancelled', 'confirmed'] as const)(
     window.history.replaceState({}, '', '/?fixture=release-test')
     const { score } = createTempoRoundtripFixture('position', 72)
     const note = score.parts[0].staves[0].measures[1].voices[0].events.find(event => event.type === 'note')!
-    vi.mocked(window.inC.project.open).mockResolvedValueOnce({
-      fileName: 'tempo.chromatics',
-      filePath: '/fixture/tempo.chromatics',
-      contents: encodeNativeProject(createNativeProject(score))
-    })
-    const { App } = await import('./App')
-    render(<App />)
-    openStudioWorkspace('파일')
-    fireEvent.click(screen.getByRole('button', { name: '프로젝트 열기' }))
-    await waitFor(() => expect(playbackMockState.lastScore).toEqual(score))
-    fireEvent.click(screen.getByRole('button', { name: note.id + ' 선택' }))
+    await openPartFixture('tempo.chromatics', encodeNativeProject(createNativeProject(score)), score)
+    fireEvent.click(previewButton(note.id + ' 선택'))
     const selection = screen.getByTestId('notation-preview').getAttribute('data-selected-event-address')
 
     let release!: (result: {fileName: string}) => void
     vi.mocked(window.inC.midi.save).mockReturnValueOnce(new Promise(resolve => { release = resolve }))
     openStudioWorkspace('내보내기')
-    fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+    fireEvent.click(exportAction('MIDI 내보내기'))
     expect(vi.mocked(window.inC.midi.save).mock.calls[0][0].contents).toEqual(Array.from(serializeMidi(score)))
 
     openStudioWorkspace('악보')
@@ -60,7 +54,7 @@ it.each(['pending', 'cancelled', 'confirmed'] as const)(
 
     vi.mocked(window.inC.midi.save).mockResolvedValueOnce({ fileName: 'retry.mid' })
     openStudioWorkspace('내보내기')
-    fireEvent.click(screen.getByRole('button', { name: 'MIDI 내보내기' }))
+    fireEvent.click(exportAction('MIDI 내보내기'))
     await waitFor(() => expect(status).toHaveTextContent('retry.mid로 MIDI를 내보냈습니다.'))
     expect(status).not.toHaveTextContent(notice)
     const expected = structuredClone(score)

@@ -1,8 +1,7 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, it } from 'vitest'
+import { validateMusicXml, xmllintAvailable } from '../testing/musicxml-schema'
 import { measureDynamicsFixture } from '../testing/measure-dynamics-fixture'
 import { createNativeProject, encodeNativeProject } from '../project/schema'
 import { serializeMidi } from '../renderer/src/midi/serialize-midi'
@@ -56,15 +55,6 @@ it.each(['primary', 'passive', 'whole-first-bar'] as const)('keeps strict XML re
   }
 })
 
-const schema = resolve('src/musicxml/schema/musicxml-4.0')
-const available = spawnSync('xmllint', ['--version'], { encoding: 'utf8' }).status === 0
-it.skipIf(!available)('validates the filled control with the pinned offline XSD', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'studio-empty-voice-')), file = join(dir, 'source.musicxml')
-  try {
-    const xml = serializeMusicXml(fixture('filled-control')); writeFileSync(file, xml)
-    const result = spawnSync('xmllint', ['--nonet', '--noout', '--schema', join(schema, 'musicxml.xsd'), file],
-      { encoding: 'utf8', env: { ...process.env, XML_CATALOG_FILES: join(schema, 'catalog.xml') } })
-    expect(result.status, result.stderr).toBe(0)
-    expect(readFileSync(file, 'utf8')).toBe(xml)
-  } finally { rmSync(dir, { recursive: true, force: true }) }
+it.skipIf(!xmllintAvailable)('validates the filled control with the pinned offline XSD', () => {
+  validateMusicXml({ score: serializeMusicXml(fixture('filled-control')) })
 })

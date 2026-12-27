@@ -152,6 +152,7 @@ import {
 export interface NotationPreviewProps {
   /** Stable editor document/view identity; display-score projections may change on selection. */
   interactionOwner?: object
+  separateVoiceRests?: boolean
   lyricWidths?: ReadonlyMap<string, number>
   harmonyWidths?: HarmonySpacingWidths
   minimumMeasureWidths?: ReadonlyMap<string, number>
@@ -269,6 +270,7 @@ interface RenderedStaffTarget {
 }
 
 interface RenderedStaffInteraction extends MeasureTextInteraction {
+  separateVoiceRests: boolean
   selectedEventMarkKey?: string
   onSelectEventMark?: NotationPreviewProps['onSelectEventMark']
   onSelectMeasure?:NotationPreviewProps['onSelectMeasure']
@@ -343,6 +345,7 @@ function NotationCanvas({
   beforeNotationLayout,
   score,
   interactionOwner = score,
+  separateVoiceRests = false,
   inlineLyricEditor,
   inlineEditorTheme = 'light',
   selectedEventAddress,
@@ -1031,7 +1034,7 @@ function NotationCanvas({
           })
         })
 
-        clearSameStaffRestHeadCollisions(voices, stave)
+        clearSameStaffRestHeadCollisions(voices, stave, separateVoiceRests)
         let firstEventX: number | undefined
         const timedAnchors = new Map<number, TimedAnnotationAnchor>()
 
@@ -1064,6 +1067,7 @@ function NotationCanvas({
             }
 
             svgElement.classList.add('notation-event')
+            if (event.type === 'rest' && event.fullMeasure) markEmptyBar(svgElement, measure)
             svgElement.classList.toggle('is-preview', isPreviewEventId(eventId))
             svgElement.classList.toggle(
               'is-selected',
@@ -1308,6 +1312,7 @@ function NotationCanvas({
             selectedEventMarkKey,
             onSelectEventMark: printLayout ? undefined : onSelectEventMark,
             lyricScale,
+            separateVoiceRests,
             lyricOffset: additionalLyricSpacing.get(target.globalStaffIndex) ?? 0,
             deferDraw: sharedMeasures ? draw => deferredPassiveDraws.push(draw) : undefined,
             harmonyWidths: (minimumMeasureWidths?.get(placement.measure.id)??0)<=placement.width ? harmonyWidths?.get(measure.id) : undefined,
@@ -2171,6 +2176,7 @@ function NotationCanvas({
     selectedEventIds,
     selectedMeasureId,
     interactionOwner,
+    separateVoiceRests,
     rangeDrag
   ])
 
@@ -2901,7 +2907,7 @@ function drawPassiveStaffMeasure(
       })
     })
 
-    clearSameStaffRestHeadCollisions(voices, stave)
+    clearSameStaffRestHeadCollisions(voices, stave, interaction.separateVoiceRests)
     let firstEventX: number | undefined
     const timedAnchors = new Map<number, TimedAnnotationAnchor>()
 
@@ -2930,6 +2936,7 @@ function drawPassiveStaffMeasure(
         }
 
         svgElement.classList.add('notation-event', 'notation-event--passive-staff')
+        if (event.type === 'rest' && event.fullMeasure) markEmptyBar(svgElement, measure)
         svgElement.classList.toggle('is-preview', isPreviewEventId(event.id))
         svgElement.classList.toggle(
           'is-selected',
@@ -3592,6 +3599,16 @@ function drawDynamicMark(
   text.setAttribute('y', String(y))
   text.textContent = label
   drawInteractiveMeasureText(svg,text,'dynamic','셈여림',onSelect,reference,onEdit)
+}
+
+function markEmptyBar(element: SVGElement, measure: Measure) {
+  if (measure.voices.length === 1) {
+    element.classList.add('notation-event--empty-bar')
+  } else if (measure.voices.length === 2 && measure.voices.every(({ events }) =>
+    events.length === 1 && events[0].type === 'rest' && events[0].fullMeasure
+  )) {
+    element.classList.add('notation-event--paired-rest')
+  }
 }
 
 function centerFullMeasureRest(

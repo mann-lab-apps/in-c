@@ -4,12 +4,12 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it } from 'vitest'
 import { playbackMockState, registerAppTestHooks } from './App.test-harness'
 import { deactivateWindow } from './test-window-focus'
+import { chooseMenuCommand } from './App.menu-command-harness'
 
 registerAppTestHooks()
 
 function openFromScore() {
-  fireEvent.click(screen.getByRole('button', { name: '파일' }))
-  fireEvent.click(screen.getByRole('menuitem', { name: '새 악보 만들기' }))
+  chooseMenuCommand('파일', '새 악보 만들기')
   return within(screen.getByRole('dialog', { name: '새 악보 만들기' }))
 }
 

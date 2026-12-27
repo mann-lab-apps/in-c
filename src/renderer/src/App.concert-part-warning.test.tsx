@@ -1,24 +1,17 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { parseMusicXml } from '../../musicxml'
 import { concertPartFixture, concertPartSettings } from '../../testing/concert-part-fixture'
-import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { importMusicXmlFixture, importWarningReport } from './App.warning-harness'
 
 registerAppTestHooks()
 
 it('explains the written part loss without changing the loaded sounding notes', async () => {
-  window.history.replaceState({}, '', '/?fixture=release-test')
   const xml = concertPartFixture(concertPartSettings)
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-    filePath:'/fixture/concert-part.musicxml', fileName:'concert-part.musicxml', contents:xml
-  })
-  const { App } = await import('./App')
-  render(<App />)
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name:'MusicXML 가져오기' }))
-  const report = within(await screen.findByRole('region', { name:'MusicXML 경고 상세' }))
+  const report = await importWarningReport('concert-part.musicxml', xml)
   expect(report.getByText(/실음 악보에 지정된 파트보의 음자리표·이조 설정/)).toBeVisible()
   expect(report.getByText('part[1].measure[1].attributes[1].for-part[1]')).not.toBeVisible()
   fireEvent.click(report.getByRole('button', { name:'기술 정보' }))
@@ -28,17 +21,10 @@ it('explains the written part loss without changing the loaded sounding notes', 
 })
 
 it('uses the public concert-pitch view without sending projected data to playback or edits', async () => {
-  window.history.replaceState({}, '', '/?fixture=release-test')
   const xml = concertPartFixture('<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>', '')
   const written = parseMusicXml(xml)
   const event = written.parts[0].staves[0].measures[0].voices[0].events[0]
-  vi.mocked(window.inC.musicXml.open).mockResolvedValueOnce({
-    filePath: '/fixture/fixed-clarinet.musicxml', fileName: 'fixed-clarinet.musicxml', contents: xml
-  })
-  const { App } = await import('./App')
-  render(<App />)
-  openStudioWorkspace('파일')
-  fireEvent.click(screen.getByRole('button', { name: 'MusicXML 가져오기' }))
+  await importMusicXmlFixture('fixed-clarinet.musicxml', xml)
   await waitFor(() => expect(playbackMockState.lastScore).toEqual(written))
   const toggle = () => {
     fireEvent.click(screen.getByRole('button', { name: '보기' }))

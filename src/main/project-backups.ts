@@ -1,7 +1,8 @@
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { replaceFromTemporary, writeAndSync } from './file-operations'
 import { decodeNativeProject, encodeNativeProject, MAX_PROJECT_BYTES } from '../project/schema'
 import type { NativeBackupEntry } from '../project/backups'
 import { sameFileStat } from './file-revision'
@@ -24,14 +25,7 @@ export class NativeProjectBackupStore {
     await mkdir(this.directory(), { recursive: true })
     const destination = join(this.directory(), backupFileName(filePath))
     const temporary = `${destination}.tmp`
-    let removeTemporary = false
-    try {
-      const handle = await open(temporary, 'wx', 0o600)
-      removeTemporary = true
-      try { await handle.writeFile(contents, 'utf8'); await handle.sync() } finally { await handle.close() }
-      await rename(temporary, destination)
-      removeTemporary = false
-    } finally { if (removeTemporary) await rm(temporary, { force: true }) }
+    await replaceFromTemporary(temporary, destination, handle => writeAndSync(handle, contents))
   }
 
   async list(): Promise<NativeBackupEntry[]> {

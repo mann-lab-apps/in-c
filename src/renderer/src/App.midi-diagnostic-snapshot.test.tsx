@@ -7,10 +7,12 @@ import { createNativeProject, decodeNativeProject, encodeNativeProject } from '.
 import { serializeMusicXml } from '../../musicxml'
 import { serializeMidi } from './midi/serialize-midi'
 import { openStudioWorkspace, playbackMockState, registerAppTestHooks } from './App.test-harness'
+import { exportAction } from './App.workspace-harness'
+import { editOutputTitle } from './App.output-controls-harness'
+import { holdNext } from './App.document-intent-harness'
 
 // Resolve the current public surface after workspace/document remounts; never cache old fields.
 const hvFileTools = () => within(screen.getByRole('region', { name: '파일 및 선택 도구' }))
-const hvExportTools = () => within(screen.getByRole('region', { name: '내보내기 작업' }))
 
 registerAppTestHooks()
 
@@ -21,14 +23,12 @@ async function setup() {
   const { App } = await import('./App'); render(<App />)
   openStudioWorkspace('파일'); fireEvent.click(hvFileTools().getByRole('button',{name:'프로젝트 열기'}))
   await waitFor(()=>expect(playbackMockState.lastScore).toEqual(original))
-  fireEvent.click(screen.getByRole('button',{name:'악보 제목 수정'}))
-  fireEvent.change(screen.getByRole('textbox', { name: '악보 제목' }),{target:{value:'진단 결과 소유권'}})
-  fireEvent.keyDown(screen.getByRole('textbox', { name: '악보 제목' }),{key:'Enter'})
+  editOutputTitle('진단 결과 소유권')
   const score=structuredClone(playbackMockState.lastScore!), xml=serializeMusicXml(score)
   expect(score).toEqual({...original,title:'진단 결과 소유권'})
   const selected=screen.getByTestId('notation-preview').getAttribute('data-selected-event-address'),dirty=document.querySelector('.studio-document__state')!.textContent
   openStudioWorkspace('내보내기')
-  const save=async()=>{await act(async()=>fireEvent.click(hvExportTools().getByRole('button',{name:'MIDI 내보내기'})))}
+  const save=async()=>{await act(async()=>fireEvent.click(exportAction('MIDI 내보내기')))}
   const preserve=async()=>{
     expect(playbackMockState.lastScore).toEqual(score);expect(serializeMusicXml(playbackMockState.lastScore!)).toBe(xml)
     expect(document.querySelector('.studio-document__state')!.textContent).toBe(dirty)
@@ -73,11 +73,10 @@ it.each(['same-error','different-error'] as const)('starts a fresh MIDI failure 
 it('keeps the accepted MIDI warning disclosure through a pending request and cancellation',async()=>{
   const {save,preserve}=await setup();vi.mocked(window.inC.midi.save).mockResolvedValueOnce({fileName:'accepted.mid'})
   await save();const prior=within(screen.getByRole('region',{name:'MIDI 경고 상세'}));fireEvent.click(prior.getByRole('button',{name:'기술 정보'}))
-  let finish!:(value:null)=>void
-  vi.mocked(window.inC.midi.save).mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+  const pending = holdNext(window.inC.midi.save)
   await save();expect(window.inC.midi.save).toHaveBeenCalledTimes(2)
   expect(prior.getByRole('button',{name:'기술 정보'})).toHaveAttribute('aria-expanded','true')
-  await act(async()=>finish(null))
+  await act(async()=>pending.resolve(null))
   expect(prior.getByText('accepted.mid')).toBeVisible();expect(prior.getByRole('button',{name:'기술 정보'})).toHaveAttribute('aria-expanded','true')
   await preserve()
 })

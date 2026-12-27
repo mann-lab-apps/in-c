@@ -1,7 +1,8 @@
-import { access, open, rename, rm, stat } from 'node:fs/promises'
+import { access, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
+import { replaceFromTemporary, writeAndSync } from './file-operations'
 import { resolveOutputFileTarget } from './output-file-target'
 
 export async function saveBinaryExport(filePath: string, bytes: Uint8Array): Promise<void> {
@@ -19,22 +20,5 @@ export async function saveBinaryExport(filePath: string, bytes: Uint8Array): Pro
   // Keep partial bytes private, in the destination filesystem, until complete.
   // A fixed-length temporary name also supports maximum-length selected names.
   const temporary = join(dirname(target), `.studio-export-${randomUUID()}.tmp`)
-  let created = false
-  try {
-    const handle = await open(temporary, 'wx', 0o600)
-    created = true
-    try {
-      await handle.writeFile(snapshot)
-      await handle.chmod(mode)
-      await handle.sync()
-    } finally {
-      await handle.close()
-    }
-    await rename(temporary, target)
-  } catch (error) {
-    // Never delete an unrelated file if exclusive creation itself failed.
-    // Preserve the original write/commit error if cleanup also fails.
-    if (created) await rm(temporary, { force: true }).catch(() => undefined)
-    throw error
-  }
+  await replaceFromTemporary(temporary, target, handle => writeAndSync(handle, snapshot, mode))
 }

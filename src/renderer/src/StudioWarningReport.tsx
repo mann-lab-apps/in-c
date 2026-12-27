@@ -44,6 +44,19 @@ export function StudioWarningReport(props: {
   </section>
 }
 
+export function StudioWarningRows<T extends { path: string; code: string; message: string }>({
+  warnings, describe, formatMeta
+}: {
+  warnings: readonly T[]
+  describe: (warning: T) => string
+  formatMeta?: (warning: T) => string
+}) {
+  return warnings.map((warning, index) => <li key={`${warning.path}-${index}`}>
+    <Text>{describe(warning)}</Text>
+    <StudioWarningTechnicalDetails warning={warning} meta={formatMeta?.(warning) ?? warning.code} />
+  </li>)
+}
+
 interface TechnicalDisclosure {
   open: boolean
   onOpenChange: (open: boolean) => void
